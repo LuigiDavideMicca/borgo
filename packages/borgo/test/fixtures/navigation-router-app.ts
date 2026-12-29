@@ -51,7 +51,7 @@ export function Counter({ name, children }: { name: string; children?: ReactNode
     (w.ran ??= []).push("+" + name);
     return () => void w.ran.push("-" + name);
   }, []);
-  return <button data-counter={name} onClick={() => set(n + 1)}>{name} {n}{children}</button>;
+  return <button type="button" data-counter={name} onClick={() => set(n + 1)}>{name} {n}{children}</button>;
 }
 export function Go({ to, again, replace }: { to: string; again?: boolean; replace?: boolean }) {
   return <button data-go={to} onClick={() => void (again ? revalidate() : navigate(to, { replace }))}>go</button>;

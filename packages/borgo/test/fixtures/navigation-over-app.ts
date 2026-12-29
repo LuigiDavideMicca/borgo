@@ -33,6 +33,10 @@ let come: Promise<string> | undefined;
 export function Later() {
   return <p data-later="">{typeof window === "undefined" ? "here" : use((come ??= new Promise((done) => setTimeout(() => done("here"), 400))))}</p>;
 }
+// a form of a component's own: what is in it is React's
+export function Mine({ id }: { id: string }) {
+  return <form method="post" data-mine=""><input type="hidden" name="id" value={id} /><input data-mine-note="" /><input type="file" data-mine-file="" /></form>;
+}
 // shows what it was given, or does not
 export function Curtain({ children }: { children?: ReactNode }) {
   const [open, set] = useState(false);
@@ -84,6 +88,63 @@ export function Curtain({ children }: { children?: ReactNode }) {
     "pages/held/index.tsx": uses("../../") + page("held", `<Counter name="held" />${link("/held/one")}`) + data,
     "pages/held/one.tsx": loader + 'export const tags = ["tasks"];\n' + tasks + page("one") + data,
     "pages/held/(@modal)/(.)one.tsx": uses("../../../") + 'import { Tasks } from "../../../components/Tasks";\n' + over("one", '<Counter name="over" /><p id="over-stored">{JSON.stringify(props.tasks)}</p><Tasks tasks={props.tasks} />'),
+    // records: a page, a slot's page and what is shown over the page, each with something of the visitor's in it
+    "lib/record.tsx": `import { Counter } from "../components/Counter";
+export const Record = ({ name, id }: { name: string; id: string }) => (
+  <div data-record={name}><b>{id}</b><textarea /><input type="checkbox" /><input type="file" /><Counter name={name} /></div>
+);
+`,
+    "pages/u/_layout.tsx": "export default function Layout({ children, side, modal }: any) {\n  return <section>{children}<aside>{side}</aside><aside>{modal}</aside></section>;\n}\n",
+    "pages/u/(@side)/default.tsx": 'import { Record } from "../../../lib/record";\nexport default () => <Record name="side-default" id="-" />;\n',
+    "pages/u/(@side)/[id].tsx": 'import { Record } from "../../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\nexport default ({ id }: any) => <Record name="side" id={id} />;\n',
+    "pages/u/(@modal)/default.tsx": 'import { Record } from "../../../lib/record";\nexport default () => <Record name="modal-default" id="-" />;\n',
+    "pages/u/(@modal)/[id].tsx": 'import { Record } from "../../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\nexport default ({ id }: any) => <Record name="modal" id={id} />;\n',
+    "pages/u/(@modal)/(.)more/[id].tsx": `import { Record } from "../../../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\nexport default ({ id }: any) => <div data-over="more"><Record name="over" id={id} />${link("/u/more/1")}${link("/u/more/2")}</div>;\n`,
+    ...Object.fromEntries(["index", "list", "[id]"].map((name) => [
+      `pages/u/${name}.tsx`,
+      uses("../../", "Go") + `import { Record } from "../../lib/record";\n` + page(name === "[id]" ? "u" : name, `<Record name="page" id={props.id ?? "-"} /><Go to="" again />${["/u", "/u/list", "/u/1", "/u/2", "/u/more/1"].map((to) => link(to)).join("")}`, name === "[id]" ? "export const loader = ({ params }: any) => ({ id: params.id });\n" : "") + data,
+    ])),
+    "pages/u/more/[id].tsx": page("more") + data,
+    // forms, where the page stays and its address does not
+    "pages/ed/_layout.tsx": `import { Counter } from "../../components/Counter";
+export default function Layout({ children }: any) {
+  return (
+    <section>
+      <form method="post" action="/api/news" data-form="fixed"><input type="hidden" name="list" value="all" /><input name="note" /><input type="file" name="file" /><Counter name="fixed" /></form>
+      <form method="post" action="?/quick" data-form="relative"><input name="note" /></form>
+      <form method="POST" data-form="bare"><input name="note" /><Counter name="bare" /></form>
+      <form action="/ed" data-form="search"><input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" /></form>
+      <input data-loose="" /><input type="password" data-loose-pass="" />
+      {children}
+    </section>
+  );
+}
+`,
+    ...Object.fromEntries(["index", "more"].map((name) => [
+      `pages/ed/${name}.tsx`,
+      `import { CsrfField, type LoaderContext } from "borgo-framework";
+import { Suspense } from "react";
+import { Counter, Go, Mine } from "../../components/Counter";
+${data}${after}export const loader = ({ request }: LoaderContext) => ({ id: new URL(request.url).searchParams.get("id") ?? "0", to: new URL(request.url).searchParams.get("to") ?? "a" });
+async function Late({ id }: { id: string }) {
+  await after(300);
+  return <form method="post" action="/api/late" data-form="late"><input type="hidden" name="id" value={id} /><input name="note" /><Counter name="late" /></form>;
+}
+export default function Page({ id, to }: any) {
+  return (
+    <main data-page="${name}"><h1>${name}</h1><b id="id">{id}</b>
+      <form method="post" action="/api/save" id="ed" data-form="edit"><CsrfField /><input type="hidden" name="id" value={id} /><input name="note" defaultValue={"of " + id} /><input type="checkbox" name="tick" /><input type="file" name="file" /><select name="pick"><option>a</option><option>b</option></select><Counter name="edit" /></form>
+      <textarea form="ed" name="far" />
+      <form method="post" action={"/api/" + to} data-form="sent"><input name="note" /></form>
+      <form method="post" action="/api/button" data-form="button"><input name="note" /><button name="id" value={id}>save</button></form>
+      <Counter name="ed" /><Mine id={id} /><Go to="" again />
+      <Suspense fallback={<i id="waits">waits</i>}><Late id={id} /></Suspense>
+      ${["/ed?id=1", "/ed?id=2", "/ed?id=2&to=b", "/ed?id=2&to=b&sort=x", "/ed/more?id=2"].map((to) => link(to)).join("")}
+    </main>
+  );
+}
+`,
+    ])),
     // one language for both
     "pages/[lang]/list/_layout.tsx": slot,
     "pages/[lang]/list/(@modal)/default.tsx": nothing,

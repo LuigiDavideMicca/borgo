@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { gzipStream, pickEncoding } from "./compress";
 import { entriesStay, routeScripts, type ClientEntryIndex } from "./client-entries";
 import { routeCsp } from "./csp";
+import { Kept } from "./kept";
 import { csrfRuntime, pageFrames, withCsrf } from "./internal";
 import { overKey, readNavigation, type NavigationRecord } from "./navigation-build";
 import { goAnswer, loadAnswer, navigationAnswer, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
@@ -56,6 +57,8 @@ export type NavigationDeps = {
   parts: (req: Request, route: Route, props: Record<string, unknown>, params: RouteParamValues, status: number, held: string | null) => PageSaid;
   // the files of the layouts above a page, from the outermost in
   layoutsOf: (route: Route) => readonly string[];
+  // and the files that stand in the slots of each, by the slot's name
+  slotsOf: (route: Route) => ReadonlyArray<Readonly<Record<string, string>>>;
   // the client components of a page: the values of its table, and its entry
   components: ReadonlyMap<string, { file: string; values: () => Promise<readonly unknown[]> }>;
   Boundary: unknown;
@@ -76,7 +79,8 @@ export type NavigationServer = ReturnType<typeof navigationServer>;
 const text = (status: number, said: string, headers: Record<string, string> = {}) =>
   new Response(said, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", ...headers } });
 
-// A layout is the same one from page to page while the parameters of its own path are (section 2.3)
+// A layout is the same one from page to page while the parameters of its own path are (section 2.3), and so is the page in a
+// slot: its file is given with a / in place of its ending
 export const layoutAddress = (file: string, params: RouteParamValues): string =>
   [...file.matchAll(/\[(?:\[?\.\.\.)?(\w+)\]?\]\//g)].map(([, name]) => `${name}=${JSON.stringify((params as Record<string, unknown>)[name!] ?? null)}`).join("&");
 
@@ -132,27 +136,33 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
   // the slots a page may be shown in over another one, each in the component that shows it there: here, and in the document
   const places = new Set(Object.keys(record.overs ?? {}).map((key) => key.split(" ")[0]!));
   const placed = (layout: string, shown: Record<string, unknown>) => {
-    for (const slot in shown) if (places.has(`${layout}@${slot}`)) shown[slot] = h(deps.Place, { name: `${layout}@${slot}` }, shown[slot]);
+    // (Kept: it places what the slot has and reads none of it, and a segment is there to be found)
+    for (const slot in shown) if (places.has(`${layout}@${slot}`)) shown[slot] = h(deps.Place, { name: `${layout}@${slot}` }, h(Kept, null, shown[slot]));
   };
   // the page in its layouts, each under its name: what a document draws (server.ts, composeElement), with a segment where
   // that has a boundary
   const compose = (route: Route, props: Record<string, unknown>, params: RouteParamValues, address: string) => {
     const { page, layouts, slots, bare } = splitLayoutData(props);
     const around = deps.layoutsOf(route);
+    const beside = deps.slotsOf(route);
     let element = h(Segment, { name: route.file, address, fallback: route.module.ErrorBoundary ?? null }, h(route.module.default, page));
     for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
       const name = around[i] ?? `${i}`;
       const shown = slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, route, i, slots, 0);
-      for (const slot in shown) if (!places.has(`${name}@${slot}`)) shown[slot] = h(Segment, { name: `${name}@${slot}`, address: "" }, shown[slot]);
+      for (const slot in shown) {
+        // (a slot whose file is not known here is anew at every address)
+        const file = beside[i]?.[slot];
+        shown[slot] = h(Segment, { name: file ?? `${name}@${slot}`, address: file ? layoutAddress(file.replace(/\.\w+$/, "/"), params) : address }, shown[slot]);
+      }
       placed(name, shown);
       const given = route.slots?.[i] ? { ...(layouts[i] ?? {}), ...shown } : (layouts[i] ?? null);
       element = h(Segment, { name, address: layoutAddress(name, params) }, h(route.layouts[i]!.default, given, element));
     }
     return element;
   };
-  // a page shown over another: what goes in the slot, and nothing around it
-  const composeOver = ({ slot, module }: Intercept, props: Record<string, unknown>) =>
-    slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, { slots: [{ [slot]: module }] }, 0, [{ [slot]: splitLayoutData(props).page }] as never, 0)[slot];
+  // a page shown over another: what goes in the slot. It is a page, and at another address another one
+  const composeOver = ({ slot, module }: Intercept, props: Record<string, unknown>, name: string, address: string) =>
+    h(Segment, { name, address }, slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, { slots: [{ [slot]: module }] }, 0, [{ [slot]: splitLayoutData(props).page }] as never, 0)[slot]);
   const headOf = (head: Head) => {
     const meta = (head.meta ?? []).map((one) => Object.fromEntries(safeHeadAttrs(one)));
     const links = (head.links ?? []).map((one) => safeHeadLink(one)).filter((one) => one !== null).map((one) => Object.fromEntries(one));
@@ -201,7 +211,7 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     const csp = routeCsp(route).key;
     let failed = false;
     // (the token of a form is the tab's own, read where it is: it is in no answer, and not in the render either)
-    const { lines, facts } = navigationAnswer(engine, React as never, withCsrf(said.around(shown ? composeOver(shown.hit, props) : compose(route, props, params, url.pathname)) as never, ""), {
+    const { lines, facts } = navigationAnswer(engine, React as never, withCsrf(said.around(shown ? composeOver(shown.hit, props, `${shown.layout}@${shown.hit.slot}`, url.pathname) : compose(route, props, params, url.pathname)) as never, ""), {
       build: idFor(req), route: route.file, tpl: tpl!, file,
       ...(components ? { components } : {}),
       header: {

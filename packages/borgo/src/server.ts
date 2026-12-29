@@ -538,7 +538,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles, layoutFiles } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles, layoutFiles, slotFiles } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -574,6 +574,7 @@ export async function serve({
     packageFiles?: Record<string, { package: string; file: string }>;
     // each page's layout files, outermost first
     layoutFiles?: Record<string, string[]>;
+    slotFiles?: Record<string, Array<Record<string, string>>>;
   };
   // packages.ts, read once: the tags its packages add to the head, their
   // additions to the policy, their settings - a missing one refuses the boot
@@ -1235,6 +1236,7 @@ export async function serve({
         runLoader,
         parts: (req, route, props, params, status, held) => pageParts(req, route, params, status, props, renderOptions, held),
         layoutsOf: (route) => layoutFiles?.[route.file] ?? [],
+        slotsOf: (route) => slotFiles?.[route.file] ?? [],
         components: boundaryPages,
         Boundary: RouteBoundary,
         Place: (await import("./navigation-place")).Place,

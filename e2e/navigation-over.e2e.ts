@@ -535,3 +535,167 @@ test("where one comes from chooses among what the build knows, and says nothing 
   expect([tab.why, tab.documents]).toEqual([["over"], ["/two"]]);
   expect((await ask("/photos/secret", "/photos", { cookie: "user=ada" })).text).toContain("the secret over");
 });
+
+// ---- what is the visitor's, and of which record it is
+// (each page as if it had been shown before, so that a click is by data)
+const known = (tab: Tab) => tab.page.evaluate(() => void ((self as any).__bt.d = { has: () => true, add() {} }));
+const pdf = (name: string) => ({ name, mimeType: "application/pdf", buffer: Buffer.from("%PDF") });
+const record = (tab: Tab, name: string) => tab.page.locator(`[data-record="${name}"]`);
+const fillRecord = async (tab: Tab, name: string) => {
+  const at = record(tab, name);
+  await at.locator("textarea").fill("about it");
+  await at.locator("[type=checkbox]").check();
+  await at.locator("[type=file]").setInputFiles(pdf("one.pdf"));
+  await tab.press(name);
+};
+const inRecord = (tab: Tab, name: string) =>
+  record(tab, name).evaluate((at) => [at.querySelector("b")!.textContent, at.querySelector("textarea")!.value, at.querySelector<HTMLInputElement>("[type=checkbox]")!.checked, at.querySelector<HTMLInputElement>("[type=file]")!.files!.length, at.querySelector("button")!.textContent]);
+const FULL = (id: string, name: string) => [id, "about it", true, 1, `${name} 1`];
+const NEW = (id: string, name: string) => [id, "", false, 0, `${name} 0`];
+// (a page an answer drew: what is on it when a tab begins is drawn anew by the first answer, whatever it is)
+const comesTo = async (tab: Tab, first: string, to: string, name: string) => {
+  await tab.open(first);
+  await known(tab);
+  await tab.click(to);
+  await tab.shows(name);
+};
+
+test("a slot's page is of its own record: another one is anew, in a slot that a page may be shown in too, and the same one stays", async ({ tab }) => {
+  await comesTo(tab, "/u", "/u/1", "u");
+  for (const name of ["page", "side", "modal"]) await fillRecord(tab, name);
+  await tab.page.evaluate(() => document.querySelector<HTMLElement>("[data-go]")!.click());
+  await expect.poll(() => tab.data).toEqual(["/u/1", "/u/1"]);
+  await tab.page.waitForTimeout(150);
+  for (const name of ["page", "side", "modal"]) expect(await inRecord(tab, name)).toEqual(FULL("1", name));
+  await tab.click("/u/2");
+  await expect(record(tab, "side").locator("b")).toHaveText("2");
+  for (const name of ["page", "side", "modal"]) expect(await inRecord(tab, name)).toEqual(NEW("2", name));
+  expect([await tab.same(), tab.documents]).toEqual([true, []]);
+});
+
+test("a slot's page that is of no record stays from page to page, with what is in it", async ({ tab }) => {
+  await comesTo(tab, "/u/1", "/u/list", "list");
+  for (const name of ["side-default", "modal-default"]) await record(tab, name).locator("textarea").fill("about it"), await tab.press(name);
+  await tab.click("/u");
+  await tab.shows("index");
+  for (const name of ["side-default", "modal-default"]) expect((await inRecord(tab, name)).filter((_, i) => i !== 3)).toEqual(["-", "about it", false, `${name} 1`]);
+  expect(await inRecord(tab, "page")).toEqual(NEW("-", "page"));
+});
+
+test("a page shown over another is of its own record: one that leads to the next is anew, and what is under it is as it was", async ({ tab }) => {
+  await comesTo(tab, "/u", "/u/1", "u");
+  for (const name of ["page", "side", "modal"]) await fillRecord(tab, name);
+  await tab.click("/u/more/1");
+  await tab.over("more");
+  await fillRecord(tab, "over");
+  // read again it stays
+  await tab.page.evaluate(() => document.querySelector<HTMLElement>("[data-go]")!.click());
+  await expect.poll(() => tab.data.slice(-2)).toEqual(["/u/1", "/u/more/1 from /u/1"]);
+  await tab.page.waitForTimeout(150);
+  expect(await inRecord(tab, "over")).toEqual(FULL("1", "over"));
+  await tab.click("/u/more/2");
+  await expect(record(tab, "over").locator("b")).toHaveText("2");
+  expect(await inRecord(tab, "over")).toEqual(NEW("2", "over"));
+  for (const name of ["page", "side"]) expect(await inRecord(tab, name)).toEqual(FULL("1", name));
+  await tab.page.goBack();
+  await expect(record(tab, "over").locator("b")).toHaveText("1");
+  expect(await inRecord(tab, "over")).toEqual(NEW("1", "over"));
+  await tab.page.goBack();
+  await tab.over(null);
+  for (const name of ["page", "side"]) expect(await inRecord(tab, name)).toEqual(FULL("1", name));
+  // (what it stood in the place of: what was typed is there, and its component began again, as where a component shows its
+  // children once more)
+  expect(await inRecord(tab, "modal")).toEqual([...FULL("1", "modal").slice(0, 4), "modal 0"]);
+  expect([await tab.same(), tab.documents, tab.why]).toEqual([true, [], []]);
+});
+
+// what a form holds: every control that is the visitor's to fill, and the component in it
+const inForm = (tab: Tab, name: string) =>
+  tab.page.evaluate((name) => {
+    const form = document.querySelector<HTMLFormElement>(`[data-form="${name}"]`)!;
+    return [...form.elements].filter((el) => !(el instanceof HTMLButtonElement) && (el as HTMLInputElement).type !== "hidden").map((it) => {
+      const el = it as HTMLInputElement;
+      return `${el.name}=${el.type === "file" ? [...el.files!].map((one) => one.name) : el.type === "checkbox" ? el.checked : el.value}`;
+    }).concat([...form.querySelectorAll("[data-counter]")].map((el) => el.textContent!)).join(" ");
+  }, name);
+const fillForms = async (tab: Tab) => {
+  for (const form of await tab.page.locator("[data-form]").all()) {
+    await form.locator("[name=note]").fill("mine");
+    for (const one of await form.locator("[type=checkbox]").all()) await one.check();
+    for (const one of await form.locator("[type=password]").all()) await one.fill("secret");
+    for (const one of await form.locator("[type=file]").all()) await one.setInputFiles(pdf("one.pdf"));
+    for (const one of await form.locator("select").all()) await one.selectOption("b");
+    for (const one of await form.locator("[data-counter]").all()) await one.click();
+  }
+  await tab.page.locator("[name=far]").fill("far");
+  await tab.page.locator("[data-loose]").fill("mine");
+  await tab.page.locator("[data-loose-pass]").fill("secret");
+  await tab.page.locator("[data-mine-note]").fill("mine");
+  await tab.page.locator("[data-mine-file]").setInputFiles(pdf("one.pdf"));
+  await tab.press("ed");
+};
+const loose = (tab: Tab) => tab.page.evaluate(() => ["[data-loose]", "[data-loose-pass]", "[data-mine-note]"].map((one) => document.querySelector<HTMLInputElement>(one)!.value).concat([...document.querySelector<HTMLInputElement>("[data-mine-file]")!.files!].map((one) => one.name), document.querySelector('[data-counter="ed"]')!.textContent!));
+const forms = async (tab: Tab, names: string[]) => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await inForm(tab, name)] as const)));
+const FILLED = {
+  fixed: "note=mine file=one.pdf fixed 1", relative: "note=mine", bare: "note=mine bare 1", search: "note=mine tick=true pass=secret file=one.pdf",
+  edit: "note=mine tick=true file=one.pdf pick=b far=far edit 1", sent: "note=mine", button: "note=mine", late: "note=mine late 1",
+};
+const ALL = Object.keys(FILLED);
+const onEd = async (tab: Tab) => {
+  await comesTo(tab, "/ed/more", "/ed?id=1", "index");
+  await expect(tab.page.locator('[data-form="late"]')).toBeVisible();
+  await fillForms(tab);
+  expect(await forms(tab, ALL)).toEqual(FILLED);
+};
+
+test("the same page of another query: a form that sends something else is anew, a file and a password stay nowhere, and the rest is as it was", async ({ tab }) => {
+  await onEd(tab);
+  // read again it is the same address, and nothing of it is touched
+  tab.data = [];
+  await tab.page.evaluate(() => document.querySelector<HTMLElement>("[data-go]")!.click());
+  await expect.poll(() => tab.data).toEqual(["/ed"]);
+  await tab.page.waitForTimeout(500);
+  expect([await forms(tab, ALL), await loose(tab)]).toEqual([FILLED, ["mine", "secret", "mine", "one.pdf", "ed 1"]]);
+  const token = await tab.page.locator('[name="__borgo_csrf"]').inputValue();
+  await tab.click("/ed?id=2");
+  await expect(tab.page.locator("#id")).toHaveText("2");
+  const now = { ...FILLED, fixed: "note=mine file= fixed 1", bare: "note= bare 0", search: "note=mine tick=true pass= file=", edit: "note=of 2 tick=false file= pick=a far= edit 0", button: "note=" };
+  await expect(tab.page.locator('[data-form="late"] [type=hidden]')).toHaveValue("2");
+  expect(await forms(tab, ALL)).toEqual({ ...now, late: "note= late 0" });
+  // (what a component draws is React's: it is kept there, and so is the component beside the forms)
+  expect(await loose(tab)).toEqual(["mine", "", "mine", "one.pdf", "ed 1"]);
+  // (the visitor's token is in it still)
+  expect([token.length > 20, await tab.page.locator('[name="__borgo_csrf"]').inputValue()]).toEqual([true, token]);
+  expect([await tab.same(), tab.documents]).toEqual([true, []]);
+});
+
+test("a form whose action is another one is anew; another query alone leaves those that say where they send", async ({ tab }) => {
+  await onEd(tab);
+  await tab.click("/ed?id=2");
+  await expect(tab.page.locator('[data-form="late"] [type=hidden]')).toHaveValue("2");
+  await fillForms(tab);
+  await tab.click("/ed?id=2&to=b");
+  await expect(tab.page.locator('[data-form="sent"]')).toHaveAttribute("action", "/api/b");
+  await tab.page.waitForTimeout(500);
+  const kept = { ...FILLED, fixed: "note=mine file= fixed 1", search: "note=mine tick=true pass= file=" };
+  expect(await forms(tab, ALL)).toMatchObject({ ...kept, fixed: expect.stringMatching(/^note=mine file= /), sent: "note=", bare: "note= bare 0", edit: expect.stringMatching(/^note=mine tick=true file= pick=b far=far /), button: "note=mine", late: expect.stringMatching(/^note=mine /) });
+  await fillForms(tab);
+  await tab.click("/ed?id=2&to=b&sort=x");
+  await expect.poll(() => tab.page.evaluate(() => location.search)).toBe("?id=2&to=b&sort=x");
+  await tab.page.waitForTimeout(500);
+  expect(await forms(tab, ["sent", "button", "relative"])).toEqual({ sent: "note=mine", button: "note=mine", relative: "note=mine" });
+});
+
+test("from page to page of a layout its forms are asked the same: one that sends to the address is anew", async ({ tab }) => {
+  await onEd(tab);
+  await tab.click("/ed/more?id=2");
+  await tab.shows("more");
+  expect(await forms(tab, ["fixed", "relative", "bare", "search"])).toEqual({ fixed: "note=mine file= fixed 1", relative: "note=", bare: "note= bare 0", search: "note=mine tick=true pass= file=" });
+  expect((await loose(tab)).slice(0, 2)).toEqual(["mine", ""]);
+  // and a step back is a navigation as any other
+  await tab.page.locator('[data-form="bare"] [name=note]').fill("again");
+  await tab.page.goBack();
+  await tab.shows("index");
+  expect(await forms(tab, ["fixed", "relative", "bare"])).toEqual({ fixed: "note=mine file= fixed 1", relative: "note=", bare: "note= bare 0" });
+  expect([await tab.same(), tab.documents]).toEqual([true, []]);
+});
