@@ -172,6 +172,13 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
     expect((await ask("/open/1?__borgo=nav", "", { "X-Borgo-Nav": "1" })).body).toContain('"load"');
   });
 
+  test("a page hydrated as a whole, and one with a client entry, are said to be their documents'", async () => {
+    for (const [path, word] of [["/hydrated", "hydrate"], ["/entry", "entry"]] as const) {
+      const answer = await ask(answerOf(path), "", { "X-Borgo-Nav": "1" });
+      expect([path, answer.status, outcome(answer.body), answer.ran]).toEqual([path, 200, { load: word }, []]);
+    }
+  });
+
   test("a loader and middleware.ts are told of the page's own address, written as the visitor wrote it", async () => {
     for (const query of ["", "?b=2&a=%20x+y&a=&__borgo_x=1", "?x"]) {
       const answer = await ask(`/s/address${query}${query ? "&" : "?"}%5F_borgo=nav&__borgo_build=${id}&__borgo_i18n=v&__borgo_from=%2Fopen`, "", { "X-Borgo-Nav": "1" });
@@ -263,6 +270,15 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
     expect(lines().slice(before)).not.toContain("slow.last");
     const whole = await nav("/s/slow");
     expect([whole.ran, said(whole.body).map((line) => line[0]).filter((kind) => kind !== "d")]).toEqual([["slow.first", "slow.last"], ["borgo", "n", "w", "w", "z"]]);
+  });
+
+  test("a path of the server's disk is taken out of an answer as it is of a document, in a late part too", async () => {
+    const name = app.dir.split(/[\\/]/).at(-1)!;
+    for (const path of ["/s/where", "/s/where-late"]) {
+      const [document, answer] = [await ask(path), await nav(path)];
+      expect([path, answer.status, answer.body.includes("x"), document.body.includes(name), answer.body.includes(name)]).toEqual([path, 200, true, false, false]);
+    }
+    expect(said((await nav("/s/where-late")).body).map((line) => line[0]).filter((kind) => kind !== "d")).toEqual(["borgo", "n", "w", "z"]);
   });
 
   test("a part that fails after the page line says so in the format, and the log says why", async () => {

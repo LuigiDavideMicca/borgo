@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -306,6 +307,23 @@ func TestAMovedAddressSendsANavigationOn(t *testing.T) {
 	}
 }
 
+// what the reader refuses is not said: the document's own redirect goes there, or not
+func TestWhereAnAnswerMaySendIsWhatTheFormatSays(t *testing.T) {
+	r := httptest.NewRequest("GET", "http://app.example"+navTarget("/old"), nil)
+	for location, goes := range map[string]bool{
+		"/": true, "/a?b=1#c": true, "https://elsewhere.test/a": true, "HTTP://elsewhere.test": true,
+		"": false, "//elsewhere.test": false, "a/b": false, "/a b": false, "/\\elsewhere.test": false, "/a\nb": false,
+		"javascript:alert(1)": false, "data:text/html,x": false, "https:/elsewhere.test": false,
+	} {
+		w := httptest.NewRecorder()
+		goNavigation(w, r, location)
+		_, second, _ := strings.Cut(w.Body.String(), "\n")
+		if got := strings.HasPrefix(second, `["go",`); got != goes || !goes && !strings.HasPrefix(second, `["load",`) {
+			t.Errorf("%q: %q, sent there should be %v", location, second, goes)
+		}
+	}
+}
+
 // Every door of a page, asked as B when A's copy is there; an unknown name, and
 // one whose tenant the app could not say
 func TestAnAnswerIsItsTenants(t *testing.T) {
@@ -447,6 +465,33 @@ func TestThePageThatDrawsNothingEndsLikeItsDocument(t *testing.T) {
 	document, answer := navGet(front, "GET", "app.example", "/slow"), navGet(front, "GET", "app.example", navTarget("/slow"), navigationHeader, "1")
 	if document.Code < 500 || answer.Code != document.Code || isAnswer(answer) {
 		t.Errorf("a render past its time: the document %d, the answer %d %q", document.Code, answer.Code, answer.Body.String())
+	}
+}
+
+// BORGO_MAX_RENDERS counts an answer as it counts a document, in one number
+func TestAnswersAndDocumentsAreCountedTogetherAgainstTheLimitOfRenders(t *testing.T) {
+	front, renders := navFront(t, true, frontOptions{maxRenders: 2, renderWait: 50 * time.Millisecond})
+	codes := make(chan int, 8)
+	var all sync.WaitGroup
+	for n := range 8 {
+		all.Go(func() {
+			if n%2 == 0 {
+				codes <- navGet(front, "GET", "app.example", "/slow").Code
+			} else {
+				codes <- navGet(front, "GET", "app.example", navTarget("/slow"), navigationHeader, "1").Code
+			}
+		})
+	}
+	all.Wait()
+	close(codes)
+	busy := 0
+	for code := range codes {
+		if code == http.StatusServiceUnavailable {
+			busy++
+		}
+	}
+	if renders.Load() != 2 || busy != 6 {
+		t.Errorf("8 asked at once with a limit of 2: %d rendered and %d refused, want 2 and 6", renders.Load(), busy)
 	}
 }
 

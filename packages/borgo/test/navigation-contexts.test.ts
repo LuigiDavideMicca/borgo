@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import React from "react";
 import { csrfRuntime, pageFrames, registerCsrf } from "../src/internal";
-import { borgoContexts } from "../src/navigation-server";
+import { borgoContexts, navigationServer } from "../src/navigation-server";
 
 // An answer to a navigation is no answer where a client component reads a context the server's half of the page provides
 // (navigation-writer.ts): the browser has not its value. borgo's own are told apart by name of the thing itself, and the
@@ -26,4 +26,16 @@ test("the contexts the door calls borgo's own are all there are", () => {
   // ssr-string/ are trials the renderer makes at boot. A new one goes in the set (navigation-server.ts, borgoContexts), or here
   // with its reason
   expect(where).toEqual({ "internal.ts": borgoContexts().size, "boundaries-react.ts": 5, "ssr-string/engine.js": 1, "ssr-string/index.ts": 1 });
+});
+
+// the front refuses these before it asks for a render (navigation_test.go): here is the render service by itself, which a
+// second front or a mirror may ask
+test("the render service refuses who may not ask, without the front", () => {
+  const { refused } = navigationServer({ build: "", client: "", routes: {} } as never, new Map(), { React: {} } as never);
+  const ask = (headers: Record<string, string>, method = "GET") => refused(new Request("http://app.example/p?__borgo=nav", { method, headers }))?.status;
+  const ours = { "X-Borgo-Nav": "1" };
+  expect([ask(ours), ask(ours, "HEAD"), ask({ ...ours, "Sec-Fetch-Site": "same-origin" })]).toEqual([undefined, undefined, undefined]);
+  expect([ask({}), ask({ "X-Borgo-Nav": "0" }), ask({ "Sec-Fetch-Site": "same-origin" })]).toEqual([400, 400, 400]);
+  for (const site of ["cross-site", "same-site", "none"]) expect([site, ask({ ...ours, "Sec-Fetch-Site": site })]).toEqual([site, 400]);
+  expect([ask(ours, "POST"), ask(ours, "PUT"), ask(ours, "OPTIONS")]).toEqual([405, 405, 405]);
 });
