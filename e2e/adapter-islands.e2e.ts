@@ -132,6 +132,9 @@ async function hydratesAll(page: Page, base: string) {
   expect(await far.evaluate((el) => "_vei" in el || !!(el as { __vnode?: unknown }).__vnode)).toBe(false);
   await far.scrollIntoViewIfNeeded();
   await clicks(page, "Vue", 9, 1);
+  // solid takes one page over once, and is done at the first event: this one comes after
+  await clicks(page, "Solid", 8, 2);
+  expect(await fromServer(page, "Solid", 2)).toBe(true);
   expect(errors).toEqual([]);
 }
 
@@ -231,6 +234,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
 
     test("one inside a react island is that island's, and moves with it", async ({ page }) => {
       const errors = watchErrors(page);
+      await markServerButtons(page);
       await page.goto(`${served().base}/mixed`);
       const own = page.locator(".react > button");
       await expect(async () => {
@@ -240,6 +244,8 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
       const n = /\d+/.exec(await own.innerText())![0];
       await expect(island(page, "Vue").locator("h2")).toHaveText(`inside ${n} ()`);
       await clicks(page, "Vue", 0);
+      // mounted by it alone: the loader left it, and the server's element is still there
+      expect(await fromServer(page, "Vue")).toBe(true);
       expect(errors).toEqual([]);
     });
 

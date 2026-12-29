@@ -14,7 +14,7 @@ export default function Static() {
       <Island name="Solid" props={{ label, start: 7 }} />
       <Island name="Away" client="only" />
       <div style={{ height: 3000 }} />
-      <div id="far"><Island name="Vue" props={{ label, start: 9 }} client="visible" /></div>
+      <div id="far"><Island name="Vue" props={{ label, start: 9 }} client="visible" /><Island name="Solid" props={{ label, start: 8 }} client="visible" /></div>
     </main>
   );
 }
