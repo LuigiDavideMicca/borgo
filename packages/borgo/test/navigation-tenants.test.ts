@@ -50,7 +50,7 @@ describe.skipIf(!canServe)("an answer is of the tenant of its host", () => {
   const nav = (host: string, path: string, build: string, headers: Record<string, string> = {}) => ask(host, `${path}?__borgo=nav&__borgo_build=${build}`, { headers: { "X-Borgo-Nav": "1", ...headers } });
   const last = (said: Said) => JSON.parse(said.text.trimEnd().split("\n").at(-1)!) as unknown[];
   // the build a tab that has this host's document is of
-  const tabOf = async (host: string) => / data-borgo-nav="([0-9a-f]{16}) nav-[\w-]+\.js"/.exec((await ask(host, "/tab")).text)?.[1] ?? "";
+  const tabOf = async (host: string) => /__BORGO_NAV__=\["([0-9a-f]{16})","nav-[\w-]+\.js"/.exec((await ask(host, "/tab")).text)?.[1] ?? "";
   const change = async (query: string) => expect((await ask("acme.localhost", `/api/change?${query}`, { method: "POST", headers: { "Sec-Fetch-Site": "same-origin" } })).text).toBe('{"error":""}\n');
 
   beforeAll(async () => {

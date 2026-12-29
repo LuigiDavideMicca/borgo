@@ -1,0 +1,590 @@
+// Going from page to page in an app of both kinds - by data and hydrated - served as it is deployed with
+// BORGO_NAVIGATION=1 (docs/design/navigation-format.md, step 5): every way between two pages, forward and back, what is
+// overtaken, what is left to the browser, and that no doubt ever becomes a loop.
+// BORGO_E2E_ROUTER=<folder>: an app already built from the same files
+import { spawn, type ChildProcess } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { expect, test as base, type Page, type Request } from "@playwright/test";
+
+const program = fileURLToPath(new URL("../packages/borgo/test/navigation-client/served.ts", import.meta.url));
+const given = process.env.BORGO_E2E_ROUTER;
+let server: ChildProcess | undefined;
+let app: { base: string; build: string };
+
+base.beforeAll(async () => {
+  base.setTimeout(240_000);
+  server = spawn("bun", [program, ...(given ? [given] : [])], { env: { ...process.env, BORGO_SERVED_APP: "router", NODE_ENV: "production", BORGO_HOST: "127.0.0.1" }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  app = await new Promise((resolve, reject) => {
+    let out = "";
+    server!.stdout!.on("data", (d: Buffer) => {
+      const said = /^SERVED (.*)$/m.exec((out += d.toString()));
+      if (said) resolve(JSON.parse(said[1]!));
+    });
+    server!.once("exit", (code) => reject(new Error(`the app was not served (${code}):\n${out}`)));
+  });
+});
+base.afterAll(async () => {
+  base.setTimeout(60_000);
+  if (!server || server.exitCode !== null) return;
+  const gone = new Promise((done) => server!.once("exit", done));
+  server.stdin!.end();
+  await gone;
+});
+
+// A tab: what it asked for, and what the page said that it should not have
+class Tab {
+  asked: { kind: "document" | "nav" | "props" | "view"; path: string; ahead: boolean }[] = [];
+  wrong: string[] = [];
+  constructor(readonly page: Page) {
+    page.on("request", (request: Request) => {
+      const url = new URL(request.url());
+      if (url.origin !== app.base) return;
+      const kind = request.resourceType() === "document" ? "document" : (url.searchParams.get("__borgo") as "nav" | "props" | "view" | null);
+      if (!kind) return;
+      const path = url.pathname + url.search.replace(/[?&]__borgo[^&]*/g, "").replace(/^&/, "?");
+      this.asked.push({ kind, path, ahead: request.headers()["x-borgo-prefetch"] === "1" });
+    });
+    page.on("pageerror", (error) => this.wrong.push(String(error)));
+    page.on("console", (one) => one.type() === "error" && !/Failed to load resource/.test(one.text()) && this.wrong.push(one.text()));
+  }
+  // opened as a document, with the router there
+  async open(path: string) {
+    await this.page.goto(app.base + path, { waitUntil: "load" });
+    if (await this.page.evaluate(() => !!(self as any).__BORGO_NAV__)) await this.page.waitForFunction(() => (self as any).__bt?.on);
+    // (the same document as long as this is here)
+    await this.mark();
+    this.asked = [];
+  }
+  mark = () => this.page.evaluate(() => void ((self as any).same = true));
+  same = () => this.page.evaluate(() => (self as any).same === true);
+  documents = () => this.asked.filter((one) => one.kind === "document").map((one) => one.path);
+  data = (kind: "nav" | "props" = "nav") => this.asked.filter((one) => one.kind === kind).map((one) => one.path);
+  // (dispatched, and not by the mouse: a mouse comes over a link first, and fetches ahead)
+  click = (to: string, init: MouseEventInit = {}) => this.page.evaluate(([to, init]) => document.querySelector(`[data-to="${to}"]`)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...(init as object) })), [to, init] as const);
+  shows = (name: string, options?: { timeout?: number }) => expect(this.page.locator("main[data-page]")).toHaveAttribute("data-page", name, options);
+  at = (path: string) => expect.poll(() => this.page.evaluate(() => location.pathname + location.search + location.hash)).toBe(path);
+  async goes(to: string, name: string) {
+    await this.click(to);
+    await this.shows(name);
+  }
+  count = (name: string, n: number) => expect(this.page.locator(`[data-counter="${name}"]`)).toContainText(`${name} ${n}`);
+  press = (name: string) => this.page.locator(`[data-counter="${name}"]`).click();
+  scroll = () => this.page.evaluate(() => Math.round(scrollY));
+  focus = () => this.page.evaluate(() => document.activeElement?.tagName);
+  said = () => this.page.evaluate(() => document.getElementById("borgo-announcer")?.textContent ?? null);
+}
+const test = base.extend<{ tab: Tab }>({
+  tab: async ({ page }, use) => {
+    const tab = new Tab(page);
+    await use(tab);
+    expect(tab.wrong).toEqual([]);
+  },
+});
+
+test("from page to page by data and back: one document, the head, the focus, the title said, and the components are live", async ({ tab }) => {
+  await tab.open("/");
+  await tab.press("home");
+  await tab.count("home", 1);
+  const entries = await tab.page.evaluate(() => history.length);
+  await tab.goes("/two?q=1", "two");
+  await tab.at("/two?q=1");
+  expect(await tab.page.evaluate(() => history.length)).toBe(entries + 1);
+  await expect(tab.page).toHaveTitle("Two");
+  expect(await tab.page.locator('head > link[rel="canonical"]').getAttribute("href")).toBe("/two");
+  expect(await tab.page.locator('head > meta[name="description"]').count()).toBe(0);
+  expect([await tab.focus(), await tab.said(), await tab.scroll()]).toEqual(["H1", "Two", 0]);
+  await tab.press("two");
+  await tab.count("two", 1);
+  // the same page with another query is another answer, in the same tab
+  await tab.goes("/two?q=2", "two");
+  await expect(tab.page.locator("#q")).toHaveText("2");
+  await tab.goes("/plain", "plain");
+  // (a page with no title of its own has the shell's)
+  await expect(tab.page).toHaveTitle("the app");
+  await tab.page.goBack();
+  await tab.shows("two");
+  await expect(tab.page.locator("#q")).toHaveText("2");
+  await tab.page.goBack();
+  await expect(tab.page.locator("#q")).toHaveText("1");
+  await tab.page.goBack();
+  await tab.shows("home");
+  await expect(tab.page).toHaveTitle("Home");
+  await tab.page.goForward();
+  await tab.shows("two");
+  expect(await tab.same()).toBe(true);
+  expect(tab.documents()).toEqual([]);
+  expect(tab.data()).toEqual(["/two?q=1", "/two?q=2", "/plain", "/two?q=2", "/two?q=1", "/", "/two?q=1"]);
+  expect(await tab.page.evaluate(() => (self as any).ran)).toEqual(["+home", "-home", "+two", "-two", "+two", "-two", "+two", "-two", "+two", "-two", "+home", "-home", "+two"]);
+});
+
+test("a hydrated page and pages by data, forward and back, from either as the document", async ({ tab }) => {
+  await tab.open("/hyd");
+  await tab.press("hyd");
+  await tab.count("hyd", 1);
+  await tab.goes("/two", "two");
+  await expect(tab.page).toHaveTitle("Two");
+  expect([await tab.focus(), await tab.said()]).toEqual(["H1", "Two"]);
+  await tab.press("two");
+  await tab.count("two", 1);
+  await tab.goes("/plain", "plain");
+  await tab.goes("/hyd2", "hyd2");
+  await tab.page.locator('main button[name="b"]').click();
+  await expect(tab.page.locator("#said")).toHaveText("posted");
+  await tab.goes("/hyd", "hyd");
+  await tab.press("hyd");
+  await tab.count("hyd", 1);
+  await tab.page.goBack();
+  await tab.shows("hyd2");
+  await tab.page.goBack();
+  await tab.shows("plain");
+  await tab.page.goBack();
+  await tab.shows("two");
+  await tab.press("two");
+  await tab.count("two", 1);
+  await tab.page.goBack();
+  await tab.shows("hyd");
+  await tab.press("hyd");
+  await tab.count("hyd", 1);
+  await tab.page.goForward();
+  await tab.shows("two");
+  expect(await tab.same()).toBe(true);
+
+  await tab.open("/");
+  await tab.goes("/hyd", "hyd");
+  await expect(tab.page).toHaveTitle("Hydrated");
+  await tab.press("hyd");
+  await tab.count("hyd", 1);
+  await tab.page.goBack();
+  await tab.shows("home");
+  await tab.press("home");
+  await tab.count("home", 1);
+  await tab.goes("/hyd2", "hyd2");
+  await tab.goes("/", "home");
+  expect(await tab.same()).toBe(true);
+  expect(tab.documents()).toEqual([]);
+});
+
+test("scroll: the top, a hash, and where each entry was left - again once a part that waited has made the page long enough", async ({ tab }) => {
+  await tab.open("/");
+  await tab.goes("/tall", "tall");
+  await tab.page.evaluate(() => scrollTo(0, 2000));
+  await tab.page.waitForTimeout(150);
+  await tab.goes("/two", "two");
+  expect(await tab.scroll()).toBe(0);
+  await tab.page.goBack();
+  await tab.shows("tall");
+  expect(await tab.scroll()).toBe(2000);
+  // a hash of another page, there with the page or in a part that comes later
+  await tab.goes("/two", "two");
+  await tab.goes("/tall#deep", "tall");
+  await tab.at("/tall#deep");
+  await expect(tab.page.locator("#deep")).toBeInViewport();
+  await tab.goes("/two", "two");
+  await tab.goes("/tall#later", "tall");
+  expect(await tab.scroll()).toBe(0);
+  await expect(tab.page.locator("#later")).toBeInViewport();
+  // the page is short until its part comes
+  await tab.goes("/late", "late");
+  await expect(tab.page.locator("#part")).toBeVisible();
+  await tab.page.evaluate(() => scrollTo(0, 3000));
+  await tab.page.waitForTimeout(150);
+  const left = await tab.scroll();
+  await tab.goes("/two", "two");
+  await tab.page.goBack();
+  await tab.shows("late");
+  expect(await tab.scroll()).toBeLessThan(left);
+  await expect(tab.page.locator("#part")).toBeVisible();
+  await expect.poll(tab.scroll).toBe(left);
+  // ...but not if the visitor has scrolled meanwhile
+  await tab.goes("/two", "two");
+  await tab.page.goBack();
+  await tab.shows("late");
+  await tab.page.evaluate(() => scrollTo(0, 100));
+  await expect(tab.page.locator("#part")).toBeVisible();
+  await tab.page.waitForTimeout(200);
+  expect(await tab.scroll()).toBe(100);
+  expect(await tab.same()).toBe(true);
+});
+
+test("a hash of the page on screen is the browser's, and a link to the page itself reads it again in its own entry", async ({ tab }) => {
+  await tab.open("/hyd");
+  for (const [to, name] of [["/two", "two"], ["/hyd", "hyd"]] as const) {
+    await tab.goes(to, name);
+    await tab.press(name);
+    tab.asked = [];
+    await tab.page.locator('[data-to="#here"]').click();
+    await tab.at(`${to}#here`);
+    expect(await tab.scroll()).toBeGreaterThan(500);
+    await tab.page.goBack();
+    await tab.at(to);
+    await expect.poll(tab.scroll).toBe(0);
+    await tab.count(name, 1);
+    expect(tab.asked.filter((one) => one.kind !== "view" && !one.ahead)).toEqual([]);
+    const entries = await tab.page.evaluate(() => history.length);
+    await tab.click(to);
+    await expect.poll(() => tab.asked.filter((one) => one.kind === "nav" || one.kind === "props").length).toBe(1);
+    await tab.shows(name);
+    expect(await tab.page.evaluate(() => history.length)).toBe(entries);
+  }
+  expect(await tab.same()).toBe(true);
+});
+
+test("a link that is not the router's is left alone", async ({ tab }) => {
+  await tab.open("/");
+  const left = (to: string, init: MouseEventInit = {}) =>
+    tab.page.evaluate(([to, init]) => {
+      let prevented: boolean | undefined;
+      addEventListener("click", (event) => ((prevented = event.defaultPrevented), event.preventDefault()), { once: true });
+      document.querySelector(`[data-to="${to}"]`)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...(init as object) }));
+      return prevented === false;
+    }, [to, init] as const);
+  for (const kind of ["home", "hyd"]) {
+    if (kind === "hyd") await tab.goes("/hyd", "hyd");
+    tab.asked = [];
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) expect([kind, init, await left("/two", init)]).toEqual([kind, init, true]);
+    for (const to of ["native", "target", "download", "api", "#here", "#"]) expect([kind, to, await left(to)]).toEqual([kind, to, true]);
+    expect(tab.data()).toEqual([]);
+  }
+});
+
+// what a page by data is not drawn for, and the page the browser shows then
+const whole = [["/entry", "entry"], ["/csp", "csp"], ["/note.txt", null], ["/throws", null]] as const;
+test("a page that needs a document gets one, once, from both kinds of page", async ({ tab }) => {
+  for (const from of ["/", "/hyd"]) {
+    for (const [to, name] of whole) {
+      await tab.open(from);
+      await tab.click(to);
+      await expect.poll(tab.documents).toEqual([to]);
+      await tab.page.waitForLoadState("load");
+      if (name) await tab.shows(name);
+      await tab.at(to);
+      await tab.page.waitForTimeout(150);
+      expect([from, to, tab.documents()]).toEqual([from, to, [to]]);
+      expect(tab.data().length).toBeLessThan(2);
+    }
+  }
+  tab.wrong = [];
+});
+test("a page that sends elsewhere is followed, across both kinds and in the address bar, and to another site by the browser", async ({ tab }) => {
+  await tab.page.route("https://elsewhere.test/**", (route) => route.fulfill({ contentType: "text/html", body: "<h1>elsewhere</h1>" }));
+  for (const from of ["/", "/hyd"]) {
+    await tab.open(from);
+    await tab.goes("/sent", "two");
+    await tab.at("/two?q=sent");
+    await tab.goes("/sent/hyd", "hyd");
+    await tab.at("/hyd");
+    await tab.page.goBack();
+    await tab.shows("two");
+    await tab.page.goBack();
+    await tab.at(from);
+    expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+    await tab.click("/out");
+    await expect(tab.page.locator("h1")).toHaveText("elsewhere");
+  }
+});
+
+test("NO LOOP: whatever goes wrong ends in one document, and nothing is asked for after it", async ({ tab }) => {
+  test.setTimeout(100_000);
+  const nav = (body: string) => ({ contentType: "application/x-borgo-nav; charset=utf-8", body });
+  const first = (build: string, more = "") => `["borgo",1,"abcdefgh","${build}","two.tsx",{}]\n${more}`;
+  const wrongs: Record<string, (route: import("@playwright/test").Route) => Promise<unknown>> = {
+    "the connection breaks": (route) => route.abort("connectionreset"),
+    "a proxy's page": (route) => route.fulfill({ status: 502, contentType: "text/html", body: "<h1>bad gateway</h1>" }),
+    "a document for an answer": (route) => route.fulfill({ contentType: "text/html", body: "<main data-page=x></main>" }),
+    "nothing at all": (route) => route.fulfill(nav("")),
+    "no line of the format": (route) => route.fulfill(nav("<h1>\n")),
+    "another build": (route) => route.fulfill(nav(first("0000000000000000", '["n","abcdefgh",null]\n["z","abcdefgh",2]\n'))),
+    "a line of another answer": (route) => route.fulfill(nav(first(app.build, '["n","another1",null]\n'))),
+    "load build": (route) => route.fulfill(nav(first(app.build, '["load","abcdefgh","build"]\n'))),
+    "load of a word it does not know": (route) => route.fulfill(nav(first(app.build, '["load","abcdefgh","soon"]\n'))),
+    // (the client holds no such hydrated page)
+    "load hydrate, of a page that is not": (route) => route.fulfill(nav(first(app.build, '["load","abcdefgh","hydrate"]\n'))),
+    "sent to itself for ever": (route) => route.fulfill(nav(first(app.build, '["go","abcdefgh","/two"]\n'))),
+    "sent to a script": (route) => route.fulfill(nav(first(app.build, '["go","abcdefgh","javascript:alert(1)"]\n'))),
+  };
+  for (const from of ["/", "/hyd"]) {
+    for (const [name, wrong] of Object.entries(wrongs)) {
+      await tab.page.route(/[?&]__borgo=nav/, wrong);
+      await tab.open(from);
+      await tab.click("/two");
+      await tab.shows("two");
+      await expect.poll(tab.documents, { message: name }).toEqual(["/two"]);
+      await tab.page.waitForLoadState("load");
+      const asked = tab.data().length;
+      await tab.page.waitForTimeout(120);
+      expect([from, name, tab.documents(), tab.data().length - asked, asked < 12]).toEqual([from, name, ["/two"], 0, true]);
+      await tab.page.unroute(/[?&]__borgo=nav/);
+    }
+  }
+  tab.wrong = [];
+});
+test("NO LOOP: pages that send to each other, of one kind or of the two, are the browser's after ten", async ({ tab }) => {
+  // (the browser follows the server's own redirects then, and gives up as it always does)
+  await tab.page.route(/\/cycle\//, (route) => (route.request().resourceType() === "document" ? route.fulfill({ contentType: "text/html", body: "<h1>the browser</h1>" }) : route.continue()));
+  for (const from of ["/", "/hyd"]) {
+    for (const to of ["/cycle/a", "/cycle/hyd"]) {
+      await tab.open(from);
+      await tab.click(to);
+      await expect(tab.page.locator("h1")).toHaveText("the browser");
+      await tab.page.waitForTimeout(100);
+      expect(tab.documents().length).toBe(1);
+      expect(tab.data().length + tab.data("props").length).toBeLessThanOrEqual(11);
+    }
+  }
+});
+test("NO LOOP: an answer that breaks off after its page is drawn: the page is loaded, once", async ({ tab }) => {
+  await tab.page.route(/broken\?.*__borgo=nav/, async (route) => {
+    const res = await route.fetch();
+    const lines = (await res.text()).split("\n");
+    await route.fulfill({ response: res, headers: { "content-type": "application/x-borgo-nav; charset=utf-8" }, body: lines.slice(0, lines.findIndex((line) => line.startsWith('["n"')) + 1).join("\n") + "\n" });
+  });
+  for (const from of ["/", "/hyd"]) {
+    await tab.open(from);
+    await tab.click("/broken");
+    await expect(tab.page.locator("#part")).toHaveText("part");
+    await tab.at("/broken");
+    await tab.page.waitForTimeout(150);
+    expect([tab.documents(), tab.data()]).toEqual([["/broken"], ["/broken"]]);
+  }
+});
+test("a tab that is offline asks the browser once, and is no page of a loop when it is back", async ({ tab }) => {
+  await tab.open("/");
+  await tab.page.context().setOffline(true);
+  await tab.click("/two");
+  await expect.poll(tab.documents).toEqual(["/two"]);
+  await tab.page.waitForTimeout(200);
+  expect([tab.documents(), tab.data()]).toEqual([["/two"], ["/two"]]);
+  await tab.page.context().setOffline(false);
+  await tab.page.goto(app.base + "/two");
+  await tab.shows("two");
+});
+
+test("clicks one after the other: the last one's page is shown, and the others are given up", async ({ tab }) => {
+  const gone: string[] = [];
+  tab.page.on("requestfailed", (request) => gone.push(new URL(request.url()).pathname));
+  for (const from of ["/", "/hyd"]) {
+    await tab.open(from);
+    gone.length = 0;
+    await tab.click("/slow");
+    await tab.page.waitForTimeout(100);
+    await tab.click("/slowhyd");
+    await tab.page.waitForTimeout(100);
+    await tab.click("/slow2");
+    await tab.page.waitForTimeout(100);
+    await tab.click("/two");
+    await tab.shows("two");
+    await tab.page.waitForTimeout(900);
+    await tab.shows("two");
+    await tab.at("/two");
+    expect(gone.filter((path) => path.startsWith("/slow"))).toEqual(["/slow", "/slowhyd", "/slow2"]);
+    // back is the page the clicks were made on: none that was given up has an entry
+    await tab.page.goBack();
+    await tab.shows(from === "/" ? "home" : "hyd");
+    await tab.at(from);
+    // the same link twice, and a step back while it loads
+    await tab.click("/slow");
+    await tab.click("/slow");
+    await tab.shows("slow");
+    await tab.page.goBack();
+    await tab.shows(from === "/" ? "home" : "hyd");
+    await tab.click("/slow2");
+    await tab.page.waitForTimeout(80);
+    await tab.page.goForward();
+    await tab.shows("slow");
+    await tab.page.waitForTimeout(900);
+    await tab.shows("slow");
+    expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+  }
+});
+test("a click while parts still wait: they go on coming until the next page is there, and not after", async ({ tab }) => {
+  for (const from of ["/", "/hyd"]) {
+    await tab.open(from);
+    await tab.goes("/late", "late");
+    await expect(tab.page.locator("#waits")).toBeVisible();
+    await tab.click("/slow");
+    // (asked at every frame: it is there for a fifth of a second)
+    const part = await tab.page.waitForFunction(() => document.querySelector("#part [data-counter]") && document.querySelector("main")!.dataset.page);
+    expect(await part.jsonValue()).toBe("late");
+    await tab.shows("slow");
+    await tab.goes("/late", "late");
+    await tab.goes("/two", "two");
+    await tab.page.waitForTimeout(900);
+    expect([await tab.page.locator("#part").count(), await tab.same(), tab.documents()]).toEqual([0, true, []]);
+    await tab.press("two");
+    await tab.count("two", 1);
+  }
+});
+
+test("a link is fetched ahead when it is hovered, and what was fetched for another visitor is not shown", async ({ tab }) => {
+  const { page } = tab;
+  const ahead = () => tab.asked.filter((one) => one.ahead).map((one) => `${one.kind} ${one.path}`);
+  const user = (name: string) => page.context().addCookies([{ name: "user", value: name, url: app.base }]);
+  for (const from of ["/two", "/hyd"]) {
+    await page.context().clearCookies();
+    await tab.open(from);
+    await page.locator('[data-to="/who"]').hover();
+    await expect.poll(ahead).toEqual(["nav /who"]);
+    await page.locator('[data-to="/who"]').click();
+    await tab.shows("who");
+    await expect(page.locator("#who")).toHaveText("nobody");
+    expect(tab.data()).toEqual(["/who"]);
+    // signed in elsewhere: the visitor was not here
+    await tab.goes("/two", "two");
+    await page.locator('[data-to="/who"]').hover();
+    await expect.poll(() => ahead().length).toBe(2);
+    await user("ada");
+    await page.evaluate(() => dispatchEvent(new Event("blur")));
+    await page.locator('[data-to="/who"]').click();
+    await expect(page.locator("#who")).toHaveText("ada");
+    // the token of the forms is another one: so is the visitor
+    await tab.goes("/two", "two");
+    await page.locator('[data-to="/who"]').hover();
+    await expect.poll(() => ahead().length).toBeGreaterThan(2);
+    await page.waitForTimeout(80);
+    await user("eve");
+    await page.evaluate(() => void (document.cookie = "borgo_csrf=0123456789abcdef0123456789abcdef; path=/"));
+    await tab.click("/who");
+    await expect(page.locator("#who")).toHaveText("eve");
+    expect(await tab.same()).toBe(true);
+  }
+});
+test("what a hydrated page's data was fetched ahead for goes too, in a tab of both kinds", async ({ tab }) => {
+  await tab.open("/hyd");
+  await tab.goes("/two", "two");
+  await tab.page.locator('[data-to="/hyd2"]').hover();
+  await expect.poll(() => tab.data("props")).toEqual(["/hyd2"]);
+  await tab.page.evaluate(() => dispatchEvent(new Event("blur")));
+  await tab.click("/hyd2");
+  await tab.shows("hyd2");
+  expect(tab.data("props")).toEqual(["/hyd2", "/hyd2"]);
+});
+
+test("languages: the page, its client components and its islands read the language of the page they are drawn in", async ({ tab }) => {
+  for (const from of ["/two", "/hyd", "/isle"]) {
+    await tab.open(from);
+    for (const [to, name, said] of [["/it/hello", "hello", "Ciao"], ["/en/hello", "hello", "Hello"], ["/it/ciao", "ciao", "Ciao"], ["/en/hello", "hello", "Hello"], ["/it/hello", "hello", "Ciao"], ["/en/ciao", "ciao", "Hello"], ["/it/hello", "hello", "Ciao"]] as const) {
+      await tab.goes(to, name);
+      await tab.at(to);
+      await expect.poll(() => tab.page.evaluate(() => [...new Set([...document.querySelectorAll("[data-hi]")].map((el) => el.textContent))])).toEqual([said]);
+      if (name === "hello") await expect(tab.page.locator("[data-bell]")).toHaveText(`${said} 0`);
+      expect([from, to, await tab.page.evaluate(() => document.documentElement.lang)]).toEqual([from, to, to.slice(1, 3)]);
+    }
+    expect([from, await tab.same()]).toEqual([from, true]);
+  }
+});
+test("islands: live in every page they come in, and gone with it", async ({ tab }) => {
+  for (const from of ["/", "/hyd", "/isle"]) {
+    await tab.open(from);
+    for (let i = 0; i < 2; i++) {
+      await tab.goes("/isle", "isle");
+      const bell = tab.page.locator('[data-bell="isle"]');
+      await bell.click();
+      await expect(bell).toHaveText("Hello 1");
+      await tab.goes(i ? "/hyd" : "/two", i ? "hyd" : "two");
+    }
+    expect([from, await tab.same()]).toEqual([from, true]);
+  }
+});
+
+test("navigate() in a client component goes by data; revalidate() loads the page, for now", async ({ tab }) => {
+  await tab.open("/");
+  await tab.page.locator('[data-go="/two"]').click();
+  await tab.shows("two");
+  expect([await tab.same(), tab.data()]).toEqual([true, ["/two"]]);
+  await tab.goes("/hyd", "hyd");
+  await tab.goes("/", "home");
+  await tab.page.locator('[data-go="/two"]').click();
+  await tab.shows("two");
+  expect(await tab.same()).toBe(true);
+  await tab.goes("/", "home");
+  tab.asked = [];
+  await tab.page.locator('[data-go=""]').click();
+  await expect.poll(tab.documents).toEqual(["/"]);
+});
+test("a form of a page by data posts and loads a document, with the visitor's token in it", async ({ tab }) => {
+  for (const from of ["/form", "/hyd"]) {
+    await tab.open("/form");
+    await tab.open(from);
+    if (from !== "/form") await tab.goes("/form", "form");
+    await tab.page.locator('[name="q"]').fill("typed");
+    await tab.page.locator("#send").click();
+    await expect(tab.page.locator("#said")).toHaveText("typed");
+  }
+});
+
+test("a reload in the middle of a history of pages by data, and the steps before and after it", async ({ tab }) => {
+  await tab.open("/");
+  await tab.goes("/tall", "tall");
+  await tab.page.evaluate(() => scrollTo(0, 1500));
+  await tab.page.waitForTimeout(150);
+  await tab.goes("/two", "two");
+  await tab.goes("/hyd", "hyd");
+  await tab.page.goBack();
+  await tab.shows("two");
+  await tab.page.reload();
+  await tab.page.waitForFunction(() => (self as any).__bt?.on);
+  await tab.mark();
+  await tab.page.goBack();
+  await tab.shows("tall");
+  await expect.poll(tab.scroll).toBe(1500);
+  await tab.page.reload();
+  await tab.page.waitForFunction(() => (self as any).__bt?.on);
+  await expect.poll(tab.scroll).toBe(1500);
+  await tab.page.goForward();
+  await tab.shows("two");
+  await tab.page.goForward();
+  await tab.shows("hyd");
+  await tab.press("hyd");
+  await tab.count("hyd", 1);
+});
+test("a step through history before the router is there, or where its file never comes, shows the page of its address", async ({ tab }) => {
+  await tab.open("/");
+  await tab.goes("/two", "two");
+  await tab.goes("/hyd", "hyd");
+  await tab.page.goBack();
+  await tab.shows("two");
+  await tab.page.route(/\/assets\/nav-/, (route) => route.abort());
+  await tab.page.reload();
+  await tab.shows("two");
+  await tab.page.waitForTimeout(150);
+  await tab.page.evaluate(() => history.back());
+  await tab.shows("home");
+  await tab.at("/");
+  // and its links are links
+  tab.asked = [];
+  await tab.click("/two");
+  await tab.shows("two");
+  expect([tab.documents(), tab.data()]).toEqual([["/two"], []]);
+  tab.wrong = [];
+});
+test("back from another document: the page is there, alive, from the browser's cache or loaded", async ({ tab }) => {
+  for (const from of ["/two", "/hyd"]) {
+    await tab.open("/");
+    await tab.goes("/late", "late");
+    await expect(tab.page.locator("#part")).toBeVisible();
+    await tab.goes(from, from.slice(1));
+    await tab.page.goto(app.base + "/note.txt");
+    await tab.page.goBack();
+    await tab.shows(from.slice(1));
+    await tab.press(from.slice(1));
+    await tab.count(from.slice(1), 1);
+    await tab.page.waitForFunction(() => (self as any).__bt?.on);
+    await tab.page.goBack();
+    await tab.shows("late");
+    await expect(tab.page.locator("#part")).toBeVisible();
+    await tab.goes("/hyd2", "hyd2");
+  }
+});
+test("an address of both kinds is the page the server says", async ({ tab }) => {
+  await tab.open("/two");
+  await tab.goes("/x/server", "xserver");
+  expect(await tab.same()).toBe(true);
+  await tab.goes("/x/any", "slug");
+  expect(await tab.same()).toBe(true);
+  await tab.goes("/x/server", "xserver");
+  await tab.press("xserver");
+  await tab.count("xserver", 1);
+  await tab.goes("/none/such", "none");
+  await tab.at("/none/such");
+  await tab.goes("/slowhyd", "slowhyd");
+});

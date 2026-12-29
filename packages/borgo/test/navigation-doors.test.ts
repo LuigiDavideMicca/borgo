@@ -190,9 +190,9 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
 
   test("the document says the build it is of, and the file that reads an answer", async () => {
     const { client } = readNavigation(`${built!.dir}/.borgo`)!;
-    expect((await ask("/live", "")).body).toContain(` data-borgo-nav="${id} ${client}"`);
+    expect((await ask("/live", "")).body).toMatch(new RegExp(`__BORGO_NAV__=\\["${id}","${client}","client-\\w+\\.js",0,"b-runtime-\\w+\\.js"\\]`));
     // (a page with nothing hydrated asks for none: it stays without JavaScript)
-    expect((await ask("/open/1", "")).body).not.toContain("data-borgo-nav");
+    expect((await ask("/open/1", "")).body).not.toContain("__BORGO_NAV__");
   });
 
   test("the page's ErrorBoundary, its head, its policy and its transitions are in the answer", async () => {
@@ -307,7 +307,7 @@ describe.skipIf(!canServe)("without BORGO_NAVIGATION the address is a document's
         };
         for (const path of ["/live", "/open/3", "/head", "/nothing"]) {
           const document = await get(path);
-          expect([path, document.body.includes("data-borgo-nav")]).toEqual([path, false]);
+          expect([path, document.body.includes("__BORGO_NAV__")]).toEqual([path, false]);
           expect(await get(`${path}?__borgo=nav&__borgo_build=1`, { "X-Borgo-Nav": "1" })).toEqual(document);
           expect(await get(`${path}?__borgo=nav`)).toEqual(document);
         }

@@ -50,7 +50,8 @@ test("without its switch nothing is written, and the rest of the build is what i
   expect(off[".borgo/navigation.json"]).toBeUndefined();
   expect(Object.keys(off).filter((path) => path.includes("/nav-"))).toEqual([]);
   // (the entry of a page has its client modules in an order that is one on every system only when a navigation asks)
-  const rest = (left: Left) => Object.keys(left).filter((path) => !/navigation(?:-modules)?\.json$|\/t-|\/b-|\/nav-|boundaries|build-output|precache/.test(path)).map((path) => [path, left[path]]);
+  // (the hydrated pages go to pages by data with the switch: their own files are other ones, and so are their names)
+  const rest = (left: Left) => Object.keys(left).filter((path) => !/navigation(?:-modules)?\.json$|\/t-|\/b-|\/nav-|boundaries|build-output|precache|\/client-\w+\.js|client-entry/.test(path)).map((path) => [path.replace(/translator-\w+/, "translator"), String(left[path]).replace(/(client|translator)-\w+|\bcreateRoot, |, createRoot\b/g, "$1")]);
   expect(rest(off)).toEqual(rest(first));
   const none = await build(["nav-one"], { ...ON, BORGO_ENGINE: "" });
   expect(names(none)).toEqual([]);

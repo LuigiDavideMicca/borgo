@@ -1,0 +1,98 @@
+// The app e2e/navigation-router.e2e.ts goes about in: pages by data (hydrate = false), hydrated ones, some with nothing
+// of the browser's, islands, languages, parts that wait, pages that send elsewhere and pages that load a document. One
+// layout has the links to all of them, so that every way between two of them is a click.
+const data = "export const hydrate = false;\n";
+const after = "const after = (ms: number) => new Promise((done) => setTimeout(done, ms));\n";
+const live = 'import { Counter } from "../components/Counter";\n';
+const loader = 'import type { LoaderContext } from "borgo-framework";\n';
+
+export const ROUTER_PATHS = [
+  "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
+  "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
+];
+
+export function navigationRouterFiles(): Record<string, string> {
+  const page = (name: string, body = "", head = "") => `${head}export default function Page(props: any) {\n  return <main data-page="${name}"><h1>${name}</h1>${body}</main>;\n}\n`;
+  const sent = (to: string, more = "") => `import { redirect } from "borgo-framework";\nexport const loader = () => redirect(${JSON.stringify(to)});\nexport default () => null;\n${more}`;
+  return {
+    "index.html": '<!DOCTYPE html>\n<html lang="en">\n<head><meta charset="UTF-8" /><title>the app</title><link rel="icon" href="data:," /></head>\n<body>\n<div id="root"><!--app--></div>\n<!--props-->\n<script type="module" src="/assets/client.js"></script>\n</body>\n</html>\n',
+    "api/api.go": "package api\n",
+    "public/note.txt": "a file\n",
+    "client/widget.ts": 'document.documentElement.dataset.widget = "1";\nexport {};\n',
+    "i18n.ts": 'import { defineI18n } from "borgo-framework";\nexport const i18n = defineI18n({ languages: ["en", "it"], defaultLanguage: "en" });\n',
+    "messages/en.json": '{ "hi": "Hello" }\n',
+    "messages/it.json": '{ "hi": "Ciao" }\n',
+    "components/Counter.tsx": `"use client";
+import { useEffect, useState, type ReactNode } from "react";
+import { navigate, revalidate, useT } from "borgo-framework";
+export function Counter({ name, children }: { name: string; children?: ReactNode }) {
+  const [n, set] = useState(0);
+  useEffect(() => {
+    const w = window as any;
+    (w.ran ??= []).push("+" + name);
+    return () => void w.ran.push("-" + name);
+  }, []);
+  return <button data-counter={name} onClick={() => set(n + 1)}>{name} {n}{children}</button>;
+}
+export function Go({ to, again }: { to: string; again?: boolean }) {
+  return <button data-go={to} onClick={() => void (again ? revalidate() : navigate(to))}>go</button>;
+}
+export function Hi() {
+  const t = useT();
+  return <i data-hi="client">{t("hi")}</i>;
+}
+`,
+    "islands/Bell.tsx": 'import { useState } from "react";\nimport { useT } from "borgo-framework";\nexport default function Bell({ name }: { name: string }) {\n  const [n, set] = useState(0);\n  const t = useT();\n  return <button data-bell={name} onClick={() => set(n + 1)}>{t("hi")} {n}</button>;\n}\n',
+    "pages/_layout.tsx": `const paths = ${JSON.stringify(ROUTER_PATHS)};
+export default function Layout({ children }: any) {
+  return (
+    <>
+      <nav>
+        {paths.map((path) => <a key={path} href={path} data-to={path} style={{ marginRight: 4 }}>{path}</a>)}
+        <a href="/two" data-to="native" data-borgo-native="">native</a>
+        <a href="/two" data-to="target" target="other">target</a>
+        <a href="/note.txt" data-to="download" download="">download</a>
+        <a href="#here" data-to="#here">here</a>
+        <a href="#" data-to="#">top</a>
+        <a href="/api/none" data-to="api">api</a>
+      </nav>
+      {children}
+      <p id="here" style={{ marginTop: 1800 }}>here</p>
+    </>
+  );
+}
+`,
+    "pages/index.tsx": live.replace("Counter }", "Counter, Go }") + page("home", '<Counter name="home"><b>child</b></Counter><Go to="/two" /><Go to="" again /><input name="typed" />', 'export const head = () => ({ title: "Home", meta: [{ name: "description", content: "of home" }] });\n') + data,
+    "pages/two.tsx": live + loader + page("two", '<Counter name="two" /><p id="q">{props.q}</p>', 'export const loader = ({ request }: LoaderContext) => ({ q: new URL(request.url).searchParams.get("q") ?? "-" });\nexport const head = () => ({ title: "Two", links: [{ rel: "canonical", href: "/two" }] });\n') + data,
+    "pages/plain.tsx": page("plain") + data,
+    "pages/hyd.tsx": `import { useState } from "react";\nimport { useT } from "borgo-framework";\nexport const head = () => ({ title: "Hydrated" });\nexport default function Page() {\n  const [n, set] = useState(0);\n  return <main data-page="hyd"><h1>hyd</h1><button data-counter="hyd" onClick={() => set(n + 1)}>hyd {n}</button></main>;\n}\n`,
+    "pages/hyd2.tsx": page("hyd2", '<p>{props.q}</p><form method="post"><button name="b" value="1">post</button></form><i id="said">{props.actionData?.said}</i>', 'export const loader = () => ({ q: "loaded" });\nexport const action = async () => { await new Promise((done) => setTimeout(done, 300)); return { said: "posted" }; };\n'),
+    "pages/late.tsx": live + 'import { Suspense } from "react";\n' + after + 'async function Part() {\n  await after(500);\n  return <div id="part" style={{ height: 3000 }}><Counter name="part" /><p id="late-end">end</p></div>;\n}\n' + page("late", '<Counter name="late" /><Suspense fallback={<i id="waits">waits</i>}><Part /></Suspense>') + data,
+    // (its answer is cut by the test on the way)
+    "pages/broken.tsx": live + 'import { Suspense } from "react";\n' + after + 'async function Part() {\n  await after(300);\n  return <p id="part">part</p>;\n}\n' + page("broken", '<Counter name="broken" /><Suspense fallback={<i id="waits">waits</i>}><Part /></Suspense>') + data,
+    "pages/tall.tsx": live + 'import { Suspense } from "react";\n' + after + 'async function Part() {\n  await after(400);\n  return <h2 id="later">later</h2>;\n}\n' + page("tall", '<Counter name="tall" /><div style={{ height: 2500 }} /><h2 id="deep">deep</h2><div style={{ height: 2500 }} /><Suspense fallback={<i id="waits">waits</i>}><Part /></Suspense><div style={{ height: 2500 }} />') + data,
+    "pages/isle.tsx": 'import { Island } from "borgo-framework";\nimport Bell from "../islands/Bell";\n' + live + page("isle", '<Counter name="isle" /><Island name="Bell" component={Bell} props={{ name: "isle" }} />') + data,
+    "pages/entry.tsx": page("entry", "", 'export const scripts = ["widget"];\n') + data,
+    "pages/sent/index.tsx": sent("/two?q=sent", data),
+    "pages/sent/hyd.tsx": sent("/hyd", data),
+    "pages/cycle/a.tsx": sent("/cycle/b", data),
+    "pages/cycle/b.tsx": sent("/cycle/a", data),
+    // a cycle of the two kinds
+    "pages/cycle/hyd.tsx": sent("/cycle/data"),
+    "pages/cycle/data.tsx": sent("/cycle/hyd", data),
+    "pages/out.tsx": sent("https://elsewhere.test/there", data),
+    "pages/csp.tsx": page("csp", "", 'export const csp = { "img-src": ["https://img.test"] };\n') + data,
+    "pages/slow.tsx": after + live + page("slow", '<Counter name="slow" />', "export const loader = async () => { await after(700); return {}; };\n") + data,
+    "pages/slow2.tsx": after + live + page("slow2", '<Counter name="slow2" />', "export const loader = async () => { await after(700); return {}; };\n") + data,
+    "pages/slowhyd.tsx": after + page("slowhyd", "", "export const loader = async () => { await after(700); return {}; };\n"),
+    // an address that both kinds of page match: the server says whose it is
+    "pages/x/[slug].tsx": page("slug", "<p>{props.params?.slug}</p>"),
+    "pages/x/server.tsx": live.replace("../", "../../") + page("xserver", '<Counter name="xserver" />') + data,
+    "pages/who.tsx": loader + live + page("who", '<p id="who">{props.who}</p><Counter name="who" />', 'export const loader = ({ request }: LoaderContext) => ({ who: /(?:^|;\\s*)user=([a-z]+)/.exec(request.headers.get("cookie") ?? "")?.[1] ?? "nobody" });\n') + data,
+    "pages/[lang]/hello.tsx": 'import { Island, useT } from "borgo-framework";\nimport Bell from "../../islands/Bell";\nimport { Hi } from "../../components/Counter";\nexport default function Page() {\n  const t = useT();\n  return <main data-page="hello"><h1>hello</h1><i data-hi="server">{t("hi")}</i><Hi /><Island name="Bell" component={Bell} props={{ name: "hello" }} /></main>;\n}\n' + data,
+    "pages/[lang]/ciao.tsx": 'import { useT } from "borgo-framework";\nexport default function Page() {\n  const t = useT();\n  return <main data-page="ciao"><h1>ciao</h1><i data-hi="page">{t("hi")}</i></main>;\n}\n',
+    "pages/throws.tsx": page("throws", "", 'export const loader = () => { throw new Error("no"); };\n') + data,
+    "pages/_404.tsx": live + page("none", '<Counter name="none" />') + data,
+    "pages/form.tsx": `import { CsrfField, type ActionContext } from "borgo-framework";\n${live}export const action = async ({ request }: ActionContext) => ({ q: String((await request.formData()).get("q")) });\n${page("form", '<form method="post"><CsrfField /><input name="q" /><button id="send">send</button><b id="said">{props.actionData?.q}</b></form><Counter name="form" />')}${data}`,
+  };
+}

@@ -64,8 +64,8 @@ const ask = (page: Page, path: string) =>
   page.evaluate(async ([path, islands, csp]) => {
     // (kept from the first time: the script stands at the end of the page, and goes with it)
     const kept = self as unknown as { entry?: HTMLScriptElement };
-    const entry = (kept.entry ??= document.querySelector<HTMLScriptElement>("script[data-borgo-nav]")!);
-    const [build, file] = entry.dataset.borgoNav!.split(" ");
+    const entry = (kept.entry ??= document.querySelector<HTMLScriptElement>('script[src*="/b-"]')!);
+    const [build, file] = (self as unknown as { __BORGO_NAV__: string[] }).__BORGO_NAV__;
     const [client, { nav }] = await Promise.all([import(new URL(file!, entry.src).href), import(entry.src)]);
     const at = new URL(path, location.href);
     at.searchParams.set("__borgo", "nav");
@@ -153,7 +153,7 @@ test("a client component of an answer lives, with its server children and with t
   const errors = nothing(page);
   await page.goto(`${app.base}/open/1`);
   // (a page with nothing hydrated names no file: from there a document is loaded)
-  expect(await page.locator("script[data-borgo-nav]").count()).toBe(0);
+  expect(await page.evaluate(() => "__BORGO_NAV__" in self)).toBe(false);
   await page.goto(`${app.base}/bounded`);
   expect((await ask(page, "/live")).said).toEqual([]);
   const counters = page.locator("button");
