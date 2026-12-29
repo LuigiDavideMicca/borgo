@@ -128,7 +128,7 @@ func TestAPageWhoseComponentWasPurgedAsItWasRenderedIsNotStored(t *testing.T) {
 
 func TestTheTagsAndTheEndOfAPageOutliveARestart(t *testing.T) {
 	keepsComponents(t)
-	render, _ := keptPage("5;"+url.PathEscape(`["one"]`), nil)
+	render, _ := keptPage("5000;"+url.PathEscape(`["one"]`), nil)
 	persist := &isrPersist{dir: t.TempDir(), buildID: "b"}
 	policy := &isrPolicy{manual: true}
 	i := newIsr(render, persist, func(string) {})
