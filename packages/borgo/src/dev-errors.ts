@@ -251,7 +251,7 @@ export function appSource(root: string, path: string): { real: string; rel: stri
 type Resolved = DevFrame & { content?: string; read?: string };
 
 // one line, of a length: a name from a stack is shown, never trusted
-const shownName = (text: string) => text.replace(/[\0-\x1f\x7f\u2028\u2029]+/g, " ").slice(0, 300);
+const shownName = (text: string) => text.replace(/[\0-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").slice(0, 300);
 
 // A frame as the stack had it, turned into a file of the app where it is one.
 //
@@ -656,9 +656,30 @@ export type DevToolOptions = {
 };
 
 const IN_BROWSER: Partial<Record<DevErrorKind, string>> = { rejection: "a promise rejected with nobody waiting for it", hydration: "the page built in the browser is not the one the server sent" };
+// a text of somebody else's in the terminal: nothing of it moves the cursor, colours a line, or turns what is read around
+export const clean = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "?");
+export const cleanLine = (text: string) => clean(text).replace(/[\t\n]/g, "?");
 // what a page reported, on one line: its words are shown, never trusted
 export const browserLine = (e: DevError): string =>
-  shownName(`in the browser: ${IN_BROWSER[e.kind] ? `${IN_BROWSER[e.kind]}: ` : ""}${e.name}: ${e.message.split("\n")[0]}${e.source ? ` (${e.source.file}:${e.source.line})` : ""}`.slice(0, 280)) + (e.route ? ` ${c.dim(e.route.split("?")[0]!)}` : "");
+  cleanLine(`in the browser: ${IN_BROWSER[e.kind] ? `${IN_BROWSER[e.kind]}: ` : ""}${e.name}: ${e.message.split("\n")[0]}${e.source ? ` (${e.source.file}:${e.source.line})` : ""}`.slice(0, 280)) + (e.route ? ` ${c.dim(cleanLine(e.route.split("?")[0]!))}` : "");
+
+// a page can fail a hundred times a second: so many lines in so long, and then how many more there were
+export function fewLines(say: (line: string) => void, most = 10, wait = 5_000): (text: string) => void {
+  let lines: { said: number; more: number } | null = null;
+  return (text) => {
+    if (!lines) {
+      const mine = (lines = { said: 0, more: 0 });
+      const timer = setTimeout(() => {
+        lines = null;
+        if (mine.more) say(`in the browser: ${mine.more} more error${mine.more > 1 ? "s" : ""}, the last of them on the page`);
+      }, wait);
+      timer.unref?.();
+    }
+    if (lines.said++ < most) say(text);
+    else lines.more++;
+  };
+}
+const sayFromBrowser = fewLines((line) => console.error(`  ${c.red(g.err)} ${line}`));
 
 // the three doors. null: not one of them
 export async function devTools(req: Request, url: URL, options: DevToolOptions = {}): Promise<Response | null> {
@@ -713,7 +734,7 @@ export async function devTools(req: Request, url: URL, options: DevToolOptions =
     ),
   );
   // the terminal too: whoever works there does not see the page. Once for each error in a row
-  if (!record.count) console.error(`  ${c.red(g.err)} ${browserLine(record)}`);
+  if (!record.count) sayFromBrowser(browserLine(record));
   // the token is not among what is answered: whoever asked has it already
   return json({ error: record, text: agentText(record), ...(options.panel ? { html: options.panel(record) } : {}) });
 }

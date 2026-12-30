@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { constants, setPriority } from "node:os";
 
 import { wireOverlay } from "./client-overlay";
-import { agentText, devCaller, devToken, recordError, sameSecret, type DevError } from "./dev-errors";
+import { agentText, clean, cleanLine as line, devCaller, devToken, recordError, sameSecret, type DevError } from "./dev-errors";
 import { callName, callOf, pack, staysHere, type Answered, type Drawing, type HandedPage, type Said } from "./drawing-handover";
 import { drawingCommand } from "./drawing-seal";
 import type { PermissionAnswer, PermissionScope } from "./permission-scope";
@@ -399,8 +399,6 @@ export function devDrawings(boot: number, notes: boolean, root = process.cwd()):
   });
 }
 // (what a page holds is a visitor's as well: no control character reaches the terminal)
-const clean = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
-const line = (text: string) => clean(text).replace(/[\t\n]/g, "?");
 
 // GET /__borgo/dev/compare.json?page=<path and query>: asked once by each page of the developer's, and answered when
 // its second drawing is over: 204, or what is different. For whom the other dev tools are (dev-errors.ts), with the
