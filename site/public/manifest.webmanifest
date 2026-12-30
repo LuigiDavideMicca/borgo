@@ -1,7 +1,7 @@
 {
   "name": "borgo",
   "short_name": "borgo",
-  "description": "The React framework with a Go server inside.",
+  "description": "A React framework with a Go server inside.",
   "start_url": "/",
   "display": "browser",
   "background_color": "#FFFFFF",

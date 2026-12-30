@@ -24,7 +24,7 @@ export const CASE_STUDY = "https://luigimicca.com/en/work/borgo-open-source-fram
 
 export const COMMAND = "bunx create-borgo@latest my-app";
 
-export const TAGLINE = "The React framework with a Go server inside";
+export const TAGLINE = "a React framework with a Go server inside";
 export const DESCRIPTION =
   "borgo is a React framework with a Go server inside. Its engine, Intarsio, draws the whole page on your own machine and sends code only for the pieces that move.";
 
