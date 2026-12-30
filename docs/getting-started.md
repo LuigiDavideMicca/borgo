@@ -223,6 +223,7 @@ Create `pages/links.tsx`:
 import { useEffect, useState } from "react";
 import { ApiError, CsrfField, redirect, subscribe, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Link } from "@/.borgo/api-types";
+import { FormError } from "@/lib/form-error";
 
 export const head = { title: "Links" };
 
@@ -260,11 +261,11 @@ export default function Links({ links: initial, actionData }: { links: Link[]; a
       <h1>Links</h1>
       <form method="post">
         <CsrfField />
-        <input name="url" placeholder="https://..." />
-        <input name="title" placeholder="Title (optional)" />
+        <input name="url" aria-label="Address" placeholder="https://..." />
+        <input name="title" aria-label="Title" placeholder="Title (optional)" />
         <button>Share</button>
       </form>
-      {actionData?.error && <p className="error">{actionData.error}</p>}
+      <FormError of={actionData} />
       <ul>
         {links.map((link) => (
           <li key={link.id}>
@@ -277,7 +278,7 @@ export default function Links({ links: initial, actionData }: { links: Link[]; a
 }
 ```
 
-The `loader` runs on the server before rendering, and what it returns becomes the props. They are in the HTML before any JavaScript runs, and readable by the visitor, so return what the page shows. The `action` takes the form's `POST`, and turns the API's own refusals - the limit, a bad link - into a message beside the form instead of an error page. With JavaScript off it works as a classic post, redirect and get; with it on, the runtime submits over `fetch` and renders in place, and an object returned instead of a redirect becomes `actionData`. `<CsrfField />` is what makes a cross-site copy of the form fail. The check is off under `borgo dev` and enforced in production, so a form without it works now and breaks on the first deploy.
+The `loader` runs on the server before rendering, and what it returns becomes the props. They are in the HTML before any JavaScript runs, and readable by the visitor, so return what the page shows. The `action` takes the form's `POST`, and turns the API's own refusals - the limit, a bad link - into a message beside the form instead of an error page. With JavaScript off it works as a classic post, redirect and get; with it on, the runtime submits over `fetch` and renders in place, and an object returned instead of a redirect becomes `actionData`. `FormError` came with the app, in `lib/form-error.tsx`: it shows the message, has a screen reader read it out, and brings the keyboard to it. `<CsrfField />` is what makes a cross-site copy of the form fail: a form without it is answered `403`, here as in production.
 
 Now break it on purpose. Change `"GET /api/links"` to `"GET /api/link"`, and `bunx tsc --noEmit` answers:
 

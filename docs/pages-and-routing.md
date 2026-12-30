@@ -673,7 +673,7 @@ export default function Home({ actionData }: { actionData?: { error?: string } }
         <input name="title" placeholder="Title" />
         <button>Add</button>
       </form>
-      {actionData?.error && <p className="error">{actionData.error}</p>}
+      {actionData?.error && <p role="alert">{actionData.error}</p>}
     </main>
   );
 }
@@ -683,6 +683,8 @@ What the action returns decides what happens next:
 
 - **A `Response`** is sent as-is. `redirect(to)` gives you post/redirect/get, which is what you want after a successful mutation.
 - **Any other object** re-renders the page with that object as the `actionData` prop, merged over the loader's props — the loader runs again first, so the page sees fresh data *and* the action's result. Validation errors belong here.
+
+Nobody who does not see the page learns of a message that only appears on it, and with an enhanced form the page is not loaded again. `role="alert"` has a screen reader read it out. Bring the keyboard to it as well: `lib/form-error.tsx` of the `full` template is the component that does both, for one message. Where each field has its own, mark the field with `aria-invalid` and move to the first of them each time the action has answered: `useEffect(() => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), [actionData])`.
 
 On hydrated pages the runtime enhances the form: the action runs over `fetch` and the page re-renders in place, keeping your scroll position. A redirect back to the same page refreshes it where you are; a redirect elsewhere becomes a client-side navigation. Without JavaScript — or on a `hydrate = false` page — the identical form falls back to the classic post cycle. Both paths are real, and both are tested.
 

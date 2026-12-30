@@ -9,7 +9,8 @@ export default function Live() {
   // server-sent events, straight from the Go api through the front server
   useEffect(() => {
     const source = new EventSource("/api/events");
-    source.addEventListener("tick", (e) => setTick((e as MessageEvent).data));
+    // what Go publishes arrives as JSON, a string too
+    source.addEventListener("tick", (e) => setTick(JSON.parse((e as MessageEvent).data)));
     return () => source.close();
   }, []);
 

@@ -1,4 +1,5 @@
 import { ApiError, CsrfField, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
+import { FormError } from "@/lib/form-error";
 import { pageHead } from "@/lib/head";
 
 export const head = pageHead("Log in · {{name}}", "/login");
@@ -33,11 +34,11 @@ export default function Login({ actionData }: { actionData?: { error?: string } 
       <h1>Log in</h1>
       <form method="post">
         <CsrfField />
-        <input name="username" placeholder="Username" autoComplete="username" />
-        <input name="password" type="password" placeholder="Password" autoComplete="current-password" />
+        <input name="username" aria-label="Username" placeholder="Username" autoComplete="username" />
+        <input name="password" type="password" aria-label="Password" placeholder="Password" autoComplete="current-password" />
         <button type="submit">Log in</button>
       </form>
-      {actionData?.error && <p className="error">{actionData.error}</p>}
+      <FormError of={actionData} />
       <p>
         No account? <a href="/register">Register</a>
       </p>

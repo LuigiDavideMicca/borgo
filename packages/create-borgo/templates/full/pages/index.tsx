@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CsrfField, apiFetch, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Note } from "@/.borgo/api-types";
+import { FormError } from "@/lib/form-error";
 import { pageHead } from "@/lib/head";
 
 export const head = pageHead("Notes · {{name}}", "/", "a borgo app with auth, crud and realtime");
@@ -60,11 +61,11 @@ export default function Home({
       <p>Server-rendered by Bun, data from the Go API, mutations through a borgo action.</p>
       <form method="post">
         <CsrfField />
-        <input name="title" placeholder="Title" />
-        <input name="body" placeholder="Details (optional)" />
+        <input name="title" aria-label="Title" placeholder="Title" />
+        <input name="body" aria-label="Details" placeholder="Details (optional)" />
         <button type="submit">Add</button>
       </form>
-      {actionData?.error && <p className="error">{actionData.error}</p>}
+      <FormError of={actionData} />
       <ul className="notes">
         {notes.map((n) => (
           <li key={n.id}>
