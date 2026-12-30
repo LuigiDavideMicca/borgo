@@ -1466,7 +1466,7 @@ export async function serve({
     draws.begin(async ({ at, file, params, status, extra, request }) => {
       const route = at === "404" ? notFound : at === "500" ? serverError : routes[at];
       if (!route || `pages/${route.file}` !== file) throw new Error("the app was built again");
-      const res = await asOneRequest((req) => renderPage(req, route, params as RouteParamValues, status, extra))(new Request(request.url, request));
+      const res = await (keeping?.around ?? ((page) => page))(asOneRequest((req) => renderPage(req, route, params as RouteParamValues, status, extra)))(new Request(request.url, request));
       await res.body?.cancel();
     });
     return undefined as never;

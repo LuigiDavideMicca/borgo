@@ -326,7 +326,7 @@ func (i *isr) purgeInTurn(path string) {
 	i.mu.Lock()
 	now := i.now()
 	for of, p := range i.tablePurges {
-		if now.Sub(p.at) >= tablePurgeEvery {
+		if !p.again && now.Sub(p.at) >= tablePurgeEvery {
 			delete(i.tablePurges, of)
 		}
 	}

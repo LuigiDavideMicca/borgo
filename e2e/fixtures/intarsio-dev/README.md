@@ -1,1 +1,1 @@
-An app for `e2e/intarsio-dev.e2e.ts`: `borgo dev --intarsio` with a page that hydrates, a server page with a client component, an island and a kept component, and pages with a mistake each. The spec copies it, runs a dev server on the copy and edits its files with a page open.
+An app for `e2e/intarsio-dev.e2e.ts`: `borgo dev --intarsio` with a page that hydrates, a server page with a client component, an island and a kept component, a page with live parts, and pages with a mistake each. The spec copies it, runs a dev server on the copy and edits its files with a page open.
