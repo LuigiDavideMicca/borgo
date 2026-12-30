@@ -1,6 +1,6 @@
 import type { LayoutProps, LoaderContext } from "borgo-framework";
 import { Footer, Nav } from "@/components/Chrome";
-import { version } from "@/lib/releases";
+import { version } from "@/lib/version";
 
 // the card of every page that draws none of its own: see lib/card.tsx
 export { layoutCard as card } from "@/lib/card";
@@ -11,7 +11,7 @@ export const scripts = ["site"];
 
 // the frame of every page: which version this is, and where the reader is
 export async function loader({ request }: LoaderContext) {
-  return { version: version(), here: new URL(request.url).pathname };
+  return { version, here: new URL(request.url).pathname };
 }
 
 export default function Frame({ children, version, here }: LayoutProps<typeof loader>) {
