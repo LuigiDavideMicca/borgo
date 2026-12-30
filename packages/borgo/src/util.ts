@@ -837,6 +837,11 @@ export async function freePorts(count: number): Promise<number[]> {
   return ports;
 }
 
+// a free port that is neither of the two the app is told to use: nothing
+// listens on them yet, so the system may hand out either
+export const freePortBeside = async (env: Record<string, string | undefined>, ports: (count: number) => Promise<number[]> = freePorts): Promise<number> =>
+  (await ports(3)).find((port) => port !== Number(env.PORT) && port !== Number(env.API_PORT))!;
+
 // whether something accepts a connection on 127.0.0.1:port. A listen of our
 // own is no test: on Windows a second process binds a port another one listens
 // on without an error, exclusive or not, and takes its traffic (measured)
@@ -868,14 +873,14 @@ export function namedRenderPort(env: Record<string, string | undefined>): number
 // the port as named, or a free one. borgo dev uses this: it asks every port it
 // will use whether something already answers, after its own session lock
 export async function pickRenderPort(env: Record<string, string | undefined>): Promise<number> {
-  return namedRenderPort(env) ?? (await freePorts(1))[0]!;
+  return namedRenderPort(env) ?? (await freePortBeside(env));
 }
 
 // the port borgo start hands both halves: a free one, or the one named -
 // refused when something already answers there, rather than taking its traffic
 export async function resolveRenderPort(env: Record<string, string | undefined>): Promise<number> {
   const named = namedRenderPort(env);
-  if (named === undefined) return (await freePorts(1))[0]!;
+  if (named === undefined) return freePortBeside(env);
   if (await portAnswers(named)) {
     throw new Error(
       `BORGO_RENDER_PORT ${named} is already answering on 127.0.0.1 - another app holds it. ` +

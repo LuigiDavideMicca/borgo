@@ -394,9 +394,10 @@ switch (command) {
       if (renderOnly) process.env.BORGO_RENDER_PORT ||= "1";
       else process.env.BORGO_RENDER_PORT = String(await resolveRenderPort(process.env));
       if (processes > 1) {
-        // one more than needed: the first one's may be among them, free again
+        // three more than needed: the first one's may be among them, free again, and the api's and the front's, free still
         const own = Number(process.env.BORGO_RENDER_PORT);
-        others = (await freePorts(processes)).filter((port) => port !== own).slice(0, processes - 1);
+        const taken = [own, Number(process.env.PORT), Number(process.env.API_PORT)];
+        others = (await freePorts(processes + 2)).filter((port) => !taken.includes(port)).slice(0, processes - 1);
       }
       // the key of the link is read here: a file that holds none refuses the start
       topology = frontTopology(process.env);
