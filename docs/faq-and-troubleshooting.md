@@ -16,8 +16,8 @@ No, and there will be none. A function marked in place is called by an id nobody
 **Does my app work without JavaScript?**
 Yes. Pages are server-rendered, forms post natively (the client runtime only *enhances* them when present), and `hydrate = false` pages ship no page JavaScript at all. See [client navigation and hydration](client-navigation.md).
 
-**Are there React Server Components?**
-No. borgo's model is one loader per page feeding plain components — simpler to reason about, and honest about where code runs. [Why, what it costs, and what would reopen the decision](why.md#why-no-react-server-components) is argued with the other design positions.
+**Are there server components?**
+Yes, since 2.0, on pages that export `hydrate = false`, in an app that turns on [Intarsio](intarsio.md), borgo's own engine. They are not React's: there is no Flight and no `"use server"`, and a library that needs either does not work. [Why, and what it costs](why.md#why-an-engine-of-its-own). The model to begin with is still one loader per page feeding plain components.
 
 **Which databases can I use?**
 Any — the API is plain Go, so every Go driver works. The `full` template and the examples use SQLite with a `/data` volume (`DB_PATH`); [the database](database.md) has the driver, the migration runner the template scaffolds, and what changes for Postgres.

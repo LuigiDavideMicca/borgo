@@ -28,13 +28,13 @@ What configuration exists is environment variables, and they describe facts abou
 
 ### 4. Keep the public API small
 
-The root Go package exports a little over a hundred names, and the npm package has one entry point users are expected to import. That is the whole surface, and [the reference](docs/api-reference.md) lists all of it in one file of about a thousand lines.
+The root Go package exports about two hundred names. The npm package has one entry point every app imports, and a few beside it for those that need them (`/keep`, `/cache`, `/testing`, the adapters). That is the whole surface, and [the reference](docs/api-reference.md) lists all of it in one file.
 
-Every export is a promise that outlives the release it shipped in. An unexported helper can be rewritten on a Tuesday; an exported one is a support obligation for the rest of 1.x. When a change can be made without adding a name, make it without adding a name.
+Every export is a promise that outlives the release it shipped in. An unexported helper can be rewritten on a Tuesday; an exported one is a support obligation for the rest of the major. When a change can be made without adding a name, make it without adding a name.
 
 ### 5. Ship a complete framework, not a framework plus twenty required plugins
 
-An app scaffolded with `create-borgo` can serve pages, call typed Go routes, sign sessions, hash passwords, defend form actions against CSRF, stream server-sent events, relay WebSocket topics, compress its own responses, export itself statically, generate its deploy configs and diagnose its own environment — with zero runtime dependencies in the Go module and three in the npm package.
+An app scaffolded with `create-borgo` can serve pages, call typed Go routes, sign sessions, hash passwords, defend form actions against CSRF, stream server-sent events, relay WebSocket topics, compress its own responses, export itself statically, generate its deploy configs and diagnose its own environment — with one dependency in the Go module that reaches the binary, the Go project's own `golang.org/x/image`, and four in the npm package.
 
 The point is not minimalism for its own sake. It is that a framework whose "getting started" ends with choosing between four session libraries has moved its hardest decisions onto its users. Everything in the list above is something nearly every app needs and nearly every app would otherwise get subtly wrong.
 
@@ -46,7 +46,9 @@ A feature proposal that cannot state its cost has not been finished yet.
 
 ### 7. The core stays boring, predictable and stable
 
-Go handlers are `func(http.ResponseWriter, *http.Request)` registered on `net/http` method patterns — the standard library's own router is the authority on pattern syntax and conflicts. Pages are plain React components. There is no custom module graph, no proprietary component protocol, no bespoke async model.
+Go handlers are `func(http.ResponseWriter, *http.Request)` registered on `net/http` method patterns — the standard library's own router is the authority on pattern syntax and conflicts. Pages are plain React components. There is no bespoke async model, and no protocol between the server and the browser but HTML, JSON and React's own hydration.
+
+2.0 added an exception that has to keep earning its place: [Intarsio](docs/intarsio.md), a page engine of borgo's own. It stays inside three limits. It is off until an app asks. Its output is compared byte for byte with `react-dom/server`, which draws whatever the engine does not take. And in the browser the components run on React itself. A change that breaks one of the three is a change to this file first.
 
 Boring means a Go developer can read `borgo.go` in an afternoon, and a React developer already knows how a page works. It also means most bugs are in *your* code, which is where you can fix them.
 
@@ -84,6 +86,7 @@ The following will not be added to borgo's core:
 - **A job broker.** 1.3 ships [package `jobs`](docs/jobs.md), and it is meant to stay small: rows of a table in the app's own database - Postgres, or since 1.4 SQLite - enqueued in the transaction of the change that causes them, retried with a growing wait, stopped with the server, run at least once. It is a package an app imports or does not - the root package knows nothing of it - built on `database/sql` alone. What stays out: a broker or a server of its own, any database but those two, priorities, ordering, rate limits, exactly-once runs and workflows of steps.
 - **Email sending in the core.** The root package sends no mail and imports nothing that does. 2.0 ships [package `mail`](docs/mail.md) beside it, as `jobs` is beside it: a `Mailer`, a mail server or a provider's HTTP API as transports, letters sent through the queue, and the refusal of anything a visitor could write a header with. An app that sends none carries none of it. What stays out: a provider SDK, templates kept anywhere but in the app, bounces and complaints, lists and campaigns, signing with DKIM.
 - **A scheduler of its own.** 1.4's [`borgo.Cron`](docs/cron.md) runs a function on a cron schedule inside the process that serves, and with a store in the app's own database runs each time once across instances. What stays out: a scheduler process, a schedule kept anywhere but in the code, and runs on machines that do not register the job.
+- **Functions the browser calls by an invented id** (`"use server"`). 2.0 has [server components](docs/client-navigation.md#server-pages-borgo_engine2) and [routes written in TypeScript](docs/typed-bridge.md): a route has a name, a method and a declared shape, and what comes from a browser is read as JSON and checked. What stays out: a decoder that turns a browser's bytes into calls and objects of the server.
 - **A Redis abstraction.**
 - **GraphQL.**
 - **A Prisma wrapper**, or any other adapter for a specific data tool.
@@ -108,4 +111,4 @@ The list above is not a mood. It is what keeps principles 1, 4, 6 and 7 affordab
 
 Open an issue before the pull request. A principle that no longer matches the codebase is a bug in this file, and it should be fixed here first — deliberately, with the reasoning written down — rather than eroded one merge at a time.
 
-See also: [CONTRIBUTING.md](CONTRIBUTING.md) for how to work on the repo, [docs/api-stability.md](docs/api-stability.md) for what 1.x will promise, and [docs/api-reference.md](docs/api-reference.md) for the surface that promise covers.
+See also: [CONTRIBUTING.md](CONTRIBUTING.md) for how to work on the repo, [docs/api-stability.md](docs/api-stability.md) for what a major promises, and [docs/api-reference.md](docs/api-reference.md) for the surface that promise covers.
