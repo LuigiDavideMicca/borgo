@@ -67,6 +67,8 @@ export function answer(seed: number, step: number, change: number): Answer {
   let part = 0;
   const of: Record<number, number> = {};
   const late: Json[][] = [];
+  // what is said of its islands, before the page
+  const rows: Record<string, Json> = {};
   // `path`: where it stands, with the kind and the name of all that it stands in
   const node = (path: string, depth: number, space: string, waiting: boolean, clients: number): Json => {
     if (--left < 0) return null;
@@ -110,7 +112,9 @@ export function answer(seed: number, step: number, change: number): Answer {
       case "r": return ["r", "code", { "data-i": `${path} r` }, pick(path, "html", ["<b>x</b>y", "z", ""])];
       case "island": {
         const marker = pick(path, "island", ["A", "B"]);
-        return ["h", "aside", { "data-i": `${path} island ${marker}`, "data-borgo-island": marker }, "drawn by it"];
+        const iid = `i${Object.keys(rows).length}`;
+        rows[iid] = [marker, "load", {}];
+        return ["h", "aside", { "data-i": `${path} island ${marker}`, "data-borgo-island": marker, "data-borgo-iid": iid }, "drawn by it"];
       }
       case "w": {
         const how = waiting ? "there" : pick(path, "how", ["there", "late", "late", "fails"]);
@@ -143,7 +147,7 @@ export function answer(seed: number, step: number, change: number): Answer {
   const around = `h:main/0/g|${address}`;
   const inside = node(around, 0, "", false, 0);
   const page: Json = ["g", "layout", "", ["h", "main", { "data-i": "main" }, ["g", "page", address, inside, null], node("aside", 1, "", false, 0)]];
-  const lines = [["borgo", 1, T, "b", "p", { tpl: "t.json", code: components.map((_, i) => [i, "app.js", String(i)]) }], ["d", T, "d-1", travels], ["n", T, page], ...late];
+  const lines = [["borgo", 1, T, "b", "p", { tpl: "t.json", code: components.map((_, i) => [i, "app.js", String(i)]) }], ["d", T, "d-1", travels], ["i", T, "", [], rows], ["n", T, page], ...late];
   return { of, text: JSON.stringify(lines) };
 }
 
@@ -156,9 +160,9 @@ const all = () => {
 // the islands as their entry keeps them
 const islands = new Set<Element>();
 const drawn = new WeakSet<Element>();
-const door = (el?: Element | ((el: Element) => boolean)) => {
+const door = (el?: Element | ((el: Element) => boolean), _?: unknown, row?: unknown) => {
   if (typeof el === "function") for (const one of islands) el(one) && islands.delete(one);
-  else if (el) drawn.has(el) ? life.wrong.push("an island drawn twice") : drawn.add(el);
+  else if (el) !row || drawn.has(el) ? life.wrong.push("an island drawn twice, or with no row") : drawn.add(el);
   else for (const one of document.querySelectorAll("[data-borgo-island]")) drawn.has(one) ? islands.add(one) : life.wrong.push("an island nobody drew");
 };
 const mix = (left: Json[][], of: Record<number, number>, seed: number) => {
@@ -194,7 +198,7 @@ export async function chain(seed: number, steps: number, change: number, frame: 
   let was = new Map<string, HTMLElement[]>();
   for (let step = 0; step < steps; step++) {
     const one = answer(seed, step, change);
-    const [first, d, page, ...late] = say(one) as [Json[], Json[], Json[], ...Json[][]];
+    const [first, d, isles, page, ...late] = say(one) as [Json[], Json[], Json[], Json[], ...Json[][]];
     const roll = hash(`${seed} ${step} roll`);
     const closed = step > 0 && roll < 0.25;
     if (closed) for (const at of here().querySelectorAll<HTMLElement>('[data-open="true"]')) if (at.isConnected && hash(`${seed}${step}${at.parentElement!.getAttribute("data-i")}`) < 0.5) at.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -204,9 +208,9 @@ export async function chain(seed: number, steps: number, change: number, frame: 
       // an answer that is overtaken: before it is drawn, or before its last parts are there
       const other = answer(seed, step + 100, change);
       const lines = say(other);
-      const o = [...lines.slice(0, 3), ...mix(lines.slice(3), other.of, seed)];
+      const o = [...lines.slice(0, 4), ...mix(lines.slice(4), other.of, seed)];
       const a = byLine({ files });
-      for (const line of o.slice(0, 2 + Math.floor(hash(`${seed} ${step} cut`) * o.length))) await a.feed(line);
+      for (const line of o.slice(0, 3 + Math.floor(hash(`${seed} ${step} cut`) * o.length))) await a.feed(line);
       a.stop.abort();
       // (as a fetch that is given up does)
       await a.end();
@@ -227,9 +231,9 @@ export async function chain(seed: number, steps: number, change: number, frame: 
         shown: () => (drawn = true),
         ...(roll <= 0.75 ? { of: (kit: any) => ({ ...kit, fragment: () => { if (!left--) throw new TypeError("no more"); return kit.fragment(); }, flushSync: (f: () => void) => void ((left = -1), kit.flushSync(f)) }) } : {}),
       });
-      if (roll > 0.75) await (a.feed(first), a.feed(d)), await a.feed(["n", T, ["f", (page as Json[])[2]!, ["t", "nobody"]]]);
+      if (roll > 0.75) await (a.feed(first), a.feed(d), a.feed(isles)), await a.feed(["n", T, ["f", (page as Json[])[2]!, ["t", "nobody"]]]);
       else {
-        await (a.feed(first), a.feed(d));
+        await (a.feed(first), a.feed(d), a.feed(isles));
         await a.feed(page as Json[]);
       }
       while (!drawn && !a.said.length) await new Promise((done) => setTimeout(done, 1));
@@ -247,7 +251,7 @@ export async function chain(seed: number, steps: number, change: number, frame: 
       }
     }
     const [a, b] = [byLine({ files }), frame.nc.byLine({ files: theirs, who: String(seed * 1000 + step) })];
-    for (const line of [first, d, page, ...mix(late, one.of, seed + step), ["z", T, late.length + 3]]) {
+    for (const line of [first, d, isles, page, ...mix(late, one.of, seed + step), ["z", T, late.length + 4]]) {
       void a.feed(line);
       await b.feed(line);
     }

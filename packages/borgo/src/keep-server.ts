@@ -7,6 +7,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { csrfRuntime, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import type { IslandWatch } from "./adapter-islands";
+import { PageIslands } from "./island-server";
 import { LANGUAGE_HEADER } from "./i18n";
 import { pageLanguage, pagePayload, serverTranslator, type I18nRuntime } from "./i18n-server";
 import { areTags, type Kept, type KeepSlot, type Live } from "./keep";
@@ -260,6 +261,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     // what is drawn anew on each page, in the order it was met: `hole` says what stands for it in the html
     holes: Hole[] = [];
     islands = 0;
+    // their rows, and the word that stands for the key of the page
+    readonly told = new PageIslands(() => crypto.randomUUID().replaceAll("-", ""));
     readonly token = `k${crypto.randomUUID().replaceAll("-", "")}`;
     hole = (one: Hole): string => `<!--${this.token}h${this.holes.push(one) - 1}-->`;
     notKept(why: string): NotKept {
@@ -482,14 +485,15 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     }
 
     // What it is told of its islands, which is the document's to know: how many
-    // there are of React, whose html is whole but for its ids, and each one of
-    // another framework, which its document gives a key and a stylesheet
+    // there are of React, whose html is whole but for its ids and the key, with
+    // the row of each, and each one of another framework, which its document gives a key and a stylesheet
     watched(element: unknown): unknown {
       const watch: IslandWatch = () => void this.islands++;
-      watch.adapter = { key: null, mine: () => void this.islands--, drawn: () => true, row: () => {} };
+      watch.react = this.told;
+      watch.adapter = { key: null, next: (place) => this.told.next(place), mine: () => void this.islands--, drawn: () => true, row: () => {} };
       watch.held = (island) => {
         if (island.failed) throw this.notKept("the server half of an <Island> in it failed");
-        return h(Island, { island });
+        return h(Island, { island, missed: () => this.notKept("an <Island> of another framework stands inside one of React's") });
       };
       return withIslandWatch(element as Node, watch);
     }
@@ -584,14 +588,32 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     return outOfFill;
   };
 
-  // where an island of another framework stands in a fill
-  const Island = (_: { island: Extract<Hole, { island: unknown }>["island"] }) => null;
-  // on a page: its count of the React islands in a copy, and an island of another framework put in it
-  const Told = ({ islands }: { islands: number }) => {
+  // where an island of another framework stands in a fill. It is a hole and is not drawn, but in an island of React's,
+  // where the renderer asks for none
+  const Island = ({ missed }: { island: Extract<Hole, { island: unknown }>["island"]; missed: () => NotKept }) => raise(missed());
+  // on a page: a copy that holds islands. The page counts those of React and is told their rows; and what stands for an
+  // id has the number of this drawing, for a skeleton and its content may hold one copy in one place
+  const Copied = ({ engine, copy, id }: { engine: Engine; copy: Copy; id: string }) => {
     const watch = React.useContext(csrfRuntime()!.island) as IslandWatch | null;
-    for (let i = 0; i < islands; i++) watch?.();
-    return null;
+    for (let i = 0; i < copy.islands; i++) watch?.();
+    const own = watch?.react?.next(id) ?? id;
+    const { told } = copy;
+    if (told) watch?.react?.copied?.(told.rows, (said) => said.replaceAll(copy.token, own));
+    const key = watch?.react?.key;
+    // (a page that hydrates whole has no key, and its markers none)
+    return pieces(engine, copy, own, (html) => (told ? (key ? html.replaceAll(told.key, key) : html.replaceAll(` data-borgo-key="${told.key}"`, "")) : html)) as Node;
   };
+  const pieces = (engine: Engine, copy: Copy, id: string, text: (html: string) => string = (html) => html): Element =>
+    h(
+      React.Fragment,
+      null,
+      h(engine.RawHtml, { html: text(copy.html[0]!.join(id)) }),
+      ...copy.holes.flatMap((hole, i) => [
+        h(engine.Placed, { fmt: hole.fmt, node: "island" in hole ? h(Put, { island: hole.island, token: copy.token, id }) : h(hole.type, JSON.parse(hole.props)) }),
+        h(engine.RawHtml, { html: text(copy.html[i + 1]!.join(id)) }),
+      ]),
+    );
+  // an island of another framework in it
   const Put = ({ island, token, id }: { island: Extract<Hole, { island: unknown }>["island"]; token: string; id: string }) => {
     const watch = React.useContext(csrfRuntime()!.island) as IslandWatch | null;
     watch?.();
@@ -627,7 +649,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
 
   // The output, as the pieces between its holes and the places of its ids; or
   // why there is none. What it throws is the component's own error
-  const filled = async (engine: Engine, fill: Fill, props: object, around: Around): Promise<Pick<Copy, "html" | "holes" | "islands" | "token"> | NotKept> => {
+  const filled = async (engine: Engine, fill: Fill, props: object, around: Around): Promise<Pick<Copy, "html" | "holes" | "islands" | "told" | "token"> | NotKept> => {
     // in every id the component makes, and in nothing else: nobody can know it
     const { token } = fill;
     const options = {
@@ -661,12 +683,15 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     if (fill.gone) throw new Gone(fill.gone, !fill.renders);
     if (fill.unkeepable) return new NotKept(fill.unkeepable);
     if (fill.failed) return new NotKept("a part of it failed, and its fallback was drawn");
+    // (and an island that was thrown away has no row)
+    fill.told.see(Buffer.from(html));
     // (a hole is in the html where it was drawn, and the ones of a part that was drawn twice, or thrown away, are not)
     const pieces = html.split(new RegExp(`<!--${token}h(\\d+)-->`));
     return {
       html: pieces.filter((_, i) => i % 2 === 0).map((one) => one.split(token)),
       holes: pieces.filter((_, i) => i % 2 === 1).map((n) => fill.holes[Number(n)]!),
       islands: fill.islands,
+      told: fill.told.state(),
       token,
     };
   };
@@ -756,16 +781,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     }
     const [first] = copy.html;
     if (copy.html.length === 1 && copy.islands === 0) return h(engine.RawHtml, { html: first!.join(id) });
-    return h(
-      React.Fragment,
-      null,
-      ...(copy.islands ? [h(Told, { islands: copy.islands })] : []),
-      h(engine.RawHtml, { html: first!.join(id) }),
-      ...copy.holes.flatMap((hole, i) => [
-        h(engine.Placed, { fmt: hole.fmt, node: "island" in hole ? h(Put, { island: hole.island, token: copy.token, id }) : h(hole.type, JSON.parse(hole.props)) }),
-        h(engine.RawHtml, { html: copy.html[i + 1]!.join(id) }),
-      ]),
-    );
+    return copy.islands || copy.holes.some((hole) => "island" in hole) ? h(Copied, { engine, copy, id }) : pieces(engine, copy, id);
   };
 
   // a copy that is there and good, without waiting for anything. Null for

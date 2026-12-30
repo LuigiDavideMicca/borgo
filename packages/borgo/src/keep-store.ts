@@ -2,6 +2,8 @@
 // was purged (docs/design/component-cache.md, purgelog.go). Two bounded
 // things: how much is held, and by whom.
 
+import type { KeptIslands } from "./island-server";
+
 // what stands between two pieces of html, and is put there anew in each document
 export type Hole =
   // a client component: its props as text, and what the elements around it ask of its own
@@ -16,6 +18,8 @@ export type Copy = {
   holes: readonly Hole[];
   /** How many React islands are in the html. */
   islands: number;
+  /** What their markers say for the key of a page, and the row of each. */
+  told?: KeptIslands | null;
   /** What stands where an id goes in the text of an island. */
   token: string;
   /** Whose it is: "" in an app without tenants. */
@@ -93,6 +97,7 @@ export class KeepStore {
     }
     // (an island's words are not looked at: as wide as they can be)
     for (const hole of copy.holes) chars += "island" in hole ? hole.island.chars * 2 : hole.props.length * 2;
+    for (const [id, row] of copy.told?.rows ?? []) chars += (id.length + row.length) * 2;
     // what a string weighs in memory, and about what the rest of an entry does
     const bytes = chars * (wide ? 2 : 1) + pieces + 512;
     if (bytes > this.each || (this.most > 0 && bytes > this.most)) return;

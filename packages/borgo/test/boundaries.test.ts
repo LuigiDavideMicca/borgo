@@ -592,11 +592,9 @@ describe("an app with islands beside its boundaries", () => {
     for (const hydrate of ["hydrateRoot", "scoped"]) {
       const lines = islandsShownLater(hydrate);
       const js = new Bun.Transpiler({ loader: "ts" }).transformSync(lines.join("\n"));
-      expect(js).toContain(`${hydrate}(el, tree)`);
-      expect(js).toContain("mountIslands({ createElement, hydrateRoot: once, islands })");
-      // called once as the entry runs, as the entry of an app without boundaries calls mountIslands
-      expect(js.match(/^mountAll\(\);$/gm)).toEqual(["mountAll();"]);
-      expect(js).toMatch(/self\.__bi = mountAll;/);
+      // called once as the entry runs, as the entry of an app without boundaries calls mountIslands: what it
+      // returns looks again, and hydrates no island twice
+      expect(js).toMatch(new RegExp(`self\\.__bi = mountIslands\\(\\{ createElement, hydrateRoot${hydrate === "hydrateRoot" ? "(: hydrateRoot)?" : `: ${hydrate}`}, islands \\}\\);`));
     }
     const runtime = await Bun.file(join(dirname(import.meta.dir), "src/boundary-runtime.js")).text();
     expect(runtime).toContain("self.__bi?.()");

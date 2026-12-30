@@ -17,6 +17,7 @@ import { buildAdapterIslands, checkAdapters, checkNeeds, forgetAdapters, listAda
 import { notData, readIslandTable, startAdapterIslands, type IslandWatch } from "../src/adapter-islands";
 import { adapterServerElement, DocumentIslands, loadAdapters, readAdapterIndex } from "../src/adapter-server";
 import { generateManifest } from "../src/build";
+import { PageIslands } from "../src/island-server";
 import { checkClientConfig } from "../src/client-config";
 import { Island } from "../src/index";
 import { registerCsrf, registerIslands, withIslandWatch } from "../src/internal";
@@ -215,6 +216,35 @@ describe("an app with one of each", () => {
     expect(readFileSync(join(dir, ".borgo/adapter-islands.server.js"), "utf8")).not.toMatch(/from\s*"(svelte|vue|solid-js)/);
   });
 
+  // (React's useId is the place in the tree: a skeleton and the content it stands for have one)
+  test("the island of a skeleton and the one of its content are two, whichever is drawn last, thrown away or not", async () => {
+    const pair = (text: string, beside: React.ReactNode) => React.createElement(React.Fragment, null, h("S", { text }), beside);
+    const Boom = (): never => {
+      throw new Error("denied");
+    };
+    // the island is drawn at once and what stands beside it waits; or all of it waits, and what is beside it may throw
+    for (const [first, boom] of [[false, false], [false, true], [true, false], [true, true]] as const) {
+      const ready = Bun.sleep(20);
+      const beside = boom ? React.createElement(Boom) : React.createElement("i", null, "ok");
+      const Slow = () => (React.use(ready), beside);
+      const Whole = () => (React.use(ready), pair("part", beside));
+      const told = new PageIslands(() => "k3y");
+      const watch: IslandWatch = () => {};
+      watch.react = told;
+      watch.adapter = new DocumentIslands(loaded.index, "/assets/", told);
+      const page = React.createElement("main", null, React.createElement(React.Suspense, { fallback: pair("skeleton", React.createElement("b")) }, first ? pair("part", React.createElement(Slow)) : React.createElement(Whole)));
+      const stream = await renderToReadableStream(withIslandWatch(page, watch), { onError() {} });
+      let html = "";
+      for await (const chunk of stream as never as AsyncIterable<Uint8Array>) told.see(chunk), (html += new TextDecoder().decode(chunk));
+      const rows = JSON.parse(/">(.*)<\/script>$/.exec(told.tail((text) => text).table)![1]!) as Record<string, [string, string, { text: string }]>;
+      // each marker sent has the props what is drawn in it was drawn with
+      const sent = [...html.matchAll(/data-borgo-iid="(\w+)"[^>]*>.*?(skeleton|part)/g)].map((m) => [m[1]!, m[2]!]);
+      expect([first, boom, Object.entries(rows).map(([id, row]) => [id, row[2].text]).sort()]).toEqual([first, boom, sent.sort()]);
+      if (!first) expect(JSON.stringify(rows).includes("part")).toBe(!boom);
+      expect(JSON.stringify(rows)).toContain("skeleton");
+    }
+  });
+
   test("one that throws is told and left empty, and the page goes on", async () => {
     failures.length = 0;
     const html = await draw(React.createElement("main", null, h("V", { text: "boom" }), h("V", { text: "after" })));
@@ -258,11 +288,17 @@ describe("an app with one of each", () => {
 
   test("the document: a key where nothing hydrates, the sheets in <head>, and the loader last", async () => {
     const watched = (key: string | null) => {
-      const drawn = new DocumentIslands(loaded.index, "https://cdn.test/assets/", key);
+      const told = key ? new PageIslands(() => key) : null;
+      const drawn = new DocumentIslands(loaded.index, "https://cdn.test/assets/", told);
       let count = 0;
       const watch: IslandWatch = () => void count++;
       watch.adapter = drawn;
-      return { drawn, watch, count: () => count };
+      const tail = (html: string, nonce = "") => {
+        told?.see(new TextEncoder().encode(html));
+        const { table, tag } = told?.tail((text) => text) ?? { table: "", tag: "" };
+        return table + drawn.tail(nonce, tag);
+      };
+      return { drawn, watch, tail, count: () => count };
     };
     const page = watched("k3y");
     const html = await draw(h("V", { text: "x" }), page.watch);
@@ -275,8 +311,8 @@ describe("an app with one of each", () => {
     const id = /data-borgo-iid="(\w+)"/.exec(html)![1]!;
     expect(html).not.toContain("data-borgo-props");
     expect(html).not.toContain("data-borgo-client");
-    await draw(h("S", { text: "</script><script>" }, "idle"), page.watch);
-    const tail = page.drawn.tail(' nonce="n"');
+    const second = await draw(h("S", { text: "</script><script>" }, "idle"), page.watch);
+    const tail = page.tail(html + second, ' nonce="n"');
     expect(tail).toEndWith(`</script><script type="module" src="https://cdn.test/assets/${loaded.index.js}" data-borgo-loader="k3y" nonce="n"></script>`);
     const table = /^<script type="application\/json" data-borgo-islands="k3y">([^<]*)<\/script>/.exec(tail)![1]!;
     const rows = Object.values(JSON.parse(table) as Record<string, unknown>);
@@ -288,11 +324,11 @@ describe("an app with one of each", () => {
 
     const hydrated = watched(null);
     expect(await draw(h("V", { text: "x" }), hydrated.watch)).not.toContain("data-borgo-key");
-    expect(hydrated.drawn.tail("")).toBe("");
+    expect(hydrated.tail("")).toBe("");
 
     const none = watched("k");
     await draw(React.createElement("p"), none.watch);
-    expect(none.drawn.headHtml("", (text) => text) + none.drawn.tail("")).toBe("");
+    expect(none.drawn.headHtml("", (text) => text) + none.tail("")).toBe("");
   });
 
   test("an index that is not a build's is refused", () => {
@@ -579,12 +615,15 @@ test("an answer says the row of an island in the line that draws it, and of no o
   // rendered, and thrown away
   adapter.row("gone", "B", "load", '{"secret":1}');
   const node = (id: string, more = "") => `["r","div",{"data-borgo-island":"A","data-borgo-iid":"${id}"},"${more}"]`;
-  const said = (line: string) => islands.rows(line) && JSON.parse(`[${islands.rows(line)}]`);
-  expect(said(`["f",${node("one")},${node("one")}]`)).toEqual(["loader.js", ["a.css"], { one: ["A", "load", { x: 1 }] }]);
-  expect(said(node("two"))).toEqual(["loader.js", ["a.css", "b.css"], { two: ["B", "idle", {}] }]);
+  const said = (line: string) => islands.rows(line).map((one) => JSON.parse(`[${one}]`));
+  expect(said(`["f",${node("one")},${node("one")}]`)).toEqual([["loader.js", ["a.css"], { one: ["A", "load", { x: 1 }] }]]);
+  expect(said(node("two"))).toEqual([["loader.js", ["a.css", "b.css"], { two: ["B", "idle", {}] }]]);
+  // one of React's, in a list of its own: its file is the tab's to know
+  islands.watch.react!.row("ours", "C", "visible", '{"y":2}');
+  expect(said(`["f",${node("ours")},${node("one")}]`)).toEqual([["", [], { ours: ["C", "visible", { y: 2 }] }], ["loader.js", ["a.css"], { one: ["A", "load", { x: 1 }] }]]);
   // an id no island has, and the words of a marker in a text
-  expect(said(node("three"))).toBe("");
-  expect(said(JSON.stringify(node("gone")))).toBe("");
+  expect(said(node("three"))).toEqual([]);
+  expect(said(JSON.stringify(node("gone")))).toEqual([]);
 });
 
 // What the loader mounts, from the table at the end of a page nothing hydrates
@@ -625,14 +664,14 @@ describe("the table of a page", () => {
     expect(await mounted(marker("forged", "a", "x") + rows("x", 2) + marker("one") + rows() + tag())).toEqual([["one", 1]]);
     // the page's own was swallowed by an open <script>
     expect(await mounted(marker("forged", "a", "x") + rows("x", 2) + tag())).toEqual([]);
-    expect(said.join()).toContain("0 tables of its islands");
+    expect(said.join()).toContain("0 tables of them");
   });
 
   test("two tables, or two tags of the loader, are none", async () => {
     expect(await mounted(marker("one") + rows("k", 2) + rows() + tag())).toEqual([]);
-    expect(said.join()).toContain("2 tables of its islands");
+    expect(said.join()).toContain("2 tables of them");
     expect(await mounted(marker("one", "a", "x") + rows("x", 2) + tag("x") + marker("two") + rows() + tag())).toEqual([]);
-    expect(said.join()).toContain("2 tags of the loader");
+    expect(said.join()).toContain("0 tables of them");
   });
 
   test("an id the table does not have, one of two markers, or one inside another, is not mounted", async () => {
@@ -640,6 +679,10 @@ describe("the table of a page", () => {
     expect(await mounted(marker("one") + marker("two") + rows() + tag())).toEqual([]);
     expect(await mounted(marker("outer", "b", "k", marker("one")) + rows() + tag())).toEqual([]);
     expect(await mounted(marker("one", "a", "x") + rows() + tag())).toEqual([]);
+    // (a name of the object's prototype is no island of the app)
+    said.length = 0;
+    expect(await mounted(marker("one") + rows().replace('"A"', '"constructor"') + tag())).toEqual([]);
+    expect(said).toEqual([]);
   });
 
   // (docs/design/navigation-format.md, decision 58: raw html can hold a table, and the tag of a loader that never ran)

@@ -29,8 +29,9 @@ test("one place where text is read as markup, and none where it is read as code"
 
 // (6,000 of them before it changed a page in place)
 // (770 B of it are the forms of a page whose address changes: decision 53)
-// (10 B: the first island of a tab may come in a late part)
-const BUDGET = 8_780;
+// (78 B of it are the rows of React's islands: a marker alone mounts nothing, decision 61)
+// (11 B: the first island of a tab may come in a late part, and its entry is there before it is drawn)
+const BUDGET = 8_855;
 test(`the reader and applier are within ${BUDGET} B gzip`, async () => {
   const built = await Bun.build({ entrypoints: ["/reader.js"], files: { "/reader.js": `export { clear, navigate } from ${JSON.stringify(at("../src/navigation-client.js"))};` }, minify: true, target: "browser", define: { "globalThis.__BORGO_OVERS__": "false", "globalThis.__BORGO_ADAPTERS__": "false" } });
   const out = await built.outputs[0]!.text();

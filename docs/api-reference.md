@@ -793,7 +793,7 @@ The browser runtime. Imported by the generated client entries (`.borgo/client.ts
 | Export | What it is for | Stability |
 | --- | --- | --- |
 | `mount({ createElement, hydrateRoot, Component, routes, notFound })` | Hydrates the page and installs client navigation, form enhancement, prefetching, scroll restoration and (in dev) the fast-refresh channel. | internal |
-| `mountIslands({ createElement, hydrateRoot, islands })` | Hydrates `<Island>` markers on a page that ships no page bundle. | internal |
+| `mountIslands({ createElement, hydrateRoot, islands })` | Hydrates the islands in the table of a page that ships no page bundle, and returns what looks for them again. | internal |
 | `redirectUrl(raw)` | Parses a redirect target, rejecting anything that is not `http:`/`https:`. | internal |
 | `asProps(value)` | Coerces an untrusted loader payload to a props object. | internal |
 | `propsPathEnabled()`, `devUpdatePlan(files, current)`, `actionOutcome(res)`, `tooLargeDetail(res)` | Whether the `?__borgo=props` path was compiled in; what a dev update does to the page on screen; how an action response is classified (`action`, `raw`, `too-large`, `unknown`); the detail text of a 413. | internal |
@@ -1161,8 +1161,9 @@ Failing is the point: a directive that is well formed and still does nothing rea
 
 | Name | Where | Meaning | Stability |
 | --- | --- | --- | --- |
-| `data-borgo-island`, `data-borgo-props`, `data-borgo-client` | DOM | Island hydration markers. | internal |
-| `data-borgo-iid`, `data-borgo-key`, `data-borgo-at`, `data-borgo-islands`, `data-borgo-loader` | DOM | New in 2.0. On an [island of another framework](adapter-islands.md): the prefix of its ids, the key of its document, where its HTML stands beside a stylesheet; and on the `<script type="application/json">` before the loader's, the key of the table of the page's islands, which the loader's tag says again. | internal |
+| `data-borgo-island` | DOM | The name of an island, on its marker. It mounts nothing by itself: the table of the page does. | internal |
+| `data-borgo-client` | DOM | When an island starts, on the marker of one on a page that hydrates, or inside another island. | internal |
+| `data-borgo-iid`, `data-borgo-key`, `data-borgo-at`, `data-borgo-islands`, `data-borgo-loader` | DOM | New in 2.0. On an island of a page that does not hydrate: its id, which is the prefix of its ids where it has one, and the key of its document; on an [island of another framework](adapter-islands.md), where its HTML stands beside a stylesheet. On the `<script type="application/json">` before the islands' entries, the key of the table of the page's islands (their names, `client` and props), which the entries' tags say again. | internal |
 | `data-borgo-visible` | DOM | Hydration trigger element for `hydrate = "visible"`. | stable |
 | `data-borgo-pending`, `aria-busy="true"` | DOM | New in 1.4. On a form while its enhanced post is on its way. | stable |
 | `/_image` | URL | New in 1.4. The front's resized pictures: `src`, `w` and `f`, nothing else. Never a page. | stable |

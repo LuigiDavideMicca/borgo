@@ -6,6 +6,7 @@ import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { Island, ThemeToggle, setTheme } from "../src/index";
 import { registerCsrf, registerIslands, withTheme } from "../src/internal";
+import { drawnPage, serverElement } from "./island-page";
 
 const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask };
 const h = React.createElement;
@@ -17,10 +18,11 @@ const islands = { Button, Frame, ThemeToggle: () => h(ThemeToggle) };
 const react = { createElement: h, createContext: React.createContext, useContext: React.useContext, useSyncExternalStore: React.useSyncExternalStore };
 
 registerCsrf(react);
-registerIslands(islands, h);
 // rendered as the server renders them, before there is a document
-const nested = renderToString(h(Island, { name: "Frame" }));
-const toggles = renderToString(withTheme(h(React.Fragment, null, h(Island, { name: "ThemeToggle" }), h(Island, { name: "ThemeToggle", client: "visible" })), "light") as never);
+registerIslands(islands, serverElement);
+const nested = drawnPage(h(Island, { name: "Frame" }), renderToString);
+const toggles = drawnPage(withTheme(h(React.Fragment, null, h(Island, { name: "ThemeToggle" }), h(Island, { name: "ThemeToggle", client: "visible" })), "light"), renderToString);
+registerIslands(islands, h);
 
 let arrive: () => void = () => {};
 let hydrateRoot: typeof import("react-dom/client").hydrateRoot;

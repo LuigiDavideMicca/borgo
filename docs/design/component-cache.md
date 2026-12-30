@@ -214,7 +214,7 @@ A `per: ["visitor"]` copy can outlive a role that was taken away, by at most `re
 
 ### What is stored
 
-**Text cut where its ids stand**, so that `useId` is the page's own in each place it lands, and where its client components and islands stand. A kept component is drawn in its place, for each request and with one line of the log, when it holds an `<OnlyIfDrawn>`, a client component with server children or one inside a `<Suspense>`, or stands inside a client component, a `<select>` or the head. An image in it is not preloaded, and the `<!-- -->` React writes between two texts is missing at its edges. In its place too is every one on the few pages react-dom draws while the renderer loads. A page kept with `revalidate` is not kept with such a component in it.
+**Text cut where its ids stand**, so that `useId` is the page's own in each place it lands, and where its client components and islands stand. A kept component is drawn in its place, for each request and with one line of the log, when it holds an `<OnlyIfDrawn>`, an island of another framework inside one of React's, a client component with server children or one inside a `<Suspense>`, or stands inside a client component, a `<select>` or the head. An image in it is not preloaded, and the `<!-- -->` React writes between two texts is missing at its edges. In its place too is every one on the few pages react-dom draws while the renderer loads. A page kept with `revalidate` is not kept with such a component in it.
 
 **The client components and islands**, of React and of the other frameworks, are kept as type and props and drawn anew each time by the engine's existing machinery, in the contexts of the page. So ids, tokens and the records at the end of the page are right in each page they land in. Their props are what the fill saw, and so fall under its rule. `useId` needs a prefix for each use: two separate renders both began at `_R_0_` in the probe. Refused in the first version, by name: a client component *with server children* inside `keep`, and `live` inside `keep`.
 
@@ -259,7 +259,7 @@ The status is sent. These are the consequences, not defects to hide:
 | draws a form with `CsrfField` | the token is this visitor's. The cookie is set as a late field's is today; a session that has no token yet is given the whole page, uncached, as now |
 | reads a permission that has no answer | its fallback |
 | is slow | in place within the budget, then late, then at the render's deadline its fallback |
-| draws an island | its script is named by the part's frame and written once, with the nonce, before the end of the page |
+| draws an island | its script is named by the part's frame and written once, with the nonce, before the end of the page. Its [row](renderer-threat-model.md#server-pages-borgo_engine2-what-of-the-layered-mode-is-reachable) goes in the table of that visitor's page, after those the copy has, and never into the copy |
 | reads a React context the page may provide above it, or holds a client component | it cannot be drawn without its page: the first visitor sees its fallback, the copy is dropped, and from then on the page is drawn whole and not kept, with one line that names the reason |
 | the visitor leaves | the request to Bun is aborted |
 | Bun is down or full, no guard | the kept page with its fallbacks, 200, counted. This is new: today a page with one personal part is an error then |

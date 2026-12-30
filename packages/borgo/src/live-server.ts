@@ -5,6 +5,7 @@
 // for the parts of each visitor behind the internal key (docs/design/component-cache.md).
 import type { Context, ReactElement, ReactNode } from "react";
 import { csrfRuntime } from "./internal";
+import type { KeptIslands } from "./island-server";
 import type { Live } from "./keep";
 import { decodeProps, encodeProps, KeepRefusal } from "./keep-key";
 import { OnlyIfDrawn } from "./only-if-drawn";
@@ -16,7 +17,7 @@ type Fmt = { mode: number; scope: number };
 /** One live component where the shared render met it, as the front hands it back. */
 export type LivePart = { name: string; props: string; mode: number; scope: number; above: string[]; number?: number };
 /** What the end of a kept page holds already, for who writes it again with the parts' own (util.ts). */
-export type PageEnd = { bound: boolean; reacts: boolean; adapters: unknown; lines?: LineEnd };
+export type PageEnd = { bound: boolean; reacts: boolean; adapters: unknown; islands: KeptIslands | null; lines?: LineEnd };
 /** The same of an answer to a navigation: whose lines the parts go on with, and the templates it brought. */
 export type LineEnd = { token: string; tpl: string; sent: string[] };
 /** What the front asks: the parts of a kept page, for the visitor of this request. */
@@ -155,7 +156,7 @@ export function liveParts(deps: {
       const sent = lines.filter((one) => one.startsWith('["d",')).map((one) => (JSON.parse(one) as string[])[2]!);
       const lined: LineEnd = { token, tpl: (first[5] as { tpl: string }).tpl, sent };
       const placed = parts.map((ask, n) => ({ at: n ? size : at, to: n ? size : at, number: ask.number, ask }));
-      return { head: JSON.stringify({ build, guarded, parts: placed, tail: size, page: { bound: false, reacts: false, adapters: null, lines: lined }, lines: { token, count: last[2] } }), html };
+      return { head: JSON.stringify({ build, guarded, parts: placed, tail: size, page: { bound: false, reacts: false, adapters: null, islands: null, lines: lined }, lines: { token, count: last[2] } }), html };
     },
 
     async draw(part: LivePart, n: number, at: { owner: object; req: Request; client: ((type: unknown) => boolean) | null }, context: (one: Live, refused: (error: LiveRefusal) => LiveRefusal) => object, around: (element: ReactElement) => ReactNode, nonce: string, h: (type: unknown, props: unknown) => ReactElement, lines?: PartLines): Promise<DrawnPart> {

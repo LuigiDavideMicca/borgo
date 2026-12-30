@@ -72,7 +72,7 @@ export type NavigationDeps = {
   onError: (req: Request, error: unknown) => void;
   // whose page it is, in an app with tenants: a tab of another's, or of a configuration that is no more, loads a document
   stampFor?: (req: Request) => string;
-  // the islands of other frameworks, in an app that has any: those of one answer (adapter-server.ts)
+  // in an app that has islands: those of one answer (adapter-server.ts)
   adapterIslands?: () => import("./adapter-server").AnswerIslands;
   // what usePermissions() reads, around a page
   permitted?: (req: Request, element: import("react").ReactNode) => import("react").ReactNode;

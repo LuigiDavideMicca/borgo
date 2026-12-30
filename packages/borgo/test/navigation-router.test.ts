@@ -22,8 +22,8 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
   }
 });
 
-// (docs/design/navigation-format.md, section 10. Decision 53: 790 B of it are the forms of a page whose address changes. Decision 56: 330 are what a page is made of, that must not break the tab. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out. 10 B: the first island of a tab may come in a late part)
-const BUDGET = 14_490;
+// (docs/design/navigation-format.md, section 10. Decision 53: 790 B of it are the forms of a page whose address changes. Decision 56: 330 are what a page is made of, that must not break the tab. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out. Decision 61: 78 B are the rows of React's islands. 11 B: the first island of a tab may come in a late part, and its entry is there before it is drawn)
+const BUDGET = 14_569;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
   const weighs = async (entries: boolean, overs = "false", adapters = false) => {

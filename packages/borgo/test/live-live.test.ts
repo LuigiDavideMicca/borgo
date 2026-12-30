@@ -7,7 +7,7 @@ import { builtApp, servable, type Served, settled } from "./built-app";
 
 setDefaultTimeout(60_000);
 
-const page = (body: string, more = "") => `import { Menu, Cart, Slow, Does, Form, Ask, Drawn, Vote, Themed, Bare, Theme, Aside, Tail, Kept } from "../lib/parts";\nimport { useId } from "react";\nexport const hydrate = false;\n${more}\nconst Id = () => <i id={useId()} />;\nexport default (props: any) => <main>${body}</main>;\n`;
+const page = (body: string, more = "") => `import { Menu, Cart, Slow, Does, Form, Ask, Isle, Holding, Beside, Drawn, Vote, Themed, Bare, Theme, Aside, Tail, Kept } from "../lib/parts";\nimport { useId } from "react";\nexport const hydrate = false;\n${more}\nconst Id = () => <i id={useId()} />;\nexport default (props: any) => <main>${body}</main>;\n`;
 const kept = `export const revalidate = "manual";`;
 const loader = (body: string) => `export const loader = async (ctx: import("borgo-framework").LoaderContext) => { ${body} };`;
 const query = `export const cacheQuery = ["q"];\n${loader(`return { q: new URL(ctx.request.url).searchParams.get("q") ?? "" };`)}`;
@@ -63,11 +63,13 @@ func purge(w http.ResponseWriter, r *http.Request) {
 }
 `,
   "islands/Counter.tsx": `import { useState } from "react";\nexport default function Counter({ from }: { from: number }) { const [n, set] = useState(from); return <button onClick={() => set(n + 1)}>{n}</button>; }\n`,
+  "islands/Says.tsx": `export default function Says({ says }: { says: string }) { return <i>{says}</i>; }\n`,
   "lib/vote.tsx": `"use client";\nexport function Button({ of }: { of: string }) { return <button>{of}</button>; }\n`,
   "lib/parts.tsx": `import { createContext, Suspense, useContext, useId } from "react";
 import { CsrfField, Island } from "borgo-framework";
 import { keep, live } from "borgo-framework/keep";
 import Counter from "../islands/Counter";
+import Says from "../islands/Says";
 import { Button } from "./vote";
 const nameOf = (session: unknown) => (session as { name?: string } | null)?.name ?? "nobody";
 export const Menu = live("menu", { fallback: <a href="/login">Sign in</a> }, async (_: object, { session, api }) => <b>menu {nameOf(session)} {await api("GET /api/me")} <Under /></b>);
@@ -85,6 +87,13 @@ export const Does = live("does", { fallback: <em>instead</em> }, async ({ what }
 const Later = async () => (await Bun.sleep(20), <b>later</b>);
 export const Form = live("form", { fallback: <em>no form</em> }, () => <form method="post"><CsrfField /></form>);
 export const Ask = live("ask", { fallback: <em>no counter</em> }, ({ from }: { from: number }) => <Island name="Counter" component={Counter} props={{ from }} />);
+export const Isle = ({ says }: { says: string }) => <Island name="Says" component={Says} props={{ says }} />;
+export const Holding = keep("holding", { revalidate: "manual" }, () => <Isle says="kept" />);
+const Boom = async (): Promise<never> => { await Bun.sleep(20); throw new Error("denied"); };
+// (what a visitor writes in it, who has read the page: the key of the copy, and the id of an island that was thrown away)
+export const Beside = live("beside", { fallback: <em>no isle</em> }, ({ deny }: { deny?: boolean }, { session }) => deny
+  ? <><Suspense fallback={<Isle says="skeleton" />}><Isle says="SECRET" /><Boom /></Suspense><q>{nameOf(session)}</q><s dangerouslySetInnerHTML={{ __html: nameOf(session) }} /></>
+  : <Isle says={"mine " + nameOf(session)} />);
 export const Drawn = live("drawn", { fallback: <em>no button</em> }, () => <Button of="client" />);
 export const Vote = Button;
 const Colour = createContext("grey");
@@ -107,6 +116,7 @@ export const Holds = keep("holds", { revalidate: "manual" }, () => <s><Menu /></
   "pages/does-whole.tsx": page(`<p>first</p><Does what={props.q} />`, query),
   "pages/form.tsx": page(`<Form />`, kept),
   "pages/island.tsx": page(`<p>one</p><Ask from={3} />`, kept),
+  "pages/islands.tsx": page(`<Isle says="page" /><Holding /><Beside /><Beside deny /><p>end</p>`, kept),
   "pages/client.tsx": page(`<p>one</p><Drawn />`, kept),
   "pages/both.tsx": page(`<Vote of="page" /><Menu />`, kept),
   "pages/context.tsx": page(`<Theme><p>one</p><Themed /></Theme>`, kept),
@@ -262,6 +272,44 @@ describe.skipIf(!servable)("live components, served", () => {
     // a page whose part drew none is sent none
     await web.kept("/part");
     expect((await web.get("/part", ada)).text).not.toContain('type="module"');
+  });
+
+  test("the row of an island in a part goes to its visitor, and the copy has those of all, under one key", async () => {
+    await web.kept("/islands");
+    const read = (text: string) => {
+      const tables = [...text.matchAll(/data-borgo-islands="(\w+)">([^<]*)</g)];
+      expect(tables.length).toBe(1);
+      const rows = JSON.parse(tables[0]![2]!) as Record<string, [string, string, { says: string }]>;
+      const markers = [...text.matchAll(/data-borgo-iid="(\w+)" data-borgo-key="(\w+)"/g)];
+      const keys = new Set([tables[0]![1], ...markers.map((m) => m[2]), ...[...text.matchAll(/data-borgo-loader="(\w+)"/g)].map((m) => m[1])]);
+      expect(keys.size).toBe(1);
+      expect(new Set(markers.map((m) => m[1])).size).toBe(markers.length);
+      expect(Object.keys(rows).sort()).toEqual(markers.map((m) => m[1]!).sort());
+      return { key: [...keys][0]!, says: markers.map((m) => rows[m[1]!]![2].says) };
+    };
+    const [one, other, nobody] = [await web.get("/islands", ada), await web.get("/islands", bob), await web.get("/islands")];
+    expect([one, other, nobody].map((each) => each.cache)).toEqual(["hit", "hit", "hit"]);
+    expect([one, other, nobody].map((each) => read(each.text).says)).toEqual(["ada", "bob", "nobody"].map((who) => ["page", "kept", `mine ${who}`, "skeleton"]));
+    // the key is the copy's, whoever asks
+    const { key } = read(one.text);
+    expect([other, nobody].map((each) => read(each.text).key)).toEqual([key, key]);
+    for (const each of [one, other, nobody]) expect(each.text).not.toContain("SECRET");
+    expect(other.text + nobody.text).not.toContain("mine ada");
+    // a text in the part that says a marker, for the island that was thrown away in it
+    const words = [..."0123456789abcdefghijklmnopqrstuv"].map((n) => `data-borgo-iid live1R${n} data-borgo-key ${key}`).join(" ");
+    const posed = await web.get("/islands", await web.login(encodeURIComponent(words)));
+    expect(posed.cache).toBe("hit");
+    // ...and the copy's key is taken out of it: a second marker of an island of the page would stop that one
+    expect(posed.text).toContain(words.replaceAll(key, "-"));
+    expect(posed.text).not.toContain("SECRET");
+    // ...as markup too, where its digits may be references: whoever parses the page finds each island of it once
+    const id = /data-borgo-iid="(\w+)"/.exec(nobody.text)![1]!;
+    for (const written of [key, [...key].map((c) => `&#${c.charCodeAt(0)};`).join(""), [...key].map((c) => `&#x00${c.charCodeAt(0).toString(16)}`).join("")]) {
+      const raw = (await web.get("/islands", await web.login(encodeURIComponent(`<b data-borgo-iid="${id}" data-borgo-key="${written}">posed</b>`)))).text;
+      const met: string[] = [];
+      new HTMLRewriter().on(`[data-borgo-iid="${id}"]`, { element: (el) => void met.push(el.getAttribute("data-borgo-key")!.replace(/&#(x?)(\w+);?/g, (_, hex, n) => String.fromCodePoint(parseInt(n, hex ? 16 : 10)))) }).transform(raw);
+      expect([written, met]).toEqual([written, [key, "-"]]);
+    }
   });
 
   test("a client component of the page stays the page's", async () => {

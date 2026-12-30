@@ -11,11 +11,15 @@ const server = "export const hydrate = false;\n";
 const parts = 'import { Menu, Top } from "../components/parts";\n';
 const files = {
   "api/api.go": "package api\n",
-  "components/parts.tsx": `import { keep, live } from "borgo-framework/keep";
-export const Top = keep("top", { revalidate: 60 }, async ({ n }: { n: number }) => <b>top {n}</b>);
+  "components/parts.tsx": `import { Island } from "borgo-framework";
+import { keep, live } from "borgo-framework/keep";
+import Says from "../islands/Says";
+export const Top = keep("top", { revalidate: 60 }, async ({ n }: { n: number }) => <><b>top {n}</b><Island name="Says" component={Says} props={{ says: "kept " + n }} /></>);
 export const Menu = live("menu", { fallback: <a>Sign in</a> }, async (_: object, { session }) => <i>menu {session ? "in" : "out"}</i>);
 `,
-  "pages/index.tsx": `${server}${parts}export default () => <main><Top n={3} /></main>;\n`,
+  "islands/Says.tsx": `export default function Says({ says }: { says: string }) { return <button>{says}</button>; }\n`,
+  "components/Press.tsx": `"use client";\nexport default function Press() { return <button>press</button>; }\n`,
+  "pages/index.tsx": `${server}${parts}import Says from "../islands/Says";\nimport Press from "../components/Press";\nimport { Island } from "borgo-framework";\nexport default () => <main><Top n={3} /><Top n={4} /><Press /><Island name="Says" component={Says} props={{ says: "page" }} /></main>;\n`,
   // served by borgo start, and left out as any page with revalidate is
   "pages/kept.tsx": `${server}${parts}export const revalidate = 60;\nexport default () => <main><Menu /></main>;\n`,
 };
@@ -35,6 +39,13 @@ describe.skipIf(!canServe)("borgo export", () => {
     await app.run(["go", "mod", "tidy"], 120_000);
     const good = await run();
     expect([good.ok, written(), readFileSync(join(site, "index.html"), "utf8").includes("<b>top "), /\/kept\s+skipped . exports `revalidate`/.test(good.said)]).toEqual([true, ["index.html"], true, true]);
+    // what is kept in it has the key of the file, and the same site is the same file at every export
+    const html = readFileSync(join(site, "index.html"), "utf8");
+    const [, key, rows] = /data-borgo-islands="([0-9a-f]{32})">([^<]*)</.exec(html)!;
+    const markers = [...html.matchAll(/data-borgo-iid="(\w+)" data-borgo-key="(\w+)"/g)];
+    expect([markers.map((one) => JSON.parse(rows!)[one[1]!][2].says), new Set(markers.map((one) => one[2]))]).toEqual([["kept 3", "kept 4", "page"], new Set([key])]);
+    expect(html).toMatch(/<!--~b\d+\.[0-9a-f]{32}-->/);
+    expect([(await run()).ok, readFileSync(join(site, "index.html"), "utf8")]).toEqual([true, html]);
     for (const page of [plain, waits]) {
       rmSync(site, { recursive: true, force: true });
       writeFileSync(join(app.dir, "pages/account.tsx"), page);

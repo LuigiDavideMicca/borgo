@@ -8,6 +8,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import * as React from "react";
 import { DocumentIslands, adapterServerElement, type AdapterRender } from "../src/adapter-server";
 import type { IslandWatch } from "../src/adapter-islands";
+import { islandServerElement, PageIslands } from "../src/island-server";
 import { boundaryLayers, referenceTable } from "../src/boundaries";
 import { Island, useLanguage } from "../src/index";
 import { registerCsrf, registerIslands, withI18n, withIslandWatch } from "../src/internal";
@@ -39,16 +40,13 @@ const renders: Record<string, AdapterRender> = {
     if (broken) throw new Error("no");
     return { html: `<h2 id="${id}">${props.text}</h2>`, head: `<meta name="${id}">` };
   }) as never,
-  Vue: (async (props: { text: string }) => (await Bun.sleep(1), { html: `<i>${props.text}</i>` })) as never,
+  Vue: (async (props: { text: string }, { id }: { id: string }) => (await Bun.sleep(1), { html: `<i id="${id}-v">${props.text}</i>` })) as never,
 };
 const index = { js: "loader.js", preload: [], islands: { Svelte: { js: ["svelte.js"], css: ["svelte.css"] }, Vue: { js: ["vue.js"], css: [] } } };
 const Scope = ({ children }: { prefix: string; children?: unknown }) => children as never;
-const scoped = ((type: unknown, props: Record<string, unknown>, ...children: unknown[]) => {
-  if (type !== "div" || !engine.scoping()) return (React.createElement as any)(type, props, ...children);
-  const iid = React.useId().replace(/[^A-Za-z0-9]/g, "");
-  return (React.createElement as any)("div", { ...props, "data-borgo-iid": iid }, (React.createElement as any)(Scope, { prefix: iid }, ...children));
-}) as never;
-registerIslands({ Field, Tongue, Svelte: () => null, Vue: () => null } as never, adapterServerElement(React, { index, renders }, { base: "/assets/", failed: () => {} }, scoped));
+const scoped = islandServerElement(React as never, () => engine.scoping(), Scope);
+const Nest = ({ text }: { text: string }) => <div><b>{text}</b><Island name="Svelte" props={{ text }} /></div>;
+registerIslands({ Field, Tongue, Nest, Svelte: () => null, Vue: () => null } as never, adapterServerElement(React, { index, renders }, { base: "/assets/", failed: () => {} }, scoped));
 
 // --- each case, kept and in its place ----------------------------------------
 let drawn = 0;
@@ -61,6 +59,15 @@ const cases = {
   all: pair("h.all", async () => (await Bun.sleep(1), <div><Like id={1} /><Island name="Svelte" props={{ text: "sv" }} /><p><Island name="Field" props={{ label: "x" }} /></p><Like id={2} /></div>)),
 };
 const Says = keep("h.says", { revalidate: 60 }, () => <Island name="Tongue" />);
+const Rows = keep("h.rows", { revalidate: 60 }, () => {
+  const at = React.useId();
+  return <section id={at}><Island name="Field" props={{ label: "one", at } as never} /><Island name="Svelte" props={{ text: "two", at } as never} /></section>;
+});
+const Boom = async (): Promise<never> => {
+  await Bun.sleep(5);
+  throw new Error("denied");
+};
+const Thrown = keep("h.thrown", { revalidate: 60 }, () => <React.Suspense fallback={<Island name="Field" props={{ label: "skeleton" }} />}><Island name="Field" props={{ label: "SECRET" }} /><Boom /></React.Suspense>);
 const Outer = keep("h.outer", { revalidate: 60 }, () => <article><cases.client.Kept /></article>);
 const deep = Array.from({ length: 20 }).reduce<object>((in_) => ({ in_ }), {}) as Record<string, string>;
 const refusals: [string, React.ComponentType<any>, string][] = [
@@ -70,6 +77,7 @@ const refusals: [string, React.ComponentType<any>, string][] = [
   ["a client component in a Suspense", keep("h.suspense", { revalidate: 60 }, () => <React.Suspense fallback="wait"><Like id={1} /></React.Suspense>), "the client component Like stands inside a <Suspense>"],
   ["a client component in a <select>", keep("h.select", { revalidate: 60 }, () => <select defaultValue="b"><Choice /></select>), "the client component Choice stands inside a <select>"],
   ["<OnlyIfDrawn>", keep("h.guard", { revalidate: 60 }, () => <OnlyIfDrawn><b>x</b></OnlyIfDrawn>), "it holds an <OnlyIfDrawn>"],
+  ["an island of another framework in one of React's", keep("h.nested", { revalidate: 60 }, () => <section>one<Island name="Nest" props={{ text: "in" }} /></section>), "an <Island> of another framework stands inside one of React's"],
   ["an island that failed", keep("h.fails", { revalidate: 60 }, () => <Island name="Svelte" props={{ text: "sv" }} />), "the server half of an <Island> in it failed"],
 ];
 
@@ -97,9 +105,11 @@ beforeEach(() => {
 async function page(tree: React.ReactNode, early = true) {
   const records: any[] = [];
   const islands = { rendered: 0 };
-  const adapters = new DocumentIslands(index as never, "/assets/", "the-key");
+  const told = new PageIslands(() => "thekey");
+  const adapters = new DocumentIslands(index as never, "/assets/", told);
   if (!early) adapters.headHtml("", (text) => text);
   const watch: IslandWatch = () => void islands.rendered++;
+  watch.react = told;
   watch.adapter = adapters;
   const res = await server.around(async () => {
     const owner = server.page({ module: {}, layouts: [], pattern: "/", file: "p.tsx" } as never, table);
@@ -109,7 +119,9 @@ async function page(tree: React.ReactNode, early = true) {
   const [token, ...said] = records;
   let body = (await res.text()).replaceAll(token, "T");
   const head = adapters.headHtml("", (text) => text);
-  let tail = adapters.tail("");
+  told.see(new TextEncoder().encode(body));
+  const { table: rows, tag } = told.tail((text) => text);
+  const tail = rows + adapters.tail("", tag);
   // the ids of the page, by the order it has them in
   const ids: string[] = [];
   for (const [, id] of body.matchAll(/ (?:id|data-borgo-iid)="(\w+)"/g)) if (!ids.includes(id!)) ids.push(id!);
@@ -118,7 +130,7 @@ async function page(tree: React.ReactNode, early = true) {
   body = body.replace(/<!--~(\/?)b(\d+)\.T-->/g, (_, over, n) => `<!--~${over}b${order.indexOf(Number(n)) + 1}.T-->`);
 
   const settle = (text: string) => ids.map((id, i) => [id, `ID${i}`] as const).sort(([a], [b]) => b.length - a.length).reduce((all, [id, as]) => all.replaceAll(id, as), text);
-  return { body: settle(body), said: order.map((n) => said[n - 1]), head: settle(head), tail: settle(tail).replace(/\{.*\}(?=<)/, (rows) => rows.slice(1, -1).split(/,(?="ID\d+":)/).sort().join()), reacts: islands.rendered - adapters.count, ids, raw: body };
+  return { body: settle(body), said: order.map((n) => said[n - 1]), head: settle(head), tail: settle(tail).replace(/\{.*\}(?=<)/, (rows) => rows.slice(1, -1).split(/,(?="ID\d+":)/).sort().join()), reacts: islands.rendered - adapters.count, ids, raw: body, end: tail };
 }
 const facts = ({ body, said, head, tail, reacts }: Awaited<ReturnType<typeof page>>) => ({ body, said, head, tail, reacts });
 const settled = async () => server.around(async () => new Response())(new Request("http://localhost/", { headers: { "X-Borgo-Purged": "e.0" } }));
@@ -139,6 +151,56 @@ for (const [name, { Kept, Plain }] of Object.entries(cases)) {
     expect(again.raw).not.toMatch(/k[0-9a-f]{32}/);
   });
 }
+
+// what the browser reads: by the id of each marker, what it is mounted with
+const mounted = (raw: string, tail: string) => {
+  const rows = JSON.parse(/data-borgo-islands="thekey">([^<]*)</.exec(tail)?.[1] ?? "{}") as Record<string, [string, string, Record<string, unknown>]>;
+  const markers = [...raw.matchAll(/data-borgo-iid="(\w+)" data-borgo-key="thekey"/g)].map(([, id]) => id!);
+  return { markers, rows, told: markers.map((id) => rows[id]) };
+};
+
+test("the islands of a kept component have a row on every page it stands on, for the ids and the key it has there", async () => {
+  for (let i = 0; i < 2; i++) {
+    const { raw, end: tail, body } = await page(<><Rows /><Rows /></>);
+    const { markers, rows, told } = mounted(raw, tail);
+    expect(new Set(markers).size).toBe(4);
+    expect(Object.keys(rows).sort()).toEqual([...markers].sort());
+    expect(told.map((row) => [row![0], row![2].label ?? row![2].text])).toEqual([["Field", "one"], ["Svelte", "two"], ["Field", "one"], ["Svelte", "two"]]);
+    // an id it was given is the one that is in the page
+    const sections = [...raw.matchAll(/<section id="([^"]+)"/g)].map(([, id]) => id);
+    expect(told.map((row) => row![2].at)).toEqual([sections[0], sections[0], sections[1], sections[1]]);
+    expect(raw + tail).not.toMatch(/[0-9a-f]{32}/);
+    expect(body.split('data-borgo-key="').length).toBe(5);
+  }
+  expect(lines).toEqual([]);
+});
+
+test("an island of another framework that waits keeps the id its html was made with", async () => {
+  for (const One of [cases.adapter.Plain, cases.adapter.Kept]) {
+    const { raw } = await page(<><One /><One /></>);
+    const own = [...raw.matchAll(/data-borgo-iid="(\w+)"[^>]*><i id="(\w+)-v">/g)].map(([, id, inner]) => [id, inner]);
+    expect(own.length).toBe(2);
+    for (const [id, inner] of own) expect(inner).toBe(id!);
+  }
+});
+
+test("a copy in a skeleton and in the content it stands for is two islands", async () => {
+  const { Kept } = cases.island;
+  await page(<Kept />);
+  const Late = async () => (await Bun.sleep(5), <Kept />);
+  const { raw, end: tail } = await page(<React.Suspense fallback={<Kept />}><Late /></React.Suspense>);
+  const { markers, told } = mounted(raw, tail);
+  expect(markers.length).toBe(4);
+  expect(new Set(markers).size).toBe(4);
+  expect(told.map((row) => row![2].label)).toEqual(["a & b", "two", "a & b", "two"]);
+  expect(lines).toEqual([]);
+});
+
+test("an island of a kept component that was thrown away is told to nobody", async () => {
+  const { raw, end: tail } = await page(<Thrown />);
+  expect(raw).toContain("skeleton");
+  expect(raw + tail).not.toContain("SECRET");
+});
 
 test("an island drawn after the head has left brings its stylesheet with it", async () => {
   const { Kept, Plain } = cases.adapter;

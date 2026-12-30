@@ -2365,7 +2365,7 @@ function renderSpecial(info, type, props) {
 //   rendered           the client components are rendered here too: see wireComponent
 //   facts              told of what the caller must know: { csrf }
 //   complete           the answer is one text, and holds nothing that is still to come: a part of a kept one
-//   rows(line)         where the app has islands of other frameworks: what the line that draws them says of them, or ""
+//   rows(line)         where the app has islands: what is said of them before the line that draws them, a line for each
 function wireAnswer(o) {
   return { ...o, stop: noop, again: false, nodes: 0, waits: 0, lines: 0, sent: new Set(), failed: [] };
 }
@@ -2867,8 +2867,7 @@ function wireLines(r, says, s) {
     w.sent.add(id);
     text += wireLine(r, '["d","' + w.token + '","' + id + '",' + template + "]");
   }
-  const rows = w.rows?.(line);
-  if (rows) text += wireLine(r, '["i","' + w.token + '",' + rows + "]");
+  for (const rows of w.rows?.(line) ?? []) text += wireLine(r, '["i","' + w.token + '",' + rows + "]");
   text += wireLine(r, line);
   for (const b of w.failed) text += wireFailed(r, b);
   w.failed.length = 0;

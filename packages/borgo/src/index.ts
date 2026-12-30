@@ -494,7 +494,6 @@ export function Island({ name, props = {}, client = "load" }: { name: string; pr
     "div",
     {
       "data-borgo-island": name,
-      "data-borgo-props": JSON.stringify(props),
       "data-borgo-client": client,
     },
     h(component, props),

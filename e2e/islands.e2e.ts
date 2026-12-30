@@ -19,7 +19,7 @@ test("islands hydrate independently on a hydrate=false page", async ({ page }) =
 
   // visible island hydrates only when scrolled into view
   await expect(counters.nth(1)).toHaveText("0");
-  await page.locator("[data-borgo-client=visible]").scrollIntoViewIfNeeded();
+  await page.locator("[data-borgo-island=Counter]").nth(1).scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);
   await page.locator("button", { hasText: "+1" }).nth(1).click();
   await expect(counters.nth(1)).toHaveText("1");
@@ -29,6 +29,23 @@ test("islands hydrate independently on a hydrate=false page", async ({ page }) =
 // deploy mid-session serves markup for an island the fresh client bundle
 // lost) must cost that island alone - static markup stays, the rest of the
 // page hydrates, and nothing throws
+// in the page's own markup, as text a stranger wrote is: the name of an island of the app, and props
+test("a marker the server did not write mounts nothing, and the props are not in the page's markup", async ({ page }) => {
+  await page.route("**/islands", async (route) => {
+    const res = await route.fetch();
+    const html = await res.text();
+    const id = /data-borgo-iid="(\w+)" data-borgo-key/.exec(html)![1];
+    const forged = (more: string) => `<div class="forged" data-borgo-island="Counter" data-borgo-client="load" data-borgo-props='{"start":99}' ${more}><button>+1</button></div>`;
+    await route.fulfill({ response: res, body: html.replace('<div data-borgo-island', () => `${forged("")}${forged(`data-borgo-iid="${id}"`)}${forged(`data-borgo-iid="${id}" data-borgo-key="x"`)}<div data-borgo-island`) });
+  });
+  await page.goto("/islands");
+  const own = page.locator("[data-borgo-island=Counter]:not(.forged)").first();
+  await own.locator("button", { hasText: "+1" }).click();
+  await expect(own.locator("[data-testid=count]")).toHaveText("6");
+  expect(await page.locator(".forged").evaluateAll((all) => all.map((el) => Object.keys(el).filter((key) => key.startsWith("__react")).length))).toEqual([0, 0, 0]);
+  expect(await page.locator("[data-borgo-island]:not(.forged)[data-borgo-props]").count()).toBe(0);
+});
+
 test("an unknown island marker is skipped without taking the page down", async ({ page }) => {
   await page.addInitScript(() => {
     const plant = () => {

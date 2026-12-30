@@ -1913,8 +1913,8 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
       ...(scoped
         ? [
             "// BORGO_ENGINE=2: each island a root under the id scope the server rendered it in (its data-borgo-iid;",
-            "// none on a page react-dom/server rendered, and then React's own default)",
-            'const scoped = ((el: Element, tree: Parameters<typeof hydrateRoot>[1]) => hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" })) as typeof hydrateRoot;',
+            "// i0, i1 on a page react-dom/server rendered, which is no scope, and then React's own default)",
+            'const scoped = ((el: Element, tree: Parameters<typeof hydrateRoot>[1]) => hydrateRoot(el, tree, { identifierPrefix: (el.getAttribute("data-borgo-iid") ?? "").replace(/^i\\d+$/, "") })) as typeof hydrateRoot;',
           ]
         : []),
       ...(shown ? islandsShownLater(scoped ? "scoped" : "hydrateRoot", navigationBuild(dev)) : [`mountIslands({ createElement, hydrateRoot${scoped ? ": scoped" : ""}, islands });`]),

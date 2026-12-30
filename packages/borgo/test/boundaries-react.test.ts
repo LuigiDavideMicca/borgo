@@ -10,6 +10,9 @@ import { boundaryLayers, referenceTable, type BoundaryRecord } from "../src/boun
 import { reactBoundaries, swapMarkers } from "../src/boundaries-react";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
 import { Kept } from "../src/kept";
+import type { IslandWatch } from "../src/adapter-islands";
+import { islandServerElement, PageIslands } from "../src/island-server";
+import { registerCsrf, withIslandWatch } from "../src/internal";
 import { scriptJson } from "../src/util";
 // @ts-ignore javascript
 import { createEngine } from "../src/ssr-string/engine.js";
@@ -539,15 +542,20 @@ test("react-dom/server's development build has nothing to say of a client compon
 
 // ---- an island and a boundary on one page: two runtimes, one React
 describe("a page with an island and a boundary", () => {
-  // what server.ts gives <Island> for createElement with BORGO_ENGINE=2 (scopedIslandElement), and the component the
-  // renderer starts an island's id scope at (IslandScope)
+  // what server.ts gives <Island> for createElement, and the component the renderer starts an island's id scope at
   const IslandScope = ({ children }: { prefix: string; children?: unknown }) => children as never;
-  const scopedH = ((type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
-    const make = h as (...args: unknown[]) => unknown;
-    if (type !== "div" || props == null || typeof props["data-borgo-island"] !== "string" || !engine.scoping()) return make(type, props, ...children);
-    const iid = React.useId().replace(/[^A-Za-z0-9]/g, "");
-    return make("div", { ...props, "data-borgo-iid": iid }, make(IslandScope, { prefix: iid }, ...children));
-  }) as typeof React.createElement;
+  const scopedH = islandServerElement(React as never, () => engine.scoping(), IslandScope);
+  const plainH = islandServerElement(React as never, () => false, IslandScope);
+  const watched = (page: () => unknown) => {
+    const told = new PageIslands(() => "k3y");
+    const watch: IslandWatch = Object.assign(() => {}, { react: told });
+    const end = (html: string) => {
+      told.see(new TextEncoder().encode(html));
+      const { table, tag } = told.tail((text) => text);
+      return `${html}${table}<script type="text/plain"${tag}></script>`;
+    };
+    return { element: withIslandWatch(page() as never, watch), end };
+  };
   // as in the fixture app: islands/Counter.tsx exports the client component of components/Counter.tsx
   const islands = { Counter };
   let Island: typeof import("../src/index").Island;
@@ -559,6 +567,7 @@ describe("a page with an island and a boundary", () => {
   beforeAll(async () => {
     ({ Island } = await import("../src/index"));
     ({ registerIslands } = await import("../src/internal"));
+    registerCsrf({ createElement: h, createContext: React.createContext, useContext: React.useContext, useSyncExternalStore: React.useSyncExternalStore });
     ({ mountIslands } = await import("../src/runtime"));
     ({ hydrateRoot } = await import("react-dom/client"));
     const { islandsShownLater } = await import("../src/boundaries");
@@ -567,14 +576,16 @@ describe("a page with an island and a boundary", () => {
   });
   async function islandsByEngine(page: () => unknown): Promise<Served> {
     registerIslands(islands, scopedH);
+    const { element, end } = watched(page);
     const records: (string | BoundaryRecord | 0)[] = [];
     const errors: unknown[] = [];
-    const html = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ref: (type: unknown) => (type === IslandScope ? "island" : undefined), ...boundaryLayers(refs, records, {}) } });
+    const html = engine.renderToHtml(element, { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ref: (type: unknown) => (type === IslandScope ? "island" : undefined), ...boundaryLayers(refs, records, {}) } });
     expect(typeof html).toBe("string");
-    return { html: html as string, records, undrawn: [], errors };
+    return { html: end(html as string), records, undrawn: [], errors };
   }
   async function islandsByReact(page: () => unknown): Promise<Served> {
-    registerIslands(islands, h);
+    registerIslands(islands, plainH);
+    const { element: watchedPage, end } = watched(page);
     const records: (string | BoundaryRecord | 0)[] = [];
     const errors: unknown[] = [];
     const onError = (e: unknown) => void errors.push(e);
@@ -583,10 +594,10 @@ describe("a page with an island and a boundary", () => {
       await stream.allReady;
       return new native.Response(stream).text();
     };
-    const made = reactBoundaries(React, page(), boundaryLayers(refs, records, {}), records, apart, (type) => type === Island);
+    const made = reactBoundaries(React, watchedPage, boundaryLayers(refs, records, {}), records, apart, (type) => type === Island);
     const stream = await renderToReadableStream(made.element as React.ReactNode, { onError });
     await stream.allReady;
-    return { html: await new native.Response(made.body(stream)).text(), records, undrawn: [], errors };
+    return { html: end(await new native.Response(made.body(stream)).text()), records, undrawn: [], errors };
   }
   // the two entries of such a page, in the order the document names them: the page's boundaries, then the islands.
   // Answers the islands hydrated so far, each a root
@@ -605,8 +616,9 @@ describe("a page with an island and a boundary", () => {
     return roots;
   }
   afterAll(() => void delete (globalThis as { __bi?: unknown }).__bi);
+  afterAll(() => registerCsrf(null));
   const counts = () => Object.fromEntries([...document.querySelectorAll(".counter")].map((el) => [el.querySelector("label")!.textContent, el.querySelector("output")!.textContent]));
-  const withoutScopes = (html: string) => html.replace(/ data-borgo-iid="[^"]*"/g, "");
+  const withoutScopes = (html: string) => html.replace(/ data-borgo-iid="[^"]*"/g, "").replace(/<script type="application\/json" data-borgo-islands.*?<\/script>/g, "");
 
   test("the island is the islands' and the boundary the page's under either renderer, each answers its own clicks once, and an island among server children keeps its state when they are hidden and shown", async () => {
     const page = () =>
@@ -673,6 +685,22 @@ describe("a page with an island and a boundary", () => {
       expect(roots.length).toBe(2);
       idsHold();
       if (!i) expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+    }
+  });
+
+  test("islands among children two client components show later are each its own, though their places have one name", async () => {
+    const isle = (label: string) => h(Island, { name: "Counter", props: { label } });
+    const page = () => h(Layout, null, h(Gate, { allowed: false }, isle("alpha"), isle("beta")), h(Gate, { allowed: false }, isle("gamma")));
+    for (const by of [islandsByEngine, islandsByReact]) {
+      const served = await by(page);
+      expect(new Set(served.html.match(/data-borgo-iid\W+\w+/g)).size).toBe(3);
+      said.length = reported.length = 0;
+      const roots = await openBoth(served);
+      await press(".unlock");
+      await press(".counter button");
+      expect(counts()).toEqual({ alpha: "1", beta: "1", gamma: "1" });
+      expect(roots.length).toBe(3);
       expect(reported).toEqual([]);
     }
   });

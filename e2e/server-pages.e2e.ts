@@ -111,6 +111,7 @@ const settle = (html: string) =>
     .replace(/<!--\/?\$-->/g, "")
     .replace(/"_[\w]+_"/g, '"ID"')
     .replace(/ data-borgo-iid="\w+"/g, "")
+    .replace(/(data-borgo-islands="[^"]*">)([^<]*)/g, (_, tag, rows) => tag + JSON.stringify(Object.values(JSON.parse(rows))))
     .replace(/asked \d+ time\(s\)/g, "asked N time(s)")
     // cache() answers once per request under the renderer alone: with react-dom/server it calls through
     .replace(/>(?:true|false) 42</, ">SAME 42<")
@@ -150,7 +151,8 @@ test("a page that is never hydrated has no text separators, and its islands a sc
   expect((html.match(/data-borgo-island=/g) ?? []).length).toBe(5);
   // the page that hydrates as a whole: no scope, as in 1.x
   expect((await get(engine + "/hydrated")).html).not.toContain("data-borgo-iid");
-  expect((await get(classic + "/")).html).not.toContain("data-borgo-iid");
+  // react-dom/server knows none: a number, which is no prefix of an id
+  expect([...(await get(classic + "/")).html.matchAll(/data-borgo-iid="(\w+)"/g)].map((m) => m[1])).toEqual(["i0", "i1", "i2", "i3"]);
 });
 
 test("an async server component is awaited, and cache() asks once per request", async () => {

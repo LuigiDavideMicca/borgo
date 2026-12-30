@@ -498,12 +498,85 @@ on a build made with the same variable: for a page that exports
 `ref` recognises exactly one component, `IslandScope`, which `server.ts`
 itself puts inside each `<Island>` marker. In that form:
 
-- **Nothing new is written from data.** The marker is still `<Island>`'s own
-  `<div data-borgo-island data-borgo-props data-borgo-client>` (1.x), an
-  ordinary element whose attributes go through the ordinary attribute
-  escaping. The one new attribute, `data-borgo-iid`, is `React.useId()` with
-  everything outside `[A-Za-z0-9]` removed: a position in the tree, not data.
-  The same value is the `prefix` under which the island's ids are written.
+- **No data is written in the marker.** It is `<div data-borgo-island
+  data-borgo-iid data-borgo-key>`, an ordinary element whose attributes go
+  through the ordinary attribute escaping: the island's name, a position in
+  the tree (`React.useId()` with everything outside `[A-Za-z0-9]` removed; a
+  number, `i0`, under `react-dom/server`), and the key of the document,
+  random and made for each render. The id is the `prefix` under which the
+  island's ids are written. A place is not an island: a skeleton and the
+  content it stands for have one place, and so have the children two client
+  components show later. So the second island drawn in a place has the number
+  of its drawing too (`R1N1`), and an id is one island's, sent or thrown away.
+  If two rows of one id came all the same, neither would be written, and the
+  server's log would say it.
+- **Name, `client` and props are said once, in the table** at the end of the
+  body, `<script type="application/json" data-borgo-islands=KEY>`: JSON with
+  every `<`, U+2028 and U+2029 escaped, so no value ends the element. Its
+  rows are those of the markers that are in the bytes sent: an island drawn
+  and thrown away is told to nobody. The entry's own tag, after it, says the
+  key again; two keys, or two tables of the key, are none.
+- **So markup cannot mount an island.** In 1.x a `<div data-borgo-island
+  data-borgo-props>` in sanitised markup that keeps `data-*` mounted any
+  island of the app with props of its author's choice. A marker now needs the
+  key and an id with a row, and gets the page's props whatever it says. Who
+  can read the key can at most keep an island from starting, by a second
+  marker of its id. In a copy that is kept and served to many (`revalidate`)
+  and in a file of `borgo export` the key is the same for all of them, and
+  stays: what a stranger writes after reading it comes in the next render,
+  with another key, but **a script of the page's that inserts stored markup
+  before the islands' entry runs**, with that key and an id in it, leaves
+  those islands as they were drawn, without their events. It mounts nothing
+  and sees nothing; after the entry has run it has no effect. A sanitiser
+  that drops `data-*` closes it, as does inserting after `load`.
+  `Object.hasOwn` reads the rows and the islands, so a prototype's names are
+  none.
+- **A kept page with live parts has one key and one table for each visitor**:
+  the key and the rows of the copy, which are what was drawn for all, and the
+  rows of the parts that were drawn for this one. The copy's key is known to
+  whoever read the page, so a part is not drawn with it: a text in the part
+  that said it, with the id of an island that was thrown away, would pass for
+  that island's marker, and its props would be written. The part has a random
+  key of its own, its bytes are searched for that one, and only then is it
+  replaced by the copy's. The copy's key is taken out of what the part says
+  itself (`unsaid`): of its markup, and of the props of its islands, which one
+  of them may write as markup (`{@html}`); as the key is written, and with
+  character references for its digits, which a parser of HTML reads as them.
+  So markup that is stored, and drawn as it was stored, cannot name an island
+  of the page. **What is left**: a component that decodes the text itself -
+  from base64, from an address, out of two props - can still put the key back
+  into markup it writes raw, on the server or in the browser. A second marker
+  with an island's id and the page's key leaves that island as it was drawn,
+  without its events, for whoever is shown that text. It is the island's
+  liveness and nothing else: the rows of what was thrown away are in no page
+  with that key, so no data is told, and nothing of a stranger's is mounted.
+  (A new key at each answer of the front would close it, at the price of
+  writing the kept, compressed copies anew for everybody.) In a kept component
+  a random word stands for the key in the same way, and each page puts its own
+  there.
+- **A part of an answer to a navigation is drawn under a token of its own.** In
+  an answer an island is known by its id alone, for only borgo's own lines say
+  one, as an attribute of an element: a text, and markup of a stranger's
+  (`dangerouslySetInnerHTML`), are strings in it. What is left is an element
+  that is given attributes a stranger wrote, `data-*` among them, as a parser
+  that makes elements of stored markup does. The ids begin with the answer's
+  token, which is random; in a kept answer everybody can read it, and the ids of
+  a part would follow from it. So a part is drawn under a token nobody knows,
+  its lines are searched for the islands they hold, the answer's token is taken
+  out of them as the key is above, and then its own is replaced by the answer's.
+- **A page that is written to a file has the key its bytes make**: 32 hex
+  digits of the SHA-256 of the document with the key left blank, so two
+  exports of one site are the same files; and the token of its boundaries'
+  comments is made in the same way (32 digits there, 8 characters in a page
+  that is served). While it is drawn the key is random
+  as for any page, and that word is what is replaced: with one known before,
+  a text of a stranger's could hold it and be given the key. To write the key
+  a stranger would need a text that holds the hash of the page it is in, 128
+  bits.
+- **A page that hydrates whole has no table and loads no islands' entry.**
+  React mounts its islands from the page's own tree. If markup brings the
+  entry in (it needs a script tag for that), `__BORGO_ROUTE__` is there and
+  the entry reads no table.
 - **No boundary comment and no serialised props are emitted** (`req.plain`
   returns from `renderBoundary` before any of that code).
 - **The server layer omits React's text separators** (`<!-- -->`), since no
@@ -512,9 +585,9 @@ itself puts inside each `<Island>` marker. In that form:
   `react-dom/server`'s by design; `e2e/server-pages.e2e.ts` compares the two
   documents with separators, ids and the scope attribute set aside.
 - **The browser side** is one generated line: `hydrateRoot(el, tree,
-  { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" })`. An
-  attacker who can already write attributes into the document can choose an
-  id prefix, which gives nothing that writing attributes did not.
+  { identifierPrefix: el.getAttribute("data-borgo-iid") })`, with no prefix for
+  the ids that are numbers. An
+  id with no row, or without the page's key, is not read.
 - **`cache(fn)`** memoises per request, in a map on the request object, found
   after an `await` through `AsyncLocalStorage`. Keys are React's: an argument
   that is an object or a function is its identity (a `WeakMap` per argument

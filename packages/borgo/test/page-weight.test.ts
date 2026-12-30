@@ -22,13 +22,13 @@ type Weight = { gzip: number; files: number };
 const MEASURED_WITH = { bun: "1.5.0", react: "19.3.1" };
 const WEIGHTS: Record<string, { now: Weight; then: Weight }> = {
   // 1.7.0: 84276; 2.0 before what an app does not use was taken out: 85213
-  hydrated: { now: { gzip: 83881, files: 3 }, then: { gzip: 84276, files: 3 } },
+  hydrated: { now: { gzip: 83949, files: 3 }, then: { gzip: 84276, files: 3 } },
   // 1.7.0: 87548; 2.0 before what an app does not use was taken out: 91261
-  pictured: { now: { gzip: 86972, files: 3 }, then: { gzip: 87548, files: 3 } },
+  pictured: { now: { gzip: 87040, files: 3 }, then: { gzip: 87548, files: 3 } },
   // 1.7.0: 84050; 2.0 before what an app does not use was taken out: 84990
-  "[lang]/hello": { now: { gzip: 83658, files: 3 }, then: { gzip: 84050, files: 3 } },
+  "[lang]/hello": { now: { gzip: 83726, files: 3 }, then: { gzip: 84050, files: 3 } },
   // 1.7.0: 74948; 2.0 before what an app does not use was taken out: 75807
-  island: { now: { gzip: 74454, files: 2 }, then: { gzip: 74948, files: 2 } },
+  island: { now: { gzip: 74946, files: 2 }, then: { gzip: 74948, files: 2 } },
 };
 // a name the minifier chose otherwise moves the gzip of a file by some bytes with no change in it
 const MARGIN = 24;

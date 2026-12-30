@@ -77,7 +77,7 @@ test("the home page renders painted in the default, with no script in the head",
   expect(html).toMatch(/<link rel="preload" href="\/assets\/[^"]+\.woff2" as="font"/);
   // the head runs nothing; the only script is the islands entry, for the toggle
   expect(html.slice(0, html.indexOf("</head>"))).not.toContain("<script");
-  expect(html).toMatch(/<script nonce="[^"]+" type="module" src="\/assets\/islands-client-[^"]+\.js"><\/script>/);
+  expect(html).toMatch(/<script nonce="[^"]+" type="module" src="\/assets\/islands-client-[^"]+\.js" data-borgo-loader="\w+"><\/script>/);
   expect(html).not.toContain("__PROPS__");
   // the card, the feed and the description in the head, under BORGO_ORIGIN
   expect(html).toContain('<meta property="og:image" content="http://localhost:3000/og.png"');

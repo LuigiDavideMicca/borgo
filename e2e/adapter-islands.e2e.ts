@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -432,7 +432,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
       const errors = watchErrors(page);
       const html = `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script><script type="text/plain">`;
       await page.goto(`${served().base}/posed?h=${encodeURIComponent(html)}`);
-      await expect.poll(() => errors.join()).toContain("0 tables of its islands");
+      await expect.poll(() => errors.join()).toContain("0 tables of them");
       await expect(page.locator("#posed .late")).toHaveCount(0);
     });
 
@@ -508,7 +508,7 @@ for (const [name, served, launch] of [["chromium", () => react, null], ["chromiu
       const errors = watchErrors(table);
       await putIn(table, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="KEY"></div><script type="application/json" data-borgo-islands="KEY">{"a":["Late","only",{"text":"forged"}]}</script>`);
       await table.goto(`${base}/static`);
-      await expect.poll(() => errors.join()).toContain("no island of another framework is mounted on this page");
+      await expect.poll(() => errors.join()).toContain("the page holds 2 tables of them");
       expect(await table.locator("#put").innerText()).toBe("");
 
       // on a page react hydrates borgo writes none, and none is read
@@ -588,7 +588,8 @@ test("files served from an origin that redirects", async ({ page }) => {
     });
     await page.goto(`${moved.base}/mixed`);
     await clicks(page, "Vue", 0);
-    expect(await page.evaluate(() => (self as unknown as { read: number }).read)).toBe(1);
+    // (once by the loader, and once by the entry of React's island beside it)
+    expect(await page.evaluate(() => (self as unknown as { read: number }).read)).toBe(2);
     const beside = page.locator("main > [data-borgo-island] > .late");
     await expect(async () => {
       await beside.click();
@@ -618,6 +619,44 @@ test("among the server children of a client component, shown at once or later", 
   await expect(page.locator("#second button")).toHaveCSS("color", "rgb(120, 0, 160)");
   // react's render of the component around it left the first where it was
   await expect(first).toHaveText(/^first [1-9]/);
+  expect(errors).toEqual([]);
+});
+
+for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's renderer", () => engine]] as const) {
+  test(`${renderer} › an island has the props it was drawn with, and one that was thrown away is not told: a skeleton and its content in one place`, async ({ page }) => {
+    for (const name of ["Word", "Late"]) {
+      for (const when of ["denied", "late", "first"]) {
+        const url = `${served().base}/same/${name}-${when}`;
+        const html = await (await fetch(url)).text();
+        const rows = Object.values(JSON.parse(/data-borgo-islands="\w+">([^<]*)/.exec(html)![1]!) as Record<string, [string, string, { text: string }]>).map(([, , props]) => props.text);
+        expect([name, when, rows.sort()]).toEqual([name, when, when === "denied" ? ["skeleton"] : ["part", "skeleton"]]);
+        await page.goto(url);
+        const button = page.locator("main > [data-borgo-island] button");
+        const word = when === "denied" ? "skeleton" : "part";
+        await expect(async () => {
+          await button.click();
+          await expect(button).toHaveText(new RegExp(`^${word} [1-9]`), { timeout: 200 });
+        }).toPass();
+      }
+    }
+  });
+}
+
+test("islands among children shown later are each its own", async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto(`${engine.base}/later`);
+  await expect(async () => {
+    await page.locator("#toggle").first().click();
+    await expect(page.locator("#second")).toHaveCount(1, { timeout: 200 });
+  }).toPass();
+  await page.locator("#toggle").nth(1).click();
+  for (const [i, text] of ["alpha", "beta", "gamma", "delta"].entries()) {
+    const button = page.locator("[data-borgo-island] button").nth(i);
+    await expect(async () => {
+      await button.click();
+      await expect(button).toHaveText(new RegExp(`^${text} [1-9]`), { timeout: 200 });
+    }).toPass();
+  }
   expect(errors).toEqual([]);
 });
 
@@ -670,11 +709,43 @@ for (const [name, engineOf] of [["firefox", firefox], ["webkit", webkit]] as con
   });
 }
 
-test("exported, on another origin for the files", async () => {
+test("exported, on another origin for the files", async ({ page }) => {
   test.setTimeout(200_000);
   const dir = app("export");
   rmSync(join(dir, "pages", "function.tsx"));
-  run(["bun", cli, "export"], dir, { BORGO_ASSET_ORIGIN: "https://cdn.example.test" });
+  // two exports of one site are the same files, the keys of the islands and the tokens of the boundaries' comments too
+  const files = () => {
+    const site = join(dir, "dist", "site");
+    return Object.fromEntries((readdirSync(site, { recursive: true, withFileTypes: true })).filter((one) => one.isFile()).map((one) => join(one.parentPath, one.name)).sort().map((file) => [file.slice(site.length), readFileSync(file).toString("latin1")]));
+  };
+  for (const env of [{ BORGO_ENGINE: "2" }, {}] as Record<string, string>[]) {
+    const twice = [0, 1].map(() => (run(["bun", cli, "export"], dir, { BORGO_ASSET_ORIGIN: "https://cdn.example.test", ...env }), files()));
+    expect(Object.keys(twice[1]!)).toEqual(Object.keys(twice[0]!));
+    expect(Object.keys(twice[0]!).filter((file) => twice[0]![file] !== twice[1]![file])).toEqual([]);
+    if (env.BORGO_ENGINE) {
+      const tokens = Object.values(twice[0]!).flatMap((text) => /<script>self\.__b=\["([^"]+)"/.exec(text)?.[1] ?? []);
+      expect(tokens.length).toBeGreaterThan(1);
+      expect([new Set(tokens).size, tokens.filter((one) => !/^[0-9a-f]{32}$/.test(one))]).toEqual([tokens.length, []]);
+      // the browser's half takes them as they are: a client component, and the islands it shows later
+      const errors = watchErrors(page);
+      await page.route(/^https:\/\/(?:site|cdn)\.example\.test\//, (route) => {
+        const { host, pathname } = new URL(route.request().url());
+        const file = join(dir, "dist", "site", host.startsWith("site") && !/\.\w+$/.test(pathname) ? `${pathname}/index.html` : pathname);
+        return existsSync(file) ? route.fulfill({ path: file, headers: { "Access-Control-Allow-Origin": "*" } }) : route.fulfill({ status: 404 });
+      });
+      await page.goto("https://site.example.test/toggle");
+      await expect(async () => {
+        await page.locator("#toggle").click({ timeout: 1000 });
+        await expect(page.locator("#toggle")).toHaveText("close", { timeout: 200 });
+      }).toPass({ timeout: 15_000 });
+      await clicks(page, "Solid", 4);
+      expect(errors).toEqual([]);
+    }
+    // React's islands and the others', some of them late, and no two pages with one key
+    const keys = Object.values(twice[0]!).flatMap((text) => /data-borgo-islands="(\w+)"/.exec(text)?.[1] ?? []);
+    expect(keys.length).toBeGreaterThan(4);
+    expect(new Set(keys).size).toBe(keys.length);
+  }
   const html = readFileSync(join(dir, "dist", "site", "static", "index.html"), "utf8");
   expect(html).toMatch(/<script type="application\/json" data-borgo-islands="[0-9a-f]{32}">\{"\w+":\["Svelte","load",\{[^<]*<\/script><script type="module" src="https:\/\/cdn\.example\.test\/assets\/islands-adapters-[a-z0-9]+\.js" data-borgo-loader="[0-9a-f]{32}"/);
   expect(html).toMatch(/<link rel="stylesheet" href="https:\/\/cdn\.example\.test\/assets\/island-Svelte-/);

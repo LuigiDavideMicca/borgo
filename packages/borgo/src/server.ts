@@ -45,6 +45,7 @@ import {
   serveIndexed,
   type AssetInfo,
 } from "./compress";
+import { islandServerElement } from "./island-server";
 import { registerCsrf, registerImageRemote, registerImageRuntime, registerIslands, reportServerError } from "./internal";
 import { builtBridge } from "./bridge";
 import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
@@ -179,19 +180,6 @@ let islandLayers: { ref: (type: unknown) => string | undefined; plain: true } | 
 // identifierPrefix, so useId in an island is the same on both sides and no two islands share an id
 function IslandScope({ children }: { prefix: string; children?: unknown }) {
   return children as never;
-}
-
-// The createElement <Island> is given on the server, with BORGO_ENGINE=2. <Island> itself is in every bundle and
-// is not touched: it calls this once for its marker (a div with data-borgo-island) while it renders, which is
-// where a hook may be called, and useId there is unique in the document. Only while the renderer is in the
-// server layer of a page whose islands are roots of their own (`scoping`); anywhere else it is createElement
-function scopedIslandElement(React: typeof import("react"), scoping: () => boolean): typeof import("react").createElement {
-  const h = React.createElement as (...args: unknown[]) => unknown;
-  return ((type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
-    if (type !== "div" || props == null || typeof props["data-borgo-island"] !== "string" || !scoping()) return h(type, props, ...children);
-    const iid = React.useId().replace(/[^A-Za-z0-9]/g, "");
-    return h("div", { ...props, "data-borgo-iid": iid }, h(IslandScope, { prefix: iid }, ...children));
-  }) as never;
 }
 
 const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
@@ -821,13 +809,17 @@ export async function serve({
   };
   // the islands of other frameworks, in a build that has any (adapter-server.ts)
   const adapters = existsSync(join(".borgo", "adapter-islands.json")) ? await (await import("./adapter-server")).loadAdapters(join(process.cwd(), ".borgo")) : null;
-  const islandElement = islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement;
+  const islandElement = islandServerElement(React, islandLayers ? () => (renderPageStream as unknown as { scoping: () => boolean }).scoping() : () => false, IslandScope);
   let adapterIslands: RenderPageOptions["adapterIslands"];
   let answerIslands: (() => import("./adapter-server").AnswerIslands) | undefined;
+  if (rendererSwitches().navigation && Object.keys(islands).length) {
+    const { AnswerIslands } = await import("./adapter-server");
+    answerIslands = () => new AnswerIslands(adapters?.index ?? null);
+  }
   if (adapters) {
     const { adapterServerElement, AnswerIslands, DocumentIslands } = await import("./adapter-server");
     const base = `${switches.assetOrigin}/assets/`;
-    adapterIslands = (key) => new DocumentIslands(adapters.index, base, key);
+    adapterIslands = (page) => new DocumentIslands(adapters.index, base, page);
     answerIslands = () => new AnswerIslands(adapters.index);
     registerIslands(
       { ...islands, ...Object.fromEntries(Object.keys(adapters.renders).map((name) => [name, () => null])) },

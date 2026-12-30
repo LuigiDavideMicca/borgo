@@ -229,12 +229,12 @@ test("another key, or another component, starts anew with all that is in it; a c
     out.row = [(await say(rows("axbc"))).said.join(), here().textContent];
     // (an island that comes while the server children it stands in are hidden)
     const told = []; self.__bi = (el) => { if (!el) told.push([...document.querySelectorAll("[data-borgo-island]")].map((one) => one.title).join()); };
-    const isle = (name, title) => ["c", ${TOGGLE}, null, { open: true }, [[1, ["children"], 0, ["h", "i", { "data-borgo-island": name, title }, title]]]];
-    await say(isle("A", "one")); await click(0); await say(isle("B", "two")); told.length = 0; await click(0); out.island = [...told];
+    const drawn = async (name, title) => { const a = byLine({ files, islands: "none.js" }); await a.feed(first()); await a.feed(["i", T, "", [], { a: [name, "load", {}] }]); await a.feed(["n", T, ["c", ${TOGGLE}, null, { open: true }, [[1, ["children"], 0, ["h", "i", { "data-borgo-island": name, "data-borgo-iid": "a", title }, title]]]]]); await a.feed(["z", T, 3]); await a.end(); await settle(here); };
+    await drawn("A", "one"); await click(0); await drawn("B", "two"); told.length = 0; await click(0); out.island = [...told];
     // (one that is there stays, with what is in it, and its element says what the new answer says)
     const marker = () => at("[data-borgo-island]"); const there = marker(); there.append(" its own");
-    await say(isle("B", "three")); out.stays = [marker() === there, there.title, there.textContent];
-    await say(isle("A", "three")); out.other = [marker() === there, marker().textContent];
+    await drawn("B", "three"); out.stays = [marker() === there, there.title, there.textContent];
+    await drawn("A", "three"); out.other = [marker() === there, marker().textContent];
     return out;`);
   expect(got).toEqual({
     "the same": ["", true, true, true, " 1"],
@@ -462,8 +462,8 @@ test("a component that fails while the page is drawn: the document, once; in the
 test("islands: the entry is asked for before the page is touched, told of each element, of the page that goes and of the one that came", async ({ page }) => {
   await start(page);
   const got = await run<unknown[]>(page, `
-    const answer = async (tab, n) => { const a = byLine({ files, ...tab }); await a.feed(first()); await a.feed(["n", T, n]); await a.feed(["z", T, 2]); await a.end(); return a.said; };
-    const island = ["f", "page ", ["h", "div", { "data-borgo-island": "i" }], ["c", 0, null, {}, []]];
+    const answer = async (tab, n) => { const a = byLine({ files, ...tab }); await a.feed(first()); await a.feed(["i", T, "", [], { a: ["i", "load", {}] }]); await a.feed(["n", T, n]); await a.feed(["z", T, 3]); await a.end(); return a.said; };
+    const island = ["f", "page ", ["h", "div", { "data-borgo-island": "i", "data-borgo-iid": "a" }], ["c", 0, null, {}, []]];
     const was = html(); const out = [await answer({}, island), html() === was];
     self.log = []; self.see = (x) => self.log.push([x === undefined ? "look" : typeof x === "function" ? "goes" : x.getAttribute("data-borgo-island") + " " + x.isConnected, here().textContent.includes("page ")]);
     self.entry = () => { self.log.push(["entry", here().textContent.includes("page ")]); self.__bi = self.see; };
@@ -478,17 +478,20 @@ test("islands, by the entry a build writes: each works where it stands, in a chi
   await start(page);
   const got = await run<unknown[]>(page, `
     self.log = []; const seen = [];
-    const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-props": JSON.stringify({ label }) }, ["h", "button", { id: label }, label + " 0"]];
+    const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-iid": label }, ["h", "button", { id: label }, label + " 0"]];
+    const rows = (...labels) => ["i", T, "", [], Object.fromEntries(labels.map((label) => [label, ["Clock", "load", { label }]]))];
+    // (no row says it: it is the page's own text, whatever it calls itself)
+    const forged = ["f", ["h", "div", { "data-borgo-island": "Clock", "data-borgo-iid": "x", "data-borgo-client": "load", "data-borgo-props": '{"label":"evil"}' }], ["r", "p", {}, '<div data-borgo-island="Clock" data-borgo-iid="a" data-borgo-props="{}"></div>']];
     // (the button is the server's, there before the islands' file: it is pressed once its island has said it is up)
     const press = async (id) => { for (let i = 0; i < 400 && !self.log.includes("up " + id); i++) await new Promise((r) => setTimeout(r, 5)); document.getElementById(id).click(); await settle(here); };
     const a = byLine({ islands: "i.js", files: { ...files, "i.js": "/file/islands.js" } });
-    await a.feed(first());
-    await a.feed(["n", T, ["f", island("a"), ["c", ${TOGGLE}, null, {}, [[1, ["children"], 0, island("b")]]], ["w", 1, "wait"]]]);
+    await a.feed(first()); await a.feed(rows("a", "b"));
+    await a.feed(["n", T, ["f", forged, island("a"), ["c", ${TOGGLE}, null, {}, [[1, ["children"], 0, island("b")]]], ["w", 1, "wait"]]]);
     await settle(here); await press("a");
-    await a.feed(["w", T, 1, island("c")]); await a.feed(["z", T, 3]); await a.end(); await settle(here);
+    await a.feed(rows("c")); await a.feed(["w", T, 1, island("c")]); await a.feed(["z", T, 5]); await a.end(); await settle(here);
     await press("c"); await click(0); await press("b"); await press("b"); await press("a");
     seen.push(a.said, here().textContent, self.log); self.log = [];
-    const b = byLine({ files }); await b.feed(first()); await b.feed(["n", T, ["f", "next ", island("d")]]); await b.feed(["z", T, 2]); await b.end(); await settle(here); await press("d");
+    const b = byLine({ files }); await b.feed(first()); await b.feed(rows("d")); await b.feed(["n", T, ["f", "next ", island("d")]]); await b.feed(["z", T, 3]); await b.end(); await settle(here); await press("d");
     seen.push(b.said, here().textContent, self.log, self.said);
     return seen;`);
   expect(got).toEqual([[], "a 2hideb 2c 1", ["up a", "up c", "up b"], [], "next d 1", ["down a", "down c", "down b", "up d"], []]);
@@ -498,11 +501,11 @@ test("the first island of a tab may come in a late part: its entry is asked for 
   await start(page);
   const got = await run<unknown[]>(page, `
     self.log = [];
-    const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-props": JSON.stringify({ label }) }, ["h", "button", { id: label }, label + " 0"]];
+    const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-iid": label }, ["h", "button", { id: label }, label + " 0"]];
     const a = byLine({ islands: "i.js", files: { ...files, "i.js": "/file/islands.js" } });
     await a.feed(first()); await a.feed(["n", T, ["w", 1, "wait"]]); await settle(here);
     const before = here().textContent;
-    await a.feed(["w", T, 1, island("c")]); await a.feed(["z", T, 3]); await a.end(); await settle(here);
+    await a.feed(["i", T, "", [], { c: ["Clock", "load", { label: "c" }] }]); await a.feed(["w", T, 1, island("c")]); await a.feed(["z", T, 4]); await a.end(); await settle(here);
     for (let i = 0; i < 400 && !self.log.includes("up c"); i++) await new Promise((r) => setTimeout(r, 5));
     document.getElementById("c").click(); await settle(here);
     return [before, a.said, here().textContent, self.log];`);
