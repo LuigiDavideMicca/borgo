@@ -1156,7 +1156,7 @@ On Windows file modes mean nothing. The folder gets an access list of one entry 
 
 ### Files of the build before
 
-A page that is open when a new version goes up still asks for files of its own build: the code of the next page, and since 2.0 [React, for an island it has not reached](client-navigation.md#islands). Their names change with their bytes, so the new build does not have them. What happens then depends on how the site is deployed:
+A page that is open when a new version goes up still asks for files of its own build: the code of the next page, and since 2.0 [React, for an island it has not reached](client-navigation.md#islands) or for [client components that wait to be near](client-navigation.md#react-only-when-a-component-is-near). Their names change with their bytes, so the new build does not have them. What happens then depends on how the site is deployed:
 
 | How | The files of the build before |
 | --- | --- |
@@ -1165,7 +1165,7 @@ A page that is open when a new version goes up still asks for files of its own b
 | a [CDN](cdn.md) in front of `/assets/` | those it was asked for before stay as long as it keeps them; one nobody asked for is gone |
 | a [service worker](pwa.md) | a visitor who has it installed has the files of its build already |
 
-Without them nothing breaks loudly. A navigation loads the page whole, from the new build. An island that was not live yet stays the server's HTML, its links and its native forms working, and the console says `the islands of this page could not be loaded`; a reload of the page cures it.
+Without them nothing breaks loudly. A navigation loads the page whole, from the new build. An island that was not live yet stays the server's HTML, its links and its native forms working, and the console says `the islands of this page could not be loaded` (`the client components of this page`, for those that wait); a reload of the page cures it.
 
 To keep them with a new image, put the old build's `public/assets` beside the new one's: only the files the new one does not have, never one in place of another (`cp -n`), since `precache.json` has the same name in both. borgo serves what it finds in that folder, and a file the build did not record is sent with `no-cache` instead of a year. One build back is enough for most sites.
 

@@ -276,6 +276,31 @@ In an app that has hydrated pages or islands as well, the entries are built with
 
 When several server pages share a client component, the bundler moves it into a file of its own, and each of those pages asks for one file more, however small it is: one module in the browser whichever entries are loaded, which is what keeps a store or a context one.
 
+#### React only when a component is near
+
+A server page asks for React and the code of its client components as it loads. A component can say that it may wait:
+
+```tsx
+"use client";
+import { useState } from "react";
+
+export const hydrate = "visible";
+
+export function Reviews({ count }: { count: number }) {
+  const [open, setOpen] = useState(false);
+  return <button onClick={() => setOpen(!open)}>{open ? "Hide" : `Show ${count} reviews`}</button>;
+}
+```
+
+**A page waits when every client component of it says so**, those of its layouts included. It then loads one script of 1.4 kB (gzipped), and React and the components when the first of them is within half a screen of the window, or when the visitor first presses, touches, types a key or moves the focus anywhere on the page. The whole page starts then, as one tree: `useId`, context and portals are what they are on a page that does not wait. One component without the line keeps the page as it was, to the byte, and `borgo build` names it: `pages/product.tsx: its client components do not wait to be near, and React comes with the page: components/Nav.tsx does not say export const hydrate = "visible"`.
+
+- **How it is written.** In the component's own file, one that begins with `"use client"`, as `export const hydrate = "visible"` with the value written out: the build reads it without running the file. Another value, a variable or an `export { hydrate }` stops the build ([BORGO_E4150](errors.md#borgo_e4150)). A file that only hands on other files' components says it for itself. A client component of a package that does not say it keeps the page from waiting: import it from a file of your own that begins with `"use client"` and says it, and the page imports yours.
+- **When not to write it.** On a component that is on the screen as the page opens. The page starts at once there too, but after a trip to the server more: on a page with one such button, behind 150 ms of delay, it answered after 1,020 ms and not 810. Far below the fold it is the other way round: the same page asked for 1.7 kB of script and not 65.7, had loaded after 481 ms and not 811, and the button answered 543 ms after the visitor jumped to it.
+- **Before React is here** the page is the server's HTML. Links and native forms work. A click on a component is not kept: the press that wakes the page is not played again. What was typed stays, in a field the component controls too: the component is told with an `input` event (`change` for a `<select>`) as it starts, which any other listener of the page hears as well. A checkbox or a radio button it controls is not told, and shows the component's own value the next time that is drawn; where a tick must not be lost, leave the line out.
+- **Links.** On a page that waits a link loads a document, also in an app built with `BORGO_NAVIGATION=1`. Once the page is live its links are as elsewhere, and a page that is reached by data is live at once, whatever its components say. A page over which an intercepted route may open does not wait.
+- **A download that fails** is reported once, to `window`'s `error` event and so in the console, and the page stays the server's HTML. It is tried again when another component is near, when something is touched, or when the network is back; in Safari a file that another one imports is not asked for again before the page is loaded again. After a deploy that took the old files away, the same: [files of the build before](deploy.md#files-of-the-build-before).
+- **Islands** of such a page go by [their own `client`](#islands), and React is downloaded once for both.
+
 #### Server children, in detail
 
 What a client component may do with the elements a server component gave it. If it only draws them, as most do, there is nothing to know.

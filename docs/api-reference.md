@@ -1115,6 +1115,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `head` | `Head` object or `(props, { layouts }) => Head`. The second argument is new in 1.1. | stable |
 | `ErrorBoundary` | Component taking `{ error, reset }`, shown in place of the page when rendering it throws in the browser. The layouts stay. Without one, a plain notice with a reload button. | stable |
 | `hydrate` | `true`, `false` or `"visible"`. **Must be a literal** — it is read from the source text without executing the module. | stable |
+| `hydrate`, in a file that begins with `"use client"` | New in 2.0, with `BORGO_ENGINE=2`. `"visible"` and nothing else, as a literal: the component may wait for React until one is near, and a server page whose client components all say so [does not ask for React before](client-navigation.md#react-only-when-a-component-is-near). | stable |
 | `prerender` | `true` opts a loader page into static export. | stable |
 | `prerenderPaths(ctx)` | Lists param sets for a dynamic route during export. A catch-all's value is a list of segments, since 1.3. | stable |
 | `revalidate` | Seconds a shared cached copy stays fresh - rendered with no session, and never for a page `middleware.ts` can reach, or `"manual"` for invalidation-only. Production only; a malformed value is named in the log and the page served fresh. | stable |
