@@ -81,7 +81,7 @@ import { devAudience, devCaller, devToken } from "./dev-errors";
 import type { HandedPage } from "./drawing-handover";
 import type { PageDrawings, SecondDrawings, SecondPage } from "./second-drawing";
 import type { DevGraph } from "./dev-graph";
-import { goDuration, Visits, type Visit } from "./visits";
+import { goDuration, Visit, Visits } from "./visits";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
@@ -1075,16 +1075,13 @@ export async function serve({
       return (client as (route: string, options?: object) => Promise<unknown>)(route, options).finally(() => visit.ended());
     }) as typeof client;
   };
-  // What a visitor who hangs up leaves running has a bound (visits.ts), where
-  // a front counts the requests: by the client it names. Not the copy everybody
-  // is served, which the front counts to its end
+  // What a client that hangs up leaves running has a bound (visits.ts), where a
+  // front counts the requests and names the client. Not the copy everybody is
+  // served, which the front counts to its end
   const most = render ? (envInt("BORGO_MAX_RENDERS", process.env.BORGO_MAX_RENDERS, "64") ?? 64) : 0;
   const visits = most ? new Visits(most, goDuration(process.env.BORGO_RENDER_TIMEOUT) ?? undefined) : null;
   const visitOf = new WeakMap<Request, Visit>();
-  const enter = (req: Request): Visit | Promise<Visit | null> | undefined => {
-    const client = visits && req.headers.get(SHARED_RENDER_HEADER) !== "1" && req.headers.get(CLIENT_HEADER);
-    return client ? visits!.enter(client) : undefined;
-  };
+  const clientOf = (req: Request) => (visits && req.headers.get(SHARED_RENDER_HEADER) !== "1" && req.headers.get(CLIENT_HEADER)) || null;
 
   // the app's own Response: its body may be a stream that asks as it runs
   const appResponse = () => asker()?.late();
@@ -1095,6 +1092,10 @@ export async function serve({
   // the shared renders whose loaders read the session, and the pages it was said of
   const sessionInCopy = new WeakSet<Request>();
   const sessionSaid = new Set<string>();
+  const partOf = (own: Request, req: Request) => {
+    const visit = visitOf.get(req);
+    if (visit) visitOf.set(own, visit);
+  };
   const loaders = routeLoaders({
     apiUrl,
     serverError,
@@ -1111,10 +1112,7 @@ export async function serve({
     sharedRead: (req) => (keeping?.watches ? (what) => keeping.read(req, what) : null),
     sharedSession: (req) => void sessionInCopy.add(req),
     told: (req) => navigation?.told(req) ?? req,
-    partOf: (own, req) => {
-      const visit = visitOf.get(req);
-      if (visit) visitOf.set(own, visit);
-    },
+    partOf,
     permissionsFor,
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
@@ -1575,6 +1573,7 @@ export async function serve({
     csrfRejects: (req) => csrfRejects(req, { enforced: csrfEnforced, hostOnly: tenanted && (csrfCookieAttrs.includes("Secure") || tenantSecure(req)) }),
     maxBody,
     apiFor,
+    partOf,
     permissionsFor,
     sessionFor: (req) => sessionFrom(req, render),
     localsFor: (req) => localsFrom(req, render),
@@ -2050,17 +2049,18 @@ export async function serve({
         });
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
-      let visit = enter(req);
-      if (visit instanceof Promise) {
-        visit = (await visit) ?? undefined;
+      const client = clientOf(req);
+      const lets = client === null || visits!.lets(client);
+      if (lets !== true) {
         // as the front says it, where it has no place (rendersBusy, limits.go)
-        if (!visit) return secure(new Response("the server is rendering as many pages as it can; retry in a moment\n", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "Retry-After": "1" } }));
-        if (req.signal.aborted) {
-          visit.ended();
-          return new Response(null, { status: 499 });
-        }
+        if (!(await lets)) return secure(new Response("the server is rendering as many pages as it can; retry in a moment\n", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "Retry-After": "1" } }));
+        if (req.signal.aborted) return new Response(null, { status: 499 });
       }
-      if (visit) visitOf.set(req, visit);
+      const visit = client === null ? null : new Visit(visits!, client);
+      if (visit) {
+        visitOf.set(req, visit);
+        req.signal.addEventListener("abort", () => visit.leaves(), { once: true });
+      }
       let response: Response;
       // what an action wrote before the page it ends in could not be drawn
       let written: string[] = [];

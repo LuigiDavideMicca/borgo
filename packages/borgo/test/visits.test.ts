@@ -1,61 +1,77 @@
-// What a request leaves running, counted by its client (src/visits.ts)
+// What a visitor who left leaves running, counted by its client (src/visits.ts)
 import { describe, expect, test } from "bun:test";
 import { goDuration, shareOf, Visit, Visits } from "../src/visits";
 
 const settledNow = async (what: unknown) => (what instanceof Promise ? Promise.race([what, Bun.sleep(0).then(() => "waits")]) : what);
 
-describe("the places of requests whose work is not over", () => {
+describe("what those who left still have running", () => {
   test("one client's share, as the front counts it (placesPerClient, limits.go)", () => {
     expect([1, 2, 3, 4, 8, 10, 11, 12, 13, 16, 64, 512].map(shareOf)).toEqual([1, 1, 2, 3, 7, 9, 10, 11, 12, 12, 24, 136]);
   });
 
-  test("a place is held until the answer and every call are over, and taken again by a call begun later", () => {
+  const gone = (visits: Visits, client: string) => {
+    const visit = new Visit(visits, client);
+    visit.leaves();
+    return visit;
+  };
+  const nobody = { left: 0, clients: 0, waiting: 0 };
+
+  test("a request is nothing until its visitor leaves, and then until its answer and every call are over", () => {
     const visits = new Visits(4);
-    const visit = visits.enter("ada") as Visit;
+    const visit = new Visit(visits, "ada");
     visit.begun();
+    expect(visits.state).toEqual(nobody);
+    visit.leaves();
+    expect(visits.state).toEqual({ left: 1, clients: 1, waiting: 0 });
     visit.ended();
-    expect(visits.state).toEqual({ held: 1, clients: 1, waiting: 0 });
+    expect(visits.state.left).toBe(1);
+    visit.ended();
+    expect(visits.state).toEqual(nobody);
+    // a part that asks for more afterwards is work again
     visit.begun();
+    expect(visits.state.left).toBe(1);
     visit.ended();
-    visit.ended();
-    expect(visits.state).toEqual({ held: 0, clients: 0, waiting: 0 });
-    visit.begun();
-    expect(visits.state.held).toBe(1);
-    visit.ended();
-    expect(visits.state).toEqual({ held: 0, clients: 0, waiting: 0 });
+    expect(visits.state).toEqual(nobody);
   });
 
-  test("past its share a client waits for one of its own, in turn, and another client does not", async () => {
+  test("one that is over when they leave leaves nothing, and what an answered one left is not counted", () => {
+    const visits = new Visits(2);
+    const over = new Visit(visits, "ada");
+    over.ended();
+    over.leaves();
+    const answered = new Visit(visits, "ada");
+    answered.begun();
+    answered.ended();
+    expect([visits.state, visits.lets("ada")]).toEqual([nobody, true]);
+  });
+
+  test("at its share a client waits for one of its own; nobody else does, however many have left", async () => {
     const visits = new Visits(4);
-    const mine = [1, 2, 3].map(() => visits.enter("ada") as Visit);
-    const [next, after] = [visits.enter("ada"), visits.enter("ada")];
-    expect(await settledNow(next)).toBe("waits");
-    const other = visits.enter("bob");
-    expect(other).toBeInstanceOf(Visit);
+    const mine = [1, 2, 3].map(() => gone(visits, "ada"));
+    for (const other of ["bob", "cat", "dan"]) for (let i = 0; i < 3; i++) gone(visits, other);
+    expect(visits.state).toEqual({ left: 12, clients: 4, waiting: 0 });
+    expect(visits.lets("eve")).toBe(true);
+    const [next, after] = [visits.lets("ada"), visits.lets("ada")];
+    expect([await settledNow(next), await settledNow(after), visits.state.waiting]).toEqual(["waits", "waits", 2]);
     mine[0]!.ended();
-    // (there are four: bob's is the last)
-    expect(await settledNow(next)).toBeInstanceOf(Visit);
-    expect(await settledNow(after)).toBe("waits");
-    mine[1]!.ended();
-    expect(await settledNow(after)).toBeInstanceOf(Visit);
-    expect(visits.state).toEqual({ held: 4, clients: 2, waiting: 0 });
+    expect([await next, await after, visits.state.waiting]).toEqual([true, true, 0]);
   });
 
   test("it waits so long and no longer, and leaves nothing behind", async () => {
     const visits = new Visits(2, 30_000, 30);
-    visits.enter("ada");
-    expect(await visits.enter("ada")).toBeNull();
-    expect(visits.state).toEqual({ held: 1, clients: 1, waiting: 0 });
+    gone(visits, "ada");
+    expect(await visits.lets("ada")).toBe(false);
+    expect(visits.state).toEqual({ left: 1, clients: 1, waiting: 0 });
   });
 
-  test("work that never ends gives its place back at the limit, once", async () => {
+  test("work that never ends counts for so long from its beginning, once", async () => {
     const visits = new Visits(2, 60, 100);
-    const stuck = visits.enter("ada") as Visit;
+    const stuck = gone(visits, "ada");
     // (nobody looked at the clock until somebody waited)
-    expect(await visits.enter("ada")).toBeInstanceOf(Visit);
-    expect(visits.state).toEqual({ held: 1, clients: 1, waiting: 0 });
+    expect(await visits.lets("ada")).toBe(true);
+    expect(visits.state).toEqual(nobody);
     stuck.ended();
-    expect(visits.state.held).toBe(1);
+    expect(visits.state).toEqual(nobody);
   });
 
   test("a duration as Go writes it", () => {

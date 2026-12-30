@@ -1,6 +1,6 @@
 // What a visitor who hangs up leaves running. Nothing of it is cancelled: a call to
 // the api may be somebody else's as well, by a promise the app keeps in a module. It
-// is counted instead (src/visits.ts), and so are the fills of kept components
+// is counted instead, once they have left (src/visits.ts), and so are the fills of kept components
 // (src/keep-places.ts): a client waits for what it left, and nobody else does.
 // `request.signal` says who left, to whoever hands it on.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -140,6 +140,9 @@ export default ({ word }: any) => <main>shell<Suspense fallback="wait"><Word wor
 `,
   "pages/stuck/[id].tsx": `${SERVER}export const loader = async ({ api, params }: any) => ({ word: await api("GET /api/stuck") });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
   "pages/then.tsx": `${SERVER}export const loader = async ({ api }: any) => { await ${slow('"first"')}; return { word: await api("POST /api/write/{id}", { params: { id: "second" } }) }; };\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/fire.tsx": `${SERVER}export const loader = ({ api }: any) => { void ${slow('"fire"')}; return {}; };\nexport default () => <main>fire</main>;\n`,
+  "pages/acts.tsx": `export const loader = () => ({});\nexport const action = async ({ api }: any) => { void ${slow('"void"')}; return { said: await ${slow('"acts"')} }; };\nexport default () => <main>acts</main>;\n`,
+  "pages/liveslow.tsx": `import { Part } from "../lib/parts";\n${SERVER}export const revalidate = 600;\nexport default () => <main>top<Part /></main>;\n`,
   "pages/slots/_layout.tsx": "export default ({ children, side }: any) => <section>{children}{side}</section>;\n",
   "pages/slots/(@side)/default.tsx": `export const loader = async ({ api }: any) => ({ word: await ${slow('"slot"')} });\nexport default ({ word }: any) => <aside>{word}</aside>;\n`,
   "pages/slots/index.tsx": "export default () => <main>slots</main>;\n",
@@ -290,7 +293,7 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
     expect(again.text).toContain("done after");
   });
 
-  test("so are the loaders: the calls of one client that left hundreds are never more than its share, and another is answered at once", async () => {
+  test("so are the loaders: the calls of one client that left hundreds are never more than its share twice over, and another is answered at once", async () => {
     const one = { headers: { "X-Forwarded-For": "198.51.100.3" } };
     const leaves = Array.from({ length: 300 }, async (_, i) => {
       const hangUp = ask(`/server/left-${i}`, one);
@@ -308,10 +311,67 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
     await until("the end of them", async () => (await count("left")).now === 0);
     const said = await count("left");
     expect(said.most).toBeGreaterThan(12);
-    expect(said.most).toBeLessThanOrEqual(24);
+    // (one fewer than its share that left, and as many as the share that had begun by then)
+    expect(said.most).toBeLessThanOrEqual(23 + 24);
     expect(said.left).toBe(0);
     expect(slowest).toBeLessThan(800);
     expect((await at.get("/quick/after", "", one)).status).toBe(200);
+  });
+
+  describe("with places for twelve", () => {
+    let small: Served;
+    const from = (who: number, more: Record<string, string> = {}) => ({ "X-Forwarded-For": `198.51.101.${who}`, ...more });
+    const statuses = (of: { status: number }[]) => of.map((one) => one.status);
+    beforeAll(async () => {
+      small = await app.serve({ BORGO_TRUSTED_PROXIES: "127.0.0.1", BORGO_MAX_RENDERS: "12" });
+    });
+    afterAll(() => small.stop());
+    const leave = (path: string, who: number, after: number, how = "GET", body = "") =>
+      new Promise<void>((resolve) => {
+        const socket = connect(small.port, "127.0.0.1", () => socket.write(`${how} ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 198.51.101.${who}\r\n${body ? `X-Borgo-Action: 1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.length}\r\n` : ""}\r\n${body}`));
+        socket.on("error", () => {});
+        socket.resume();
+        setTimeout(() => (socket.destroy(), resolve()), after);
+      });
+    const others = () => Promise.all(["/", "/quick/a", "/fire", "/guarded", "/slots"].map((path, i) => small.get(path, "", { headers: from(90 + i) })));
+
+    test("two clients that hung up on many slow pages keep nobody else waiting", async () => {
+      await Promise.all([80, 81].flatMap((who) => Array.from({ length: 20 }, (_, i) => leave(`/server/z${who}-${i}`, who, 60))));
+      const began = Date.now();
+      expect(statuses(await others())).toEqual([200, 200, 200, 200, 200]);
+      // (two of the five take the 1.2 s of their own call)
+      expect(Date.now() - began).toBeLessThan(2_200);
+      await Bun.sleep(1_500);
+    });
+
+    test("whoever the front lets in is drawn: twelve others, live parts and pages, beside what two clients left", async () => {
+      for (let i = 0; i < 40 && !(await small.get("/liveslow", "", { headers: from(1) })).text.includes("done part"); i++) await Bun.sleep(50);
+      await Promise.all([82, 83].flatMap((who) => Array.from({ length: 10 }, (_, i) => leave(`/server/y${who}-${i}`, who, 60))));
+      await Bun.sleep(50);
+      const lives = Array.from({ length: 9 }, (_, i) => small.get("/liveslow", "", { headers: from(10 + i) }));
+      await Bun.sleep(300);
+      const pages = Array.from({ length: 3 }, (_, i) => small.get(`/server/a-${i}`, "", { headers: from(30 + i) }));
+      expect(statuses(await Promise.all([...pages, ...lives]))).toEqual(Array(12).fill(200));
+    });
+
+    test("a call left behind by a page that was answered is not a leaving's: one address asks for as many as it likes", async () => {
+      const began = Date.now();
+      const all = [];
+      for (let i = 0; i < 30; i++) all.push(await small.get("/fire", "", { headers: from(70) }));
+      expect(statuses(all)).toEqual(Array(30).fill(200));
+      expect(Date.now() - began).toBeLessThan(1_200 + 30 * 60);
+    });
+
+    test("what an action leaves is counted as a loader's, waited for by it or not", async () => {
+      const count = async (id: string): Promise<Count> => JSON.parse((await small.get(`/api/count/${id}`)).text);
+      await Promise.all(Array.from({ length: 60 }, () => leave("/acts", 95, 150, "POST", "a=1")));
+      await Bun.sleep(100);
+      const { began } = await count("acts");
+      expect(began).toBeGreaterThan(4);
+      expect(began).toBeLessThanOrEqual(10 + 11);
+      expect((await count("void")).began).toBe(began);
+      expect((await small.get("/", "", { headers: from(96) })).status).toBe(200);
+    });
   });
 
   test("a call that never ends holds its place for the time the front waits for an answer, and no longer", async () => {

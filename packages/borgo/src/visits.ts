@@ -1,14 +1,14 @@
-// What a visitor who hangs up leaves running. The front counts the requests it
+// What a visitor who hung up leaves running. The front counts the requests it
 // has in flight, and gives a place back the moment its visitor is gone; the
 // loaders of that request and the calls they made to the api go on, because
 // nobody but the app knows whom else they are for. So asking and hanging up a
-// thousand times began a thousand of them. Here a request has a place until its
-// own work is over, whoever has left: its loaders, and the api() calls they
-// made, waited for or not. The next request of a client that has as many as its
-// share waits for one of its own to be over, and nobody else does.
+// thousand times began a thousand of them. Here such a request is counted from
+// when its visitor leaves until its own work is over, and the next request of a
+// client that has as many as its share waits for one of them.
 //
-// The front lets in no more than these at once, so a request finds a place taken
-// only by what somebody left behind.
+// Nothing else is: not a request whose visitor is there, which the front counts,
+// nor what a page that was answered leaves behind it. And there is no total: the
+// front let them all in, and a client must not be refused for what others left.
 
 /** How long a request waits for one, as it does in the front. */
 const WAIT_MS = 1_000;
@@ -27,90 +27,76 @@ export function goDuration(said: string | undefined): number | null {
   return ms > 0 ? ms : null;
 }
 
-/** One request, for as long as something of its own runs. */
+/** One request: its answer and its calls to the api, which count once its visitor has left. */
 export class Visit {
-  /** What of it runs: its answer until it is made, and each call to the api. */
   private open = 1;
-  since = performance.now();
+  private left = false;
+  readonly since = performance.now();
   constructor(private readonly visits: Visits, readonly client: string) {}
   begun(): void {
     // (a part that streams may ask for more after everything was over: that is work again)
-    if (this.open++ === 0) this.visits.take(this);
+    if (this.open++ === 0 && this.left) this.visits.take(this);
   }
   ended(): void {
-    if (--this.open === 0) this.visits.give(this);
+    if (--this.open === 0 && this.left) this.visits.give(this);
+  }
+  /** Its visitor hung up before the answer was sent. */
+  leaves(): void {
+    this.left = true;
+    if (this.open) this.visits.take(this);
   }
 }
 
-type Waiting = { client: string; settle: (visit: Visit | null) => void };
-
 export class Visits {
-  // those that hold a place, in the order they took it
-  private readonly held = new Set<Visit>();
-  private readonly clients = new Map<string, number>();
-  private readonly line = new Set<Waiting>();
+  private readonly left = new Map<string, Set<Visit>>();
+  // who waits for something of its own to be over
+  private readonly line = new Map<string, Set<() => void>>();
   private readonly share: number;
 
-  /** `most`: how many places; `limit`: for how long one is held at most, so that work which never ends does not hold it for good. */
-  constructor(private readonly most: number, private readonly limit = LIMIT_MS, private readonly wait = WAIT_MS) {
+  /** `most`: how many requests the front has here at once; `limit`: for how long one is counted from its beginning, so that work which never ends does not count for good. */
+  constructor(most: number, private readonly limit = LIMIT_MS, private readonly wait = WAIT_MS) {
     this.share = shareOf(most);
   }
 
-  private room(client: string): boolean {
-    return this.held.size < this.most && (this.clients.get(client) ?? 0) < this.share;
-  }
   take(visit: Visit): void {
-    visit.since = performance.now();
-    this.held.add(visit);
-    this.clients.set(visit.client, (this.clients.get(visit.client) ?? 0) + 1);
+    const of = this.left.get(visit.client);
+    if (of) of.add(visit);
+    else this.left.set(visit.client, new Set([visit]));
   }
   give(visit: Visit): void {
-    if (!this.held.delete(visit)) return;
-    const left = this.clients.get(visit.client)! - 1;
-    if (left) this.clients.set(visit.client, left);
-    else this.clients.delete(visit.client);
-    for (const one of this.line) {
-      if (this.held.size >= this.most) return;
-      if (this.room(one.client)) one.settle(this.enter(one.client) as Visit);
-    }
+    const of = this.left.get(visit.client);
+    if (!of?.delete(visit)) return;
+    if (!of.size) this.left.delete(visit.client);
+    if (of.size < this.share) for (const go of this.line.get(visit.client) ?? []) go();
   }
-  // what is past its time has had its place: looked for only by who finds none
-  private expire(): void {
+  private room(client: string): boolean {
+    const of = this.left.get(client);
+    if (!of || of.size < this.share) return true;
+    // what is past its time has had it: looked for only by who finds no room
     const before = performance.now() - this.limit;
-    for (const visit of this.held) {
-      if (visit.since > before) return;
-      this.give(visit);
-    }
+    for (const visit of of) if (visit.since <= before) this.give(visit);
+    return of.size < this.share;
   }
 
-  /** A place, now or when one of the client's own is over; null when none was in time. */
-  enter(client: string): Visit | Promise<Visit | null> {
-    if (!this.room(client)) this.expire();
-    if (this.room(client)) {
-      const visit = new Visit(this, client);
-      this.take(visit);
-      return visit;
-    }
+  /** Whether a request of this client may begin: now, or once enough of what it left is over; false when that was not in time. */
+  lets(client: string): true | Promise<boolean> {
+    if (this.room(client)) return true;
     return new Promise((resolve) => {
-      const one: Waiting = {
-        client,
-        settle: (visit) => {
-          clearTimeout(timer);
-          this.line.delete(one);
-          resolve(visit);
-        },
+      const line = this.line.get(client) ?? new Set();
+      const go = () => {
+        clearTimeout(timer);
+        line.delete(go);
+        if (!line.size) this.line.delete(client);
+        resolve(this.room(client));
       };
-      const timer = setTimeout(() => {
-        this.expire();
-        // (that may have been its turn)
-        if (this.line.has(one)) one.settle(null);
-      }, this.wait);
-      this.line.add(one);
+      const timer = setTimeout(go, this.wait);
+      this.line.set(client, line.add(go));
     });
   }
 
   /** For a test. */
-  get state(): { held: number; clients: number; waiting: number } {
-    return { held: this.held.size, clients: this.clients.size, waiting: this.line.size };
+  get state(): { left: number; clients: number; waiting: number } {
+    const sizes = (of: Map<string, Set<unknown>>) => [...of.values()].reduce((sum, one) => sum + one.size, 0);
+    return { left: sizes(this.left), clients: this.left.size, waiting: sizes(this.line) };
   }
 }

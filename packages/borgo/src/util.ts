@@ -2271,6 +2271,8 @@ export type ActionOptions = {
   // the site of sites.ts the request is for; absent without one
   siteFor?: (req: Request) => Site | null;
   permissionsFor?: (req: Request) => GivenPermissions;
+  // a request made here in the place of another (routeLoaders)
+  partOf?: (own: Request, req: Request) => void;
   runLoader: RunLoaderFn;
   // the layouts' loaders alone, before an action: a Response refuses it
   runGuards?: (
@@ -2374,6 +2376,7 @@ export async function runAction(
     const limited = await limitRequestBody(original, maxBody);
     if (limited === null) return bodyTooLarge(maxBody);
     const req = limited;
+    options.partOf?.(req, original);
     if (await rejectsCsrf(req)) {
       if (wantsJson) return actionJson({ csrf: true }, { status: 403 });
       // the first line is the whole answer in production; borgo dev, where
@@ -2424,6 +2427,7 @@ export async function runAction(
         return withCookies(result, apiCookies);
       }
       const freshReq = freshCookieRequest(req, apiCookies);
+      options.partOf?.(freshReq, original);
       if (wantsJson) {
         const loaded = await runLoader(freshReq, target.route, target.params, (c) =>
           apiCookies.push(...c),

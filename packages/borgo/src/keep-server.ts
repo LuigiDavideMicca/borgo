@@ -953,6 +953,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       // its own visitor's: nothing was found out about the component
       if (error instanceof Gone) {
         if (!error.again && key !== undefined) rest(key);
+        // it left the line with its visitor: there is nobody to draw it in its place for
+        if (error instanceof Full && at.req.signal.aborted) throw at.req.signal.reason;
         at.unkept ??= `${kept.name}: ${error.message}`;
         return inPlace(kept, given, at);
       }
