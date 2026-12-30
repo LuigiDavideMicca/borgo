@@ -25,10 +25,17 @@ const area = (name: string, layout: string): Record<string, string> => ({
   [`pages/${name}/(@modal)/(..)sheet/[id].tsx`]: `export const loader = ({ params }: any) => (console.log("RAN ${name} sheet"), { word: "over-${name}-" + params.id });\nexport default ({ word }: any) => <dialog open>{word}</dialog>;\n`,
 });
 
+// a page being left that refuses, in each way there is: in its guard, and in its loader after a cookie of the api's
+const REFUSALS: Record<string, string> = { redirect: 'redirect("/login")', missing: "notFound()", forbidden: 'new Response("not for you", { status: 403 })', broken: '(() => { throw new Error("the left page fell"); })()' };
+const refusing = ([how, answer]: [string, string]): Record<string, string> => ({
+  ...area(`g${how}`, `import { notFound } from "borgo-framework";\nexport const guard = () => ${answer};\n`),
+  ...area(`l${how}`, `import { notFound } from "borgo-framework";\nexport const loader = async ({ api }: any) => { await api("GET /api/x"); return ${answer}; };\n`),
+});
+
 const app = builtApp("intercept-left", {
   "index.html": `<!DOCTYPE html><html lang="en"><head><title>left</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
   "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "interceptleft/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
-  "api/api.go": `package api\n\nimport (\n\t"net/http"\n\n\t"github.com/LuigiDavideMicca/borgo/v2"\n)\n\n//borgo:route GET /api/x\nfunc x(w http.ResponseWriter, r *http.Request) { borgo.JSON(w, http.StatusOK, true) }\n`,
+  "api/api.go": `package api\n\nimport (\n\t"net/http"\n\n\t"github.com/LuigiDavideMicca/borgo/v2"\n)\n\n//borgo:route GET /api/x\nfunc x(w http.ResponseWriter, r *http.Request) {\n\thttp.SetCookie(w, &http.Cookie{Name: "seen", Value: "left", Path: "/"})\n\tborgo.JSON(w, http.StatusOK, true)\n}\n`,
   "middleware.ts": `import { next, redirect } from "borgo-framework";\nexport const middleware = (request: Request) => (${rule("mw")} ? redirect("/login") : next());\n`,
   "pages/_layout.tsx": `import { redirect } from "borgo-framework";\nexport const guard = async ({ request, once }: any) => {
   if (${rule("root")}) return redirect("/login");
@@ -37,8 +44,9 @@ const app = builtApp("intercept-left", {
 };\nexport default ({ children }: any) => <div>{children}</div>;\n`,
   "pages/index.tsx": "export default () => <main>home</main>;\n",
   "pages/login.tsx": "export default () => <main>login</main>;\n",
-  "pages/doc/[id].tsx": `export const loader = () => ({ word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
-  "pages/sheet/[id].tsx": `${SERVER}export const loader = () => ({ word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/doc/[id].tsx": `import { redirect } from "borgo-framework";\nexport const loader = ({ params }: any) => (params.id === "closed" ? redirect("/login?of=target") : { word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/sheet/[id].tsx": `import { redirect } from "borgo-framework";\n${SERVER}export const loader = ({ params }: any) => (params.id === "closed" ? redirect("/login?of=target") : { word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  ...Object.assign({}, ...Object.entries(REFUSALS).map(refusing)),
   ...area("mw", ""),
   ...area("lay", `export const guard = ({ request }: any) => (${rule("lay")} ? redirect("/login") : undefined);\n`),
   ...area("root", ""),
@@ -80,6 +88,28 @@ describe.skipIf(!servable)("a rule on request.url over the page being left", () 
       expect({ ran: own.ran, props: JSON.parse(own.text).props }).toEqual({ ran: [`RAN ${name} doc`], props: { word: `over-${name}-7` } });
       const lines = await nav(`/${name}/server`, "who=ada");
       expect({ ran: lines.ran, over: lines.text.includes(`over-${name}-7`) }).toEqual({ ran: [`RAN ${name} sheet`], over: true });
+    });
+  }
+
+  for (const how of Object.keys(REFUSALS)) {
+    test(`a page being left that is ${how} has nothing shown over it: the page asked for is opened by its own rules`, async () => {
+      for (const name of [`g${how}`, `l${how}`]) {
+        for (const [door, target, from] of [["props", "doc", `/${name}`], ["nav", "sheet", `/${name}/server`]] as const) {
+          const ask = (id: string) =>
+            at.get(`/${target}/${id}?__borgo=${door}${door === "nav" ? `&__borgo_build=${build}` : ""}&__borgo_from=${encodeURIComponent(from)}`, "", { headers: door === "nav" ? { "X-Borgo-Nav": "1" } : {} });
+          const before = at.said.length;
+          const open = await ask("7");
+          await Bun.sleep(80);
+          const said = at.said.slice(before);
+          expect({ name, door, status: open.status, own: open.text.includes("the page"), over: open.text.includes("over-") || open.text.includes('"slot"'), login: open.text.includes("/login") }).toEqual({ name, door, status: 200, own: true, over: false, login: false });
+          expect([name, door, said.includes("RAN "), said.includes("the left page fell")]).toEqual([name, door, false, how === "broken"]);
+          // what the api set for the visitor before the refusal is theirs all the same
+          expect([name, door, String(open.headers.get("set-cookie") ?? "").includes("seen=left")]).toEqual([name, door, name[0] === "l"]);
+          // and a refusal of the target's own is still the answer
+          const closed = await ask("closed");
+          expect([name, door, `${closed.headers.get("location") ?? ""} ${closed.text}`.includes("/login?of=target"), closed.text.includes("the page")]).toEqual([name, door, true, false]);
+        }
+      }
     });
   }
 });
