@@ -240,7 +240,7 @@ Four packages beside the core, each to import or not: the root package imports n
 
 On a page with `hydrate = false`, `client="visible"` used to put off the hydration and not the download: React came with the page. Now it comes when the first island is within half a screen of the window, and with the page only where an island is `"load"`. Nothing to change in the app.
 
-What to check: a page whose islands are all `client="visible"`. A first visit that goes offline before it scrolls to one finds the server's HTML there and no more, until the network is back; an app with a [service worker](pwa.md) that has installed has the files already. A test that waited for React's file on such a page scrolls to the island first. `client="idle"` on an island of React's, which the types refused and which was taken for `"load"`, is what it says.
+What to check: a page whose islands are all `client="visible"`. A first visit that goes offline before it scrolls to one finds the server's HTML there and no more, until the network is back; an app with a [service worker](pwa.md) that has installed has the files already. The same goes for a page that was open when the site was deployed again in a new container: React's file of its build is gone, and what it had not reached stays HTML until it is loaded again. Where that matters, [keep the files of the build before](deploy.md#files-of-the-build-before) beside the new ones. A test that waited for React's file on such a page scrolls to the island first. `client="idle"` on an island of React's, which the types refused and which was taken for `"load"`, is what it says.
 
 ### The marker of an island
 

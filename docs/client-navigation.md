@@ -193,7 +193,9 @@ An island can be written in Svelte, Vue or Solid too, drawn by the server in the
 | the others are `"idle"` | when the browser is idle |
 | none is React's ([another framework's](adapter-islands.md)) | never |
 
-Until then the island is the server's HTML: its links and native forms work, its handlers do not answer. A click before that is not kept, as before 2.0; what was typed in a field the component does not control stays. A download that fails is reported - in the console, and to `window`'s `error` event - and tried again when another island wants it or the network is back.
+Until then the island is the server's HTML: its links and native forms work, its handlers do not answer. A click before that is not kept, as before 2.0; what was typed in a field the component does not control stays. A download that fails is reported once, to `window`'s `error` event and so in the console, and tried again when another island wants it or the network is back. In Safari a file that another one imports, once it failed, is not asked for again before the page is loaded again: there such a page keeps the server's HTML until then.
+
+**After a deploy, a page that was open asks for files of the build it came from.** The islands it has not reached yet need them, as any code that is loaded late does. `borgo build` on the server, with `borgo reload` or a restart, keeps those files. A new container has only its own, and there these islands stay the server's HTML until the visitor loads the page again: [files of the build before](deploy.md#files-of-the-build-before) says what to do.
 
 The tradeoff, stated: the islands of an app are one download, so the first that lives brings the code of all of them. On a page React hydrates, island code rides with the client entry, and `client` changes nothing. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
 
