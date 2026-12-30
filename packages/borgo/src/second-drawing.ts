@@ -6,6 +6,8 @@
 //   - a page that waits: it begins when the page has left and the server has been quiet for a moment;
 //   - a second write: nothing it asks for leaves the process. A call the page made while Intarsio drew it is given the
 //     answer it had then, whatever its method; one the page had not made ends the drawing, and nothing is said of it;
+//   - an answer that never comes to a page somebody waits for: a batch the whole app shares may be flushed here, and
+//     what it does then is another request's. While one is answered, a read nobody knows is sent, and a write refused;
 //   - a second word: what the app's own components print is not printed again, and no error of it is anybody's;
 //   - a false alarm: a component that is not pure (the time, a random number, a counter) makes two drawings differ
 //     that are both right. Where the two part, each is drawn again, several times: only what each says the same way
@@ -33,10 +35,12 @@ export type SecondPage = Again & {
   // the address the browser has it under: path and query
   address: string;
   hydrated: boolean;
+  // the scope of the request that asked for it, once it has one: asks()
+  scope?: () => PermissionScope | undefined;
 };
 
 type Answer = { res: Response } | { error: unknown };
-type Remembered = { calls: Map<string, Promise<Answer>[]>; asked: Map<string, Promise<PermissionAnswer>>; over: boolean };
+type Remembered = { calls: Map<string, Promise<Answer>[]>; asked: Map<string, Promise<PermissionAnswer>>; over: boolean; scope?: SecondPage["scope"] };
 type Mark = { of: Remembered; second: null | { nth: Map<string, number>; give: () => void; over: boolean; heard: boolean; cached: Kept } };
 type Kept = Map<unknown, Kept> & { said?: { value: unknown } | { error: unknown } };
 
@@ -45,6 +49,8 @@ export type SecondDrawings = {
   page(page: SecondPage, draw: () => Promise<Drawn>): Promise<Drawn>;
   /** A request's questions of permission: the second drawing is given the answers the first had. */
   asks(scope: PermissionScope): PermissionScope;
+  /** A request that is being answered: what is asked meanwhile may be its own. */
+  serving<R>(answer: Promise<R>): Promise<R>;
   /** Whether what runs is a drawing after the first. */
   again(): boolean;
   /** What was found of the page last drawn for an address, once it is known. */
@@ -79,12 +85,14 @@ function callOf(input: Parameters<typeof fetch>[0], init?: RequestInit): string 
 
 export function secondDrawings(options: SecondOptions): SecondDrawings {
   const { quiet = 60, limit = 5_000, sure = 5 } = options;
-  const marks = new RequestStore<Mark>();
+  const marks = new RequestStore<Mark | undefined>();
   // (in a render the page starts by itself nobody can say whose it is, and it is still no page a visitor sees)
   const mark = (): Mark | undefined => {
     const here = marks.here() ?? marks.ambient();
-    return here && !(here.second ?? here.of).over ? here : undefined;
+    // (a second drawing that was given up may still run: it is one to its end)
+    return here && (here.second || !here.of.over) ? here : undefined;
   };
+  let answering = 0;
 
   // what the page asks of others: remembered as Intarsio draws, told again to every later drawing
   const send = globalThis.fetch;
@@ -94,7 +102,13 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
     const key = callOf(input, init);
     const known = key === null ? undefined : at.of.calls.get(key);
     if (at.second) {
-      if (!known) return at.second.give(), never;
+      if (!known) {
+        at.second.give();
+        if (!answering) return never;
+        const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+        if (method === "GET" || method === "HEAD") return send(input, init);
+        return Promise.reject(new Error(`${method} ${input instanceof Request ? input.url : input} was not sent: it was asked for in the second drawing of a page of borgo dev, which writes nothing. If a request of yours was waiting for it, two requests share what asks: BORGO_DEV_COMPARE=0 turns the second drawing off`));
+      }
       const n = at.second.nth.get(key!) ?? 0;
       at.second.nth.set(key!, n + 1);
       return known[Math.min(n, known.length - 1)]!.then((answer) => {
@@ -218,8 +232,9 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
   return {
     async page(page, draw) {
       last = performance.now();
-      const of: Remembered = { calls: new Map(), asked: new Map(), over: false };
-      const stream = await marks.run({ of, second: null }, draw);
+      const of: Remembered = { calls: new Map(), asked: new Map(), over: false, scope: page.scope };
+      answering++;
+      const stream = await marks.run({ of, second: null }, draw).finally(() => void answering--);
       // (drawn by react-dom already: it has said what it had to)
       if (!stream.own) return stream;
       const inside = AsyncLocalStorage.snapshot();
@@ -237,6 +252,7 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
       let size = 0;
       const watched = async function* () {
         let whole = false;
+        answering++;
         try {
           for await (const chunk of stream as unknown as AsyncIterable<Uint8Array>) {
             last = performance.now();
@@ -245,6 +261,7 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
           }
           whole = size <= LONGEST && stream.own!();
         } finally {
+          answering--;
           of.over = true;
           last = performance.now();
           if (!whole) tell(null);
@@ -258,11 +275,13 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
       return Object.assign(watched(), { allReady: stream.allReady }) as unknown as Drawn;
     },
     asks(scope) {
-      return {
+      const mine: PermissionScope = {
         ...scope,
         ask(action, resources) {
           const at = mark();
           if (!at) return scope.ask(action, resources);
+          // another request's question, in what it shares with this page: it is answered, and what it sends is its own
+          if (at.of.scope?.() !== mine) return marks.run(undefined, () => scope.ask(action, resources));
           const key = JSON.stringify([action, resources]);
           const known = at.of.asked.get(key);
           if (known) return at.second ? known : scope.ask(action, resources);
@@ -272,6 +291,11 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
           return answer;
         },
       };
+      return mine;
+    },
+    serving(answer) {
+      answering++;
+      return answer.finally(() => void answering--);
     },
     again: () => Boolean(mark()?.second),
     found: async (address) => (await pages.get(address)?.told) as never ?? null,

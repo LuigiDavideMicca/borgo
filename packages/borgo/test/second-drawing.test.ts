@@ -99,7 +99,11 @@ describe("a page of borgo dev", () => {
   test("what react-dom alone does not draw twice alike is no difference", () => expect(r.reactAlone).toEqual([]));
   test("a page react-dom drew, whole or in a part that came later, is not drawn by it again", () => expect([r.byReact, r.refusedLater]).toEqual([0, 0]));
   test("it waits until no page is asked for", () => expect(r.quiet).toEqual({ during: 0, after: 12 }));
-  test("a permission is asked once for both drawings, and one the page had not asked ends the second", () => expect(r.permissions).toEqual({ questions: ["read 1", "read 2"], drawn: 1 }));
+  test("a permission is asked once for both drawings, and one the page had not asked ends the second", () => expect(r.permissions).toEqual({ questions: ["read 1", "another's: 200", "read 2", "another's: 200"], drawn: 1 }));
+  test("nothing leaves a drawing that was given up; while a request is answered, what is asked may be its own: a read is sent, a write is refused aloud", () => {
+    const refused = expect.stringMatching(/^POST \/new was not sent: .*BORGO_DEV_COMPARE=0/);
+    expect(r.shares).toEqual({ said: ["nothing", "nothing", "sent", refused, "nothing", "nothing"], calls: ["GET /new"], printed: [] });
+  });
   test("what it had taken in hand is given back", () => expect(r.closed).toEqual([true, true]));
   test("what is shown of a page holds no control character", () => {
     expect(r.shown.printed.join("")).toContain('+ Intarsio   <i title="?[2Ja">');

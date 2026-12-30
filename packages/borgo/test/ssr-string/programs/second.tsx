@@ -1,6 +1,7 @@
 // Program of second-drawing.test.ts, run with NODE_ENV=development: the second drawing of borgo dev, on pages drawn
 // here by the renderer and by React's development build
 import * as React from "react";
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as ReactDOM from "react-dom";
 import { renderToReadableStream } from "react-dom/server";
 import { cache } from "../../../src/cache";
@@ -174,9 +175,12 @@ out.refusedLater = (await visit(() => <main><React.Suspense fallback="..."><Titl
   const questions: string[] = [];
   const scope = second.asks({ ask: async (action: string, resources: string[]) => (questions.push(`${action} ${resources}`), { ok: true }) } as never) as any;
   const May = async ({ what }: { what: string }) => <p>{JSON.stringify(await scope.ask("read", [what]))}</p>;
+  const theirs = second.asks({ ask: async () => (questions.push(`another's: ${await fetch("/permit", { method: "POST", body: String(questions.length) }).then((r) => r.status)}`), { ok: true }) } as never) as any;
   const drawn: string[] = [];
   const see = async (first: string, then: string) => {
-    const page = { file: "pages/x.tsx", address: "/x", hydrated: true, ours: async () => "", react: async (signal: AbortSignal) => {
+    const page = { file: "pages/x.tsx", address: "/x", hydrated: true, scope: () => scope, ours: async () => "", react: async (signal: AbortSignal) => {
+      // (as in a batch of somebody else's that is flushed here)
+      await theirs.ask("read", [then]);
       const html = await ready(<React.Suspense><May what={then} /></React.Suspense>, signal);
       return drawn.push(html), html;
     } };
@@ -188,6 +192,34 @@ out.refusedLater = (await visit(() => <main><React.Suspense fallback="..."><Titl
   out.permissions = { questions, drawn: drawn.filter((html) => html.includes("&quot;ok&quot;")).length };
   second.close();
   out.closed = [globalThis.fetch === before, (globalThis as any)[Symbol.for("borgo.ssr.cache")].again === undefined];
+}
+
+// a drawing that was given up runs on, and a request that is answered meanwhile waits for what this one flushes
+{
+  calls.length = printed.length = 0;
+  const second = secondDrawings({ differs: () => {}, quiet: 1, limit: 30 });
+  const said: string[] = [];
+  let ask!: () => Promise<unknown>;
+  const page = {
+    file: "pages/x.tsx", address: "/x", hydrated: true, ours: async () => "",
+    react: () => new Promise<string>(() => {
+      ask = AsyncLocalStorage.bind(async () => {
+        console.log("late");
+        for (const [url, init] of [["/new", undefined], ["/new", { method: "POST" }]] as const)
+          said.push(await Promise.race([fetch(url, init).then((r) => r.text().then(() => "sent"), (error) => error.message), new Promise<string>((r) => setTimeout(() => r("nothing"), 20))]));
+      });
+    }),
+  };
+  await new Response((await second.page(page, () => ssr(<p>x</p>, silent, "x") as never)) as never).text();
+  await second.found("/x");
+  await ask();
+  const request = new Promise<void>((done) => setTimeout(done, 100));
+  second.serving(request);
+  await ask();
+  await request;
+  await ask();
+  out.shares = { said, calls: [...calls], printed: [...printed] };
+  second.close();
 }
 
 // what a difference shows is a visitor's as well: the terminal is given no control character

@@ -967,7 +967,9 @@ export async function serve({
   // a page whose loader was answered by an api route that asked, in an app
   // that asks in go alone and is followed by nothing here
   const heardAsked = new WeakSet<Request>();
-  const asOneRequest = (answer: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
+  const asOneRequest = (answers: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
+    // (a page that asks what was compared waits for the second drawing: it is no page's request)
+    const answer = second && !new URL(req.url).pathname.startsWith("/__borgo/") ? (one: Request) => second!.serving(answers(one)) : answers;
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
       askers = new RequestStore<PermissionScope>();
       contexts.follow(true);
@@ -1300,7 +1302,7 @@ export async function serve({
         renderToStream: async (element, init) => {
           // (never of an action's answer, nor of a copy somebody keeps)
           const compares = req.method === "GET" && !shared ? second : null;
-          const drawnTwice = { file: `pages/${route.file}`, address: addressOf(req) };
+          const drawnTwice = { file: `pages/${route.file}`, address: addressOf(req), scope: () => scopes.get(req) };
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {

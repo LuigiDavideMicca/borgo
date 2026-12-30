@@ -197,7 +197,8 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
     await remove();
   }, 60_000);
 
-  for (const [who, command, more] of [["borgo's renderer", "start", { BORGO_ENGINE: "2" }], ["react-dom/server", "start", { BORGO_ENGINE: "2", BORGO_SSR: "react" }], ["borgo dev", "dev", { BORGO_ENGINE: "2", NODE_ENV: "development" }]] as const) {
+  // (the pages of this app hand things to one another as they are drawn, which one that is drawn twice may not do)
+  for (const [who, command, more] of [["borgo's renderer", "start", { BORGO_ENGINE: "2" }], ["react-dom/server", "start", { BORGO_ENGINE: "2", BORGO_SSR: "react" }], ["borgo dev", "dev", { BORGO_ENGINE: "2", NODE_ENV: "development", BORGO_DEV_COMPARE: "0" }]] as const) {
     describe(who, () => {
       let port = 0;
       let [ada, bob] = ["", ""];
