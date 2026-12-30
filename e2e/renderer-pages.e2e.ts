@@ -113,6 +113,10 @@ const MODES: Record<string, Record<string, string>> = {
 
 test.describe.configure({ mode: "serial" });
 
+// each server here says its own switches, over a build that was made with none: what the default run is. A build
+// made with one refuses a server that says another (BORGO_E2006), and there would be nothing new to compare
+test.skip(["BORGO_SSR", "BORGO_SSR_STATIC", "BORGO_ENGINE"].some((name) => process.env[name]), "the default run compares the renderers");
+
 test.beforeAll(async () => {
   test.setTimeout(240_000);
   react = await start({ BORGO_SSR: "react", BORGO_SSR_STATIC: "0" });

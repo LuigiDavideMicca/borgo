@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -121,6 +122,9 @@ var regressCases = []regressCase{
 	{id: "68 grant/revoke/comment/extension", files: []string{regressUsers, "revoke all on users from public;\ngrant select on users to public;\ncreate extension if not exists pgcrypto;\ncomment on table users is null;"}},
 }
 
+// notNull is a not null constraint as postgres 18, which the file was recorded on, lists it
+var notNull = regexp.MustCompile(`^con\t\S+ \S+ NOT NULL \S+$`)
+
 func regressDump(db *sql.DB, schema string) []string {
 	var out []string
 	q := func(label, query string, args ...any) {
@@ -143,7 +147,9 @@ func regressDump(db *sql.DB, schema string) []string {
 	q("rule", `select schemaname||' '||definition from pg_rules where schemaname like $1 order by 1`, like)
 	q("trg", `select n.nspname||' '||pg_get_triggerdef(t.oid) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname like $1 and not t.tgisinternal order by 1`, like)
 	q("view", `select schemaname||'.'||viewname||' '||definition from pg_views where schemaname like $1 order by 1`, like)
-	q("con", `select n.nspname||' '||c.conname||' '||pg_get_constraintdef(c.oid) from pg_constraint c join pg_namespace n on n.oid=c.connamespace where n.nspname like $1 order by 1`, like)
+	// a not null is a constraint of its own from postgres 18 on, and only the column's
+	// before it: the col lines above hold it on every version
+	q("con", `select n.nspname||' '||c.conname||' '||pg_get_constraintdef(c.oid) from pg_constraint c join pg_namespace n on n.oid=c.connamespace where n.nspname like $1 and c.contype <> 'n' order by 1`, like)
 	q("cmt", `select n.nspname||'.'||c.relname||' '||d.objsubid||' '||d.description from pg_description d join pg_class c on c.oid=d.objoid join pg_namespace n on n.oid=c.relnamespace where n.nspname like $1 order by 1`, like)
 	q("type", `select n.nspname||'.'||t.typname||' '||(select string_agg(enumlabel, ',' order by enumsortorder) from pg_enum where enumtypid=t.oid) from pg_type t join pg_namespace n on n.oid=t.typnamespace where n.nspname like $1 and t.typtype='e' order by 1`, like)
 	var tables []string
@@ -173,7 +179,10 @@ func TestOrdinaryUpOnPostgresIsWhatItWasOnTheRelease(t *testing.T) {
 	}
 	// what the release made of each case; the text of a failure is not held
 	// against this tree (here it also names the statement), and neither is
-	// how many statements the driver left prepared on the session
+	// how many statements the driver left prepared on the session. Nor is what
+	// depends on the server and not on migrate: the file was recorded on
+	// postgres 18, and holds for 17 too, with any collation. pgcrypto has had
+	// fips_mode since 18
 	golden := map[string][]string{}
 	for _, line := range strings.Split(strings.ReplaceAll(strings.TrimSpace(string(raw)), "\r", ""), "\n") {
 		id, rest, _ := strings.Cut(line, "\t")
@@ -183,10 +192,17 @@ func TestOrdinaryUpOnPostgresIsWhatItWasOnTheRelease(t *testing.T) {
 		var out []string
 		for _, l := range lines {
 			switch {
-			case strings.HasPrefix(l, "prepared-left\t"):
+			case strings.HasPrefix(l, "prepared-left\t"), notNull.MatchString(l), strings.HasPrefix(l, "fn\tS.fips_mode "):
 				continue
 			case strings.HasPrefix(l, "result\tERR"):
 				l = "result\tERR"
+			case strings.HasPrefix(l, "rows "):
+				// in the order of the server's own collation, which is not one everywhere
+				table, rows, _ := strings.Cut(l, "\t")
+				count, rows, _ := strings.Cut(rows, " ")
+				each := strings.Split(rows, " | ")
+				sort.Strings(each)
+				l = table + "\t" + count + " " + strings.Join(each, " | ")
 			}
 			out = append(out, strings.ReplaceAll(l, "borgo_migreview3_x", "borgo_migrations_regress_x"))
 		}
@@ -304,7 +320,7 @@ func TestOrdinaryUpOnPostgresIsWhatItWasOnTheRelease(t *testing.T) {
 			t.Errorf("%s: the release's result is not in testdata", c.id)
 			continue
 		}
-		if got, want := strings.Join(lines, "\n"), strings.Join(plain(want), "\n"); got != want {
+		if got, want := strings.Join(plain(lines), "\n"), strings.Join(plain(want), "\n"); got != want {
 			t.Errorf("%s: not what release/2.0 made of it (%v)\n--- here\n%s\n--- release/2.0\n%s", c.id, uerr, cutLong(got), cutLong(want))
 		}
 	}

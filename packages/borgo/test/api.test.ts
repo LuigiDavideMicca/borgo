@@ -286,7 +286,9 @@ describe("makeApiClient", () => {
     const api = makeApiClient("http://api:1");
     const error = (await api("GET /api/tasks", { timeout: 20 }).catch((e) => e)) as Error;
     expect(error.message).toBe("api GET /api/tasks: no response within 20ms");
-    expect(calls.length).toBe(1); // a timeout is not retried like a refused connection
+    // a timeout is not retried like a refused connection. (Its own calls: every file of the suite shares this
+    // process, and a retry another one left behind asks through the same global fetch)
+    expect(calls.filter((call) => call.url === "http://api:1/api/tasks").length).toBe(1);
   });
 
   test("a fast response is untouched by the timeout", async () => {

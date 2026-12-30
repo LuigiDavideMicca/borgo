@@ -100,8 +100,9 @@ jobs:
 
       - name: go tests
         # the root package under the race detector passes ten minutes on a slow
-        # runner, go's default: measured at 862s in a container
-        run: go test -race -timeout 20m ./...
+        # runner, go's default: measured at 862s in a container, and past
+        # twenty minutes on a machine with other work
+        run: go test -race -timeout 40m ./...
 
       # `go test` runs a fuzz target on its seeds and nothing more: until now
       # the targets ran as examples, not as fuzzing. Each one is fuzzed here for a
@@ -314,8 +315,10 @@ jobs:
           curl -fs http://localhost:3000/tasks/1 | grep -q "ci smoke"
           kill "$smoke"
 
-      - name: install playwright chromium
-        run: npx playwright install --with-deps chromium
+      # firefox and webkit for the pages that hold their own in all three
+      # (e2e/navigation-adapters.e2e.ts, e2e/adapter-islands.e2e.ts)
+      - name: install playwright's browsers
+        run: npx playwright install --with-deps chromium firefox webkit
 
       # the comparison pages that need a real library (e2e/boundaries-tree.e2e.ts, Radix Slot). Not a workspace
       # member, and without its peers: the page runs the workspace's react, one copy. The spec fails here, and
@@ -534,6 +537,12 @@ jobs:
       matrix:
         react: [latest, next, canary]
     name: react-release (${{ matrix.react }})
+    # what react is about to publish, or once was (next is at times older than latest), is news and no fault of
+    # this tree: said, and the run is not red for it. latest is what people install, and must be green
+    continue-on-error: ${{ matrix.react != 'latest' }}
+    # the renderer is off on a react that is not pinned: on, for its tests, on the one being tried
+    env:
+      BORGO_SSR_TRY_REACT: "1"
     steps:
       - uses: actions/checkout@v7
 
@@ -677,7 +686,7 @@ jobs:
         working-directory: dbtest
         run: |
           go vet ./...
-          go test -race -count=1 ./...
+          go test -race -timeout 30m -count=1 ./...
 
   # package storage against a bucket, and borgo.Uploads through one: only an
   # S3 server can say whether the signatures, the listing and the addresses

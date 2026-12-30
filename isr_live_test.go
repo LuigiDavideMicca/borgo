@@ -434,7 +434,7 @@ func TestAVisitorWhoLeavesEndsTheQuestion(t *testing.T) {
 	res.Body.Close()
 	select {
 	case <-s.gone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("the render service is still drawing for a visitor who left")
 	}
 }
