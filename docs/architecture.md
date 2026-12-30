@@ -212,7 +212,7 @@ Assets are checked *before* page routes, so a file in `public/` shadows a page o
 
 ### The props endpoint
 
-When the client-side runtime navigates, it does not ask for a document. It asks the same URL with `?__borgo=props` and gets `{ props, route }` — the loader's return value and the page file that answered, with no markup, as JSON, `private, no-store`; a production build adds `build`, the name of its client entry, so a tab from another build loads the page whole. The component is already in the browser (or arrives in parallel as its own chunk), so the second render is client-side. A loader that answers with a redirect surfaces as `{ redirect }` so the runtime can follow it without a round trip through the document path.
+When the client-side runtime navigates, it does not ask for a document. It asks the same URL with `?__borgo=props` and gets `{ props, route }` — the loader's return value and the page file that answered, with no markup, as JSON, `private, no-store`; for a page that says `hydrate = false`, `props` is empty, since its document leaves them out as well (2.0; until 1.7 this endpoint, and the answer to a form sent by script, held the whole of what its loaders returned); a production build adds `build`, the name of its client entry, so a tab from another build loads the page whole. The component is already in the browser (or arrives in parallel as its own chunk), so the second render is client-side. A loader that answers with a redirect surfaces as `{ redirect }` so the runtime can follow it without a round trip through the document path.
 
 The same endpoint is what hover prefetching warms. See [client navigation](client-navigation.md#prefetching).
 

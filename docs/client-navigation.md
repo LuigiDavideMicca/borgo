@@ -153,7 +153,7 @@ export default function Editor() {
 
 A page may export `hydrate` (as a literal, so the build can read it without executing the page):
 
-- `export const hydrate = false` — the page is server-rendered HTML only: no props script, no client bundle, no route chunk built. Right for pure content pages; classic form actions still work, and links on it are normal full navigations. These pages also [export statically](deploy.md#static-export) with zero JavaScript.
+- `export const hydrate = false` — the page is server-rendered HTML only: no props script, no client bundle, no route chunk built. Right for pure content pages; classic form actions still work, and links on it are normal full navigations. These pages also [export statically](deploy.md#static-export) with zero JavaScript. **What such a page's loader returns stays on the server unless the page draws it** (or hands it to an island or a client component): not the page's, not its layouts' and not its slots', and the address asked with `?__borgo=props` answers with no props. What its [action returns](pages-and-routing.md#form-actions) is another matter: that goes to the browser that posted.
 - `export const hydrate = "visible"` — the entry loads, but the page's chunk is fetched and hydrated only when the element marked `data-borgo-visible` (or the page root, if unmarked) scrolls into view. Right for pages whose interactive part sits below a long read.
 
 The default is eager hydration. Client-side navigation *to* a `"visible"` page hydrates it immediately — the deferral applies to the initial load, where the HTML is already on screen.

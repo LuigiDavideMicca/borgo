@@ -769,7 +769,7 @@ A finding with a file is accepted for that file - `id@file`, as the report print
 
 ### What it does not find
 
-- **Anything in your code.** An injection, a missing authorization check, a loader that returns too much: nothing reads `pages/` or `api/`. [`borgo routes`](dev-experience.md#borgo-routes) shows which routes are guarded; the rest is review and tests.
+- **Anything in your code.** An injection, a missing authorization check, a loader that returns too much (of a page React hydrates the browser is given all of it; of a `hydrate = false` page what is drawn; what an action returns, always): nothing reads `pages/` or `api/`. [`borgo routes`](dev-experience.md#borgo-routes) shows which routes are guarded; the rest is review and tests.
 - **The environment of the running server.** Only files are read. A variable set in a unit file, a platform's dashboard or a shell is invisible unless it is in a file given with `--env`.
 - **A weak secret that is long enough.** A `SESSION_SECRET` of 32 bytes made of dictionary words or a keyboard walk passes, as does a 16-byte metrics token of one repeated word: there is no entropy rule. An environment file of another name (`.env.prod`, `prod.env`) that no compose file names is not read - it is listed by name, to give with `--env`.
 - **A secret of a shape it does not know**, in a file whose name says nothing: a password in a source file, a token with no known prefix under an innocent name, a value the host gives by reference. And nothing of git's history: a secret removed in a later commit is still published.

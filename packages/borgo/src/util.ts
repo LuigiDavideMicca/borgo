@@ -2402,7 +2402,7 @@ export async function runAction(
           }
           return withCookies(loaded, apiCookies);
         }
-        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file, ...buildSaid(options, req) }), apiCookies);
+        return withCookies(actionJson({ props: propsForBrowser(target.route, loaded), actionData: result, route: target.route.file, ...buildSaid(options, req) }), apiCookies);
       }
       // awaited, not returned: the catch below must see this render fail
       return await renderPage(
@@ -2491,6 +2491,14 @@ export type PropsOptions = {
   i18n?: RenderPageOptions["i18n"];
 };
 
+// What a page's loader returns goes to the browser with a page that hydrates.
+// One that says hydrate = false is drawn on the server, and its document leaves
+// the props out: these two doors, which answer json, leave them out as well -
+// its layouts' and its slots' too, and an interceptor's of such a page, which
+// no script in a browser draws (BORGO_E4006). The loaders and the guards have
+// run by then: a redirect or a refusal is still the answer
+const propsForBrowser = (route: Route, props: Record<string, unknown>) => (route.module.hydrate === false ? {} : props);
+
 // ?__borgo=props: the next page's loader data alone, never cached
 export async function runPropsRequest(
   req: Request,
@@ -2519,7 +2527,7 @@ export async function runPropsRequest(
   return withCookies(
     // the page's additions to the policy: a document served under another
     // one cannot take this page in, and the runtime hands it to the browser
-    sendJson(req, { props, route: route.file, ...buildSaid({ build, buildFor }, req), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}), ...(intercept ? { intercept } : {}) }, noStore),
+    sendJson(req, { props: propsForBrowser(route, props), route: route.file, ...buildSaid({ build, buildFor }, req), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}), ...(intercept ? { intercept } : {}) }, noStore),
     apiCookies,
   );
 }
