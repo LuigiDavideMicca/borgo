@@ -1,6 +1,6 @@
 // What the static pages of this site need a browser to do, and no more: a
 // handful of listeners on the document, so a page that ships no page
-// JavaScript still copies a command and opens its menu. A client entry: borgo
+// JavaScript still copies a command and says what it weighed. A client entry: borgo
 // bundles it, names it by its hash and loads it where pages/_layout.tsx asks
 // for it, under the page's nonce. The colours are theme.ts's, not this file's.
 const doc = document;
@@ -32,18 +32,6 @@ doc.addEventListener("click", (e) => {
     }
     return;
   }
-
-  const menu = el.closest("[data-menu-toggle]");
-  if (menu) {
-    const open = doc.documentElement.toggleAttribute("data-menu-open");
-    menu.setAttribute("aria-expanded", String(open));
-    return;
-  }
-  if (el.closest(".nav-links a")) doc.documentElement.removeAttribute("data-menu-open");
-});
-
-doc.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") doc.documentElement.removeAttribute("data-menu-open");
 });
 
 // a copy button on every block of code in the docs, added here so that the
@@ -64,27 +52,63 @@ function dress() {
   }
 }
 
-// sections arrive as they are scrolled to. Without this script, or for
-// whoever asked for less motion, they are simply there
-function reveal() {
-  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  const items = doc.querySelectorAll("[data-reveal]:not([data-seen])");
-  if (still || !("IntersectionObserver" in window)) {
-    for (const item of items) item.setAttribute("data-seen", "");
-    return;
-  }
-  doc.documentElement.setAttribute("data-reveal-ready", "");
-  const seen = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        entry.target.setAttribute("data-seen", "");
-        seen.unobserve(entry.target);
-      }
-    },
-    { rootMargin: "0px 0px -8% 0px", threshold: 0.08 },
-  );
-  for (const item of items) seen.observe(item);
+// the light on the village: veneer looks lighter or darker as light crosses its
+// grain. One number, --th, turns with the pointer and the scroll, and
+// style.scss works out every piece from it. Nothing moves by itself, and
+// nothing at all for whoever asked for less motion
+function light() {
+  const scene = doc.querySelector<HTMLElement>("[data-light]");
+  if (!scene || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const over = scene.parentElement ?? scene;
+  let turn = 0.8;
+  let asked = 0;
+  const to = (next: number) => {
+    turn = next;
+    asked ||= requestAnimationFrame(() => {
+      asked = 0;
+      scene.style.setProperty("--th", `${turn.toFixed(3)}rad`);
+    });
+  };
+  over.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse") to((e.clientX / innerWidth) * 2.6 + e.clientY / 900);
+  });
+  addEventListener("scroll", () => scrollY < over.offsetHeight && to(0.8 + scrollY / 260), { passive: true });
+}
+
+// The last line of every page: what it weighed, counted here from what the
+// browser says of each file. transferSize is what came over the network,
+// encodedBodySize what the file weighs compressed, wherever it came from
+function weigh() {
+  const line = doc.querySelector<HTMLElement>("[data-weighed]");
+  if (!line) return;
+  const kB = (bytes: number) => `${Math.round(bytes / 1000).toLocaleString("en-US")} kB`;
+  const say = () => {
+    const files = [...performance.getEntriesByType("navigation"), ...performance.getEntriesByType("resource")] as PerformanceResourceTiming[];
+    let all = 0;
+    let sent = 0;
+    let code = 0;
+    for (const file of files) {
+      all += file.encodedBodySize || 0;
+      sent += file.transferSize || 0;
+      if (/\.js(\?|$)/.test(file.name)) code += file.encodedBodySize || 0;
+    }
+    if (!all) {
+      line.textContent = "Your browser does not say what this page weighed.";
+      return;
+    }
+    // an island, or a "use client" component of a server page
+    const live = doc.querySelectorAll("[data-borgo-island]").length + doc.querySelectorAll("[data-live-piece]").length;
+    const pieces = live === 0 ? "No piece of it runs in your browser" : live === 1 ? "One piece of it runs in your browser" : `${live} pieces of it run in your browser`;
+    const had = sent < all * 0.9 ? ` Your browser already had ${sent < 1000 ? "nearly all" : kB(all - sent)} of it.` : "";
+    line.textContent = `This page weighs ${kB(all)}, ${kB(code)} of it code. ${pieces}.${had}`;
+  };
+  // a picture further down is fetched when it is scrolled to, and counts too
+  const later = () => {
+    say();
+    new PerformanceObserver(say).observe({ type: "resource" });
+  };
+  if (doc.readyState === "complete") later();
+  else addEventListener("load", () => setTimeout(later));
 }
 
 // the docs' own table of contents says where the reader is
@@ -115,5 +139,6 @@ function spy() {
 
 // a module script runs once the document is parsed
 dress();
-reveal();
+light();
+weigh();
 spy();

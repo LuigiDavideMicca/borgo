@@ -1,6 +1,6 @@
 import type { Head, HeadContext, LoaderContext } from "borgo-framework";
 import { content, defineCard, href, Island, notFound } from "borgo-framework";
-import { serif } from "@/fonts";
+import { display } from "@/fonts";
 import { Card, clip } from "@/lib/card";
 import { docGroups } from "@/lib/docs";
 import { AUTHOR, AUTHOR_SITE, REPO, doc as docHref, seo } from "@/lib/site";
@@ -77,7 +77,7 @@ export const head = ({ doc }: Props, ctx: HeadContext): Head => {
 export const card = defineCard<Props>({
   render: ({ doc }) => <Card eyebrow={`borgo docs · ${doc.group}`} title={doc.title} sub={clip(doc.description)} />,
   alt: ({ doc }) => `borgo docs: ${doc.title}`,
-  fonts: [serif],
+  fonts: [display],
   revalidate: 86400,
 });
 

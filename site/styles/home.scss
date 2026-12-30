@@ -1,0 +1,1261 @@
+// The home page, scene by scene. Its colours and its woods are style.scss's.
+
+.home {
+  overflow-x: clip;
+}
+.home > section {
+  padding: clamp(68px, 9vw, 136px) max(var(--gut), calc(50% - 700px));
+}
+.home h2 {
+  font-size: clamp(36px, 4.6vw, 66px);
+}
+.home h2 + p {
+  font-size: clamp(18px, 1.35vw, 20px);
+  line-height: 1.5;
+  margin-top: 1.2rem;
+  max-width: 34em;
+}
+.home .more {
+  margin-top: 1.6rem;
+  max-width: 36em;
+}
+
+// ----------------------------------------------------- 1. the village
+
+.home > .hero {
+  position: relative;
+  height: min(900px, 100svh);
+  min-height: 680px;
+  padding-top: calc(var(--nav-h) + clamp(24px, 9svh, 88px));
+  padding-bottom: 0;
+}
+.hero-text {
+  position: relative;
+  z-index: 2;
+  max-width: 760px;
+}
+.hero h1 {
+  font-size: clamp(44px, 6.3vw, 92px);
+  letter-spacing: -0.04em;
+  line-height: 0.97;
+}
+.hero-text > p {
+  font: 400 20px/1.5 var(--display);
+  max-width: min(32em, 45vw);
+  margin-top: 22px;
+}
+.hero .cmd {
+  background: var(--bg);
+}
+.hero .cmd svg {
+  opacity: 0.7;
+}
+
+.joints {
+  position: absolute;
+  z-index: 3;
+  right: max(var(--gut), calc(50% - 700px));
+  bottom: 26px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 1.5rem;
+  border-radius: 99px;
+  background: var(--hot);
+  color: var(--on-hot);
+  font: 600 1.06rem/1 var(--display);
+  cursor: pointer;
+}
+.joints input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.joints:has(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.joints-on,
+.joints:has(:checked) .joints-off {
+  display: none;
+}
+.joints:has(:checked) .joints-on {
+  display: inline;
+}
+.home p.joints-say {
+  position: absolute;
+  z-index: 3;
+  left: max(var(--gut), calc(50% - 700px));
+  bottom: 26px;
+  max-width: 470px;
+  padding: 16px 22px;
+  border-radius: 18px;
+  background: var(--bg);
+  font: 400 16px/1.5 var(--display);
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(12px);
+  transition: 0.4s;
+}
+
+.pc {
+  transition:
+    transform 0.8s cubic-bezier(0.2, 0.9, 0.25, 1),
+    opacity 0.5s;
+}
+.cut path.sh {
+  fill: #04181c;
+  opacity: 0;
+  transition: opacity 0.5s;
+}
+.tag {
+  opacity: 0;
+  transform: translateY(16px);
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  transition: 0.5s;
+}
+.tag rect {
+  fill: var(--hot);
+}
+.tag.kept rect {
+  fill: #2b50c0;
+}
+.tag text {
+  font: 600 15px var(--display);
+  text-anchor: middle;
+  fill: var(--on-hot);
+}
+.tag.kept text {
+  fill: #fff;
+}
+.hero:has(.joints :checked) {
+  .k0 {
+    opacity: 0.38;
+  }
+  .up {
+    transform: translateY(-26px);
+  }
+  .sh {
+    opacity: 0.35;
+  }
+  .tag {
+    opacity: 1;
+    transform: scale(var(--tag, 1));
+  }
+  .joints-say {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+  }
+}
+// and the page itself opens too: its live pieces are the ones with a yellow edge
+.gate,
+.pulse,
+.app-field {
+  transition: outline-color 0.3s;
+}
+:root:has(.joints :checked) :is(.theme, .gate, .pulse, .app-field) {
+  outline: 4px solid var(--hot);
+  outline-offset: 5px;
+}
+
+// -------------------------------------------- 2. the pieces that move
+
+.pick {
+  display: grid;
+  grid-template: "say app" auto "code app" 1fr / minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: clamp(32px, 6vw, 96px);
+}
+.pick-say {
+  grid-area: say;
+}
+.pick-code {
+  grid-area: code;
+}
+.pick-code pre {
+  margin: 34px 0 0;
+  font-size: 15px;
+  line-height: 1.8;
+  overflow-x: auto;
+  padding: 4px;
+}
+.pick-code button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  margin: 0 -5px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 0.35em;
+}
+.pick-code .lit {
+  border-radius: 6px;
+}
+.pick-code [data-lights="client"]:is(button, .lit),
+.pick-key [data-lights="client"] b {
+  background: var(--hot);
+  color: var(--on-hot);
+  text-decoration: none;
+}
+.pick-code .lit[data-lights="client"] {
+  margin: 0 -5px;
+  padding: 1px 5px;
+}
+.pick-key {
+  list-style: none;
+  margin: 26px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.pick-key li {
+  padding: 3px 0;
+}
+.pick-key b {
+  padding: 2px 8px;
+  margin-right: 2px;
+  border-radius: 6px;
+  font-family: var(--display);
+  font-weight: 600;
+}
+.pick-key li:not([data-lights="client"]) b {
+  box-shadow: inset 0 0 0 2px var(--roof);
+}
+
+.app {
+  grid-area: app;
+  align-self: start;
+  position: sticky;
+  top: 28px;
+  padding: clamp(22px, 3.2vw, 44px);
+  border-radius: 28px;
+  background: var(--soft);
+}
+.app h3 {
+  font-size: clamp(28px, 2.6vw, 38px);
+  margin-bottom: 20px;
+}
+.app input {
+  width: 100%;
+  min-height: 56px;
+  padding: 0 18px;
+  border: 3px solid var(--hot);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 500 17px var(--display);
+}
+.app input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.app-field {
+  border-radius: 16px;
+}
+.app-list {
+  margin: 14px -10px 0;
+  padding: 0 10px;
+  min-height: 290px;
+  border-radius: 16px;
+}
+.app ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.app li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 15px 4px;
+  font-size: 19px;
+  line-height: 28px;
+}
+.app li b {
+  font: 500 19px/28px var(--display);
+}
+.app li span {
+  color: var(--muted);
+}
+.app-none {
+  position: relative;
+  padding: 0 4px;
+}
+.app h3,
+.app-field,
+.app-list,
+.pick-code button,
+.pick-code .lit,
+.pick-key li {
+  transition:
+    box-shadow 0.2s,
+    opacity 0.2s;
+}
+// pointing at a piece of the code, or at its line below, lights the piece of
+// the running page it draws, and the other way round
+@each $piece, $edge in (client: var(--hot), server: var(--roof), page: var(--roof)) {
+  .pick:has([data-lights="#{$piece}"]:is(:hover, :focus-visible), [data-lights="#{$piece}"] :focus-visible, [data-piece="#{$piece}"]:hover, [data-piece="#{$piece}"] :focus-visible) {
+    [data-piece]:not([data-piece="#{$piece}"]) {
+      opacity: 0.4;
+    }
+    [data-piece="#{$piece}"] {
+      box-shadow: 0 0 0 4px $edge;
+    }
+    button[data-lights="#{$piece}"] {
+      box-shadow: 0 0 0 2px $edge;
+    }
+    .lit[data-lights="#{$piece}"]:not([data-lights="client"]) {
+      background: color-mix(in srgb, #{$edge} 13%, transparent);
+    }
+  }
+}
+.app h3[data-piece] {
+  width: fit-content;
+  margin-inline: -10px;
+  padding: 2px 10px;
+  border-radius: 10px;
+}
+
+// ------------------------------------------------ 3. follow a request
+
+.home > .follow {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  grid-template: "head map" auto "body map" 1fr / minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: clamp(24px, 4vw, 64px);
+  min-height: 1000px;
+  background: var(--deep);
+  color: var(--on-deep);
+}
+.follow-head {
+  grid-area: head;
+  position: relative;
+  z-index: 1;
+}
+.follow-map {
+  grid-area: map;
+  position: relative;
+}
+// where the words begin, the wood is cut
+.follow-map::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: -140px auto -140px -8%;
+  width: 17%;
+  background: var(--deep);
+  clip-path: polygon(0 0, 88% 0, 34% 21%, 62% 43%, 26% 66%, 70% 100%, 0 100%);
+}
+.plan {
+  position: absolute;
+  top: 400px;
+  left: 50%;
+  width: 112%;
+  transform: translate(-46%, -50%);
+  aspect-ratio: 900 / 760;
+  overflow: visible;
+}
+.follow-body {
+  grid-area: body;
+  position: relative;
+  z-index: 1;
+}
+.follow fieldset {
+  border: 0;
+  margin: 28px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.follow fieldset label {
+  position: relative;
+  display: block;
+  cursor: pointer;
+}
+.follow fieldset input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.follow fieldset span {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 8px 20px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--on-deep) 11%, transparent);
+  font: 500 18px/1.2 var(--display);
+  transition: background 0.2s;
+}
+.follow fieldset input:hover + span {
+  background: color-mix(in srgb, var(--on-deep) 20%, transparent);
+}
+.follow fieldset input:checked + span {
+  background: var(--on-deep);
+  color: #0d2326;
+}
+.follow fieldset input:focus-visible + span {
+  outline: 3px solid var(--hot);
+  outline-offset: 3px;
+}
+.story ol {
+  list-style: none;
+  counter-reset: step;
+  margin: 26px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 14px;
+}
+.story li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 46px;
+}
+.story li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 1px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--on-deep);
+  color: #0d2326;
+  font: 600 16px/1 var(--display);
+}
+.story li b {
+  display: block;
+  font: 600 18px/1.3 var(--display);
+}
+.follow :not(pre) > code {
+  background: color-mix(in srgb, var(--on-deep) 16%, transparent);
+}
+
+// the picture
+.road {
+  fill: none !important;
+  stroke: #0d2326;
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-dasharray: 1 14;
+}
+.sign text {
+  font: 600 21px var(--display);
+  fill: #0d2326;
+  stroke: #f3ecdc;
+  stroke-width: 7px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+// the gate's sign stands out on the grass
+.sign.front text {
+  fill: #fff;
+  stroke: #174f4e;
+}
+.stop circle {
+  fill: #0d2326;
+  stroke: #f3ecdc;
+  stroke-width: 3px;
+}
+.sign .stop text {
+  font-size: 16px;
+  text-anchor: middle;
+  fill: #fff;
+  stroke: none;
+}
+.walker {
+  fill: var(--hot);
+  stroke: #0d2326;
+  stroke-width: 4;
+  offset-distance: 100%;
+  offset-rotate: 0deg;
+  opacity: 0;
+}
+@keyframes walk {
+  0% {
+    offset-distance: 0%;
+  }
+  0%,
+  95% {
+    opacity: 1;
+  }
+}
+@mixin plan-by-night {
+  .building {
+    --street: 20%;
+    --street-2: 12%;
+  }
+  .road {
+    stroke: #eef3fb;
+  }
+  .sign text {
+    fill: #fff;
+    stroke: #1a2a4c;
+  }
+  .stop circle {
+    fill: #fff;
+    stroke: #1a2a4c;
+  }
+  .stop text {
+    fill: #0d2326;
+    stroke: none;
+  }
+}
+:root[data-theme="dark"] {
+  @include plan-by-night;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    @include plan-by-night;
+  }
+}
+// one story at a time: its words, its road, its numbers, its walker
+.follow :is(.story, .road, .stop, .walker) {
+  display: none;
+}
+@for $i from 0 through 2 {
+  .follow:has(input[value="#{$i}"]:checked) .r#{$i} {
+    display: block;
+  }
+}
+.follow:has(input[value="1"]:checked) .sign:not(.on1),
+.follow:has(input[value="2"]:checked) .sign:not(.on2) {
+  opacity: 0.55;
+}
+.follow .walker {
+  animation: walk 5.5s linear both;
+}
+.follow .walker.r1 {
+  animation-duration: 2.6s;
+}
+
+.pulse {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 1rem;
+  width: fit-content;
+  margin-top: 34px;
+  border-radius: 10px;
+  font: 400 16px/1.5 var(--display);
+}
+.pulse b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pulse-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--on-deep) 50%, transparent);
+}
+.pulse[data-live] .pulse-dot {
+  background: #6fe0a0;
+}
+
+.try-form {
+  margin-top: 30px;
+}
+.try-form h3 {
+  font-size: 24px;
+}
+.try-form > p {
+  margin-top: 8px;
+}
+.follow a {
+  color: inherit;
+}
+.gate {
+  margin-top: 16px;
+  border-radius: 18px;
+  background: var(--bg);
+  color: var(--ink);
+}
+.gate-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  padding: 20px 20px 16px;
+}
+.gate-form label {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  font: 600 15px/1.3 var(--display);
+}
+.gate-form input {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 12px;
+  border: 2px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 16px var(--sans);
+}
+.gate-form input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.gate-form input[aria-invalid] {
+  border-color: var(--bad);
+}
+.gate-form small {
+  color: var(--bad);
+  font-size: 14px;
+}
+.gate-form .btn {
+  white-space: nowrap;
+  padding-inline: 1.2rem;
+  justify-self: start;
+}
+.gate-hint {
+  align-self: center;
+  font-size: 14.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.gate-answer {
+  padding: 14px 20px 18px;
+  border-top: 2px solid var(--soft);
+  font-size: 14px;
+}
+.gate-bar {
+  display: flex;
+  justify-content: space-between;
+  font: 500 14px/1.5 var(--mono);
+}
+.gate-status {
+  font-weight: 700;
+}
+.gate-answer[data-state="ok"] .gate-status {
+  color: var(--accent);
+}
+.gate-answer[data-state="bad"] .gate-status {
+  color: var(--bad);
+}
+.gate-answer pre {
+  margin: 8px 0 0;
+  min-height: 5.2em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+// ------------------------------------------------- 4. inside the walls
+
+.home > .walls {
+  overflow: clip;
+}
+.walls-say {
+  max-width: 760px;
+}
+.places {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  position: relative;
+  margin-top: clamp(20px, 3vw, 40px);
+  row-gap: 56px;
+}
+.place > :not(.building) {
+  margin-right: clamp(20px, 2.4vw, 38px);
+}
+.building {
+  width: 100%;
+  height: 208px;
+  overflow: visible;
+}
+// the street is one drawing used eight times, and a rule about the theme does
+// not reach inside a <use>: it takes its colours by inheritance
+#street .n {
+  --h: 168;
+  --s: 42%;
+  --l: var(--street, 40%);
+}
+#street .k {
+  --h: 176;
+  --s: 58%;
+  --l: var(--street-2, 22%);
+}
+.place h3 {
+  margin-top: 22px;
+  font-size: 25px;
+}
+.place > p {
+  margin-top: 8px;
+}
+.snip {
+  position: relative;
+  margin-top: 16px;
+  border-radius: 14px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+}
+.snip pre {
+  margin: 0;
+  padding: 14px 16px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  tab-size: 2;
+  overflow-x: auto;
+}
+.place .snip pre {
+  font-size: 12.5px;
+  min-height: 88px;
+}
+.place > ul,
+.place details ul {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+}
+.place li a {
+  display: inline-block;
+  padding: 3px 0;
+}
+.place > ul a {
+  font-family: var(--display);
+  font-weight: 500;
+}
+.place summary {
+  width: fit-content;
+  padding: 6px 14px;
+  margin-top: 10px;
+  border-radius: 99px;
+  background: var(--soft);
+  font: 500 15px/1.5 var(--display);
+  cursor: pointer;
+}
+.place details ul {
+  margin-top: 8px;
+  font-size: 15.5px;
+}
+.rename label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 16px;
+  font: 600 15px/1.2 var(--display);
+  cursor: pointer;
+}
+.rename input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--act);
+}
+.home .rename .tsc {
+  padding: 0 16px 14px;
+  font-size: 14.5px;
+  line-height: 1.4;
+}
+.rename .now {
+  display: none;
+}
+.rename:has(:checked) {
+  .now {
+    display: inline;
+  }
+  .was {
+    display: none;
+  }
+  .tsc .now {
+    color: var(--bad);
+  }
+  .read {
+    text-decoration: underline wavy var(--bad);
+    text-underline-offset: 0.25em;
+  }
+  pre .now {
+    background: var(--hot);
+    color: var(--on-hot);
+    border-radius: 4px;
+  }
+}
+.walls-new {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 32px;
+  margin-top: 56px;
+  font: 600 19px/1.6 var(--display);
+}
+
+// ------------------------------------------------------- 5. the numbers
+
+.home > .numbers {
+  background: var(--sky);
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: 24px;
+  row-gap: 48px;
+}
+.numbers h2 {
+  grid-column: 1 / -1;
+}
+.numbers h3 {
+  font-size: 24px;
+}
+.numbers p {
+  margin-top: 18px;
+  max-width: 40em;
+}
+.numbers a {
+  color: inherit;
+}
+.engine {
+  grid-column: 1 / 6;
+}
+.weights {
+  grid-column: 6 / -1;
+  padding-left: clamp(0px, 3vw, 48px);
+}
+.beams {
+  list-style: none;
+  margin: 20px 0 0;
+  padding: 0;
+  font-family: var(--display);
+}
+.weights .beams li {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  margin-top: 8px;
+}
+.beams span {
+  font-weight: 500;
+}
+.beams b {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 46px;
+  padding: 0 min(14px, 1.2vw);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.beams li[data-own] b {
+  background: var(--hot);
+  color: var(--on-hot);
+}
+.beams i {
+  position: absolute;
+  inset: auto auto 0 0;
+  height: 10px;
+  background: var(--ink);
+}
+.beams li[data-own] i {
+  background: #0d2326;
+}
+.beams em {
+  position: relative;
+}
+.engine .beams li + li {
+  margin-top: 14px;
+}
+.engine .beams b {
+  height: 92px;
+  margin-top: 4px;
+  padding: 0 18px;
+  font-size: clamp(38px, 4vw, 58px);
+  letter-spacing: -0.04em;
+}
+.engine .beams li + li b {
+  height: 66px;
+  font-size: clamp(28px, 2.8vw, 40px);
+}
+.slower {
+  grid-column: 1 / -1;
+}
+.slower h3 {
+  font-size: clamp(28px, 3vw, 42px);
+}
+.slower ul {
+  list-style: none;
+  margin: 22px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px clamp(24px, 4vw, 64px);
+}
+.slower li b {
+  display: block;
+  font: 600 20px/1.3 var(--display);
+}
+.slower p {
+  margin-top: 28px;
+  max-width: 56em;
+}
+
+// ---------------------------------------- 6. when not, and who is behind
+
+.not {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  column-gap: clamp(24px, 6vw, 96px);
+}
+.not h2 {
+  grid-row: 1 / 3;
+}
+.not dl {
+  margin: 0;
+  display: grid;
+  gap: 34px;
+}
+.not dt {
+  font: 600 clamp(21px, 1.9vw, 27px) / 1.2 var(--display);
+  letter-spacing: -0.02em;
+}
+.not dd {
+  margin: 8px 0 0;
+  max-width: 38em;
+}
+.home > .built {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  align-items: center;
+  column-gap: clamp(32px, 5vw, 80px);
+  padding-block: 0;
+  padding-left: 0;
+}
+.built .shot {
+  border-radius: 0 28px 28px 0;
+}
+.built h2 {
+  font-size: clamp(32px, 3.6vw, 52px);
+}
+.home > .behind {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: clamp(32px, 6vw, 96px);
+}
+.behind h2 {
+  font-size: clamp(28px, 2.8vw, 40px);
+}
+.home .behind h2 + p {
+  font-size: 17px;
+  line-height: 1.6;
+}
+
+// ----------------------------------------------------------- 7. start
+
+.home > .start {
+  position: relative;
+  background: var(--leaf);
+  padding-bottom: 0;
+}
+.start ol {
+  list-style: none;
+  counter-reset: step;
+  margin: 48px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 40px clamp(20px, 3vw, 44px);
+}
+.start li {
+  counter-increment: step;
+}
+.start li > h3 {
+  font-size: 26px;
+}
+.start li > h3::before {
+  content: counter(step);
+  display: block;
+  margin-bottom: 8px;
+  font-size: 64px;
+  line-height: 1;
+  letter-spacing: -0.05em;
+}
+.start .snip {
+  background: var(--bg);
+}
+.start .snip pre {
+  min-height: 116px;
+  padding: 18px;
+}
+.start .copy {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  background: var(--soft);
+}
+.start .copy[data-copied] {
+  background: var(--good);
+}
+.start li > p {
+  margin-top: 14px;
+}
+.start a {
+  color: inherit;
+}
+.last {
+  width: calc(100% + 2 * max(var(--gut), 50vw - 700px));
+  margin: -40px calc(-1 * max(var(--gut), 50vw - 700px)) 0;
+  height: clamp(190px, 22vw, 320px);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+// ------------------------------------------------------------ narrower
+
+@media (max-width: 1240px) {
+  .places {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1000px) {
+  .home > .hero {
+    height: auto;
+    min-height: 0;
+    padding-bottom: 440px;
+    transition: padding-bottom 0.4s;
+  }
+  .hero-text > p {
+    max-width: min(32em, 72vw);
+  }
+  .hero .sun {
+    left: 80%;
+  }
+  .joints {
+    right: var(--gut);
+    bottom: 20px;
+  }
+  // open, the hill grows below the village, and the words stand on it
+  .home p.joints-say {
+    left: var(--gut);
+    right: var(--gut);
+    bottom: 86px;
+    max-width: none;
+  }
+  .hero .land,
+  .hero .sun {
+    transition: bottom 0.4s;
+  }
+  .hero:has(.joints :checked) {
+    padding-bottom: 580px;
+    --floor: 140px;
+  }
+  .pick {
+    display: block;
+  }
+  .app {
+    position: static;
+    margin-top: 32px;
+  }
+  .home > .follow {
+    display: block;
+    min-height: 0;
+  }
+  .follow-map {
+    height: min(97vw, 700px);
+    margin: 28px calc(-1 * var(--gut)) 0;
+    overflow: hidden;
+  }
+  .follow-map::before {
+    display: none;
+  }
+  .plan {
+    top: 50%;
+    width: 106%;
+    transform: translate(-50%, -55%);
+  }
+  .numbers .engine,
+  .numbers .weights {
+    grid-column: 1 / -1;
+    padding: 0;
+  }
+  .not,
+  .home > .built,
+  .home > .behind,
+  .start ol,
+  .slower ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .not dl {
+    margin-top: 32px;
+    gap: 26px;
+  }
+  .home > .built {
+    padding-left: var(--gut);
+    row-gap: 32px;
+  }
+  .built .shot {
+    border-radius: 18px;
+  }
+  .home > .behind {
+    row-gap: 52px;
+  }
+  .start .snip pre {
+    min-height: 0;
+  }
+  .start ol {
+    max-width: 640px;
+  }
+}
+
+@media (max-width: 620px) {
+  .home {
+    font-size: 16px;
+    line-height: 1.55;
+  }
+  .home > section {
+    padding-block: 46px;
+  }
+  .home h2 + p {
+    font-size: 17px;
+    margin-top: 0.9rem;
+  }
+  .home > .hero {
+    padding-top: calc(var(--nav-h) + 28px);
+  }
+  .pulse {
+    margin-top: 24px;
+  }
+  .last {
+    height: 160px;
+  }
+  .hero .sun {
+    left: calc(var(--cx) + var(--art) * 0.126);
+  }
+  .hero-text > p {
+    max-width: none;
+    font-size: 18px;
+    margin-top: 16px;
+  }
+  .hero .go {
+    margin-top: 18px;
+  }
+  .home > .hero {
+    padding-bottom: 372px;
+  }
+  .home p.joints-say {
+    font-size: 15.5px;
+    padding: 14px 18px;
+  }
+  .hero:has(.joints :checked) {
+    padding-bottom: 556px;
+    --floor: 184px;
+    --tag: 1.45;
+  }
+  .pick-code pre {
+    font-size: 13.5px;
+  }
+  .app-list {
+    min-height: 250px;
+  }
+  .app li {
+    padding: 11px 4px;
+    font-size: 17px;
+  }
+  .plan {
+    width: 128%;
+  }
+  .sign .grow {
+    transform: scale(1.25);
+  }
+  .gate-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  // on a phone the eight places stand on one street, and you walk along it
+  .places {
+    display: flex;
+    margin: 12px calc(-1 * var(--gut)) 0;
+    padding: 0 var(--gut) 14px;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: var(--gut);
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-2) transparent;
+  }
+  .place {
+    flex: 0 0 min(300px, 80vw);
+    scroll-snap-align: start;
+  }
+  .building {
+    height: 190px;
+  }
+  .place h3 {
+    margin-top: 14px;
+    font-size: 25px;
+  }
+  .walls-new {
+    margin-top: 20px;
+    gap: 0 24px;
+    font-size: 17px;
+  }
+  .weights .beams li {
+    grid-template-columns: 92px minmax(0, 1fr);
+  }
+  // too narrow to hold its figure, a bar has it at its end
+  .weights .beams li {
+    padding-right: 52px;
+  }
+  .weights .beams b {
+    height: 38px;
+    border-radius: 8px;
+    overflow: visible;
+  }
+  .weights .beams i {
+    border-radius: 0 0 0 8px;
+  }
+  .weights .beams em {
+    position: absolute;
+    left: calc(100% + 8px);
+    color: var(--ink);
+  }
+  .weights .beams li {
+    margin-top: 6px;
+  }
+  .engine .beams b {
+    height: 72px;
+  }
+  .engine .beams li + li b {
+    height: 54px;
+  }
+  .home > .numbers {
+    row-gap: 36px;
+  }
+  .numbers p {
+    margin-top: 14px;
+  }
+  .not dl {
+    margin-top: 24px;
+    gap: 20px;
+  }
+  .home > .built {
+    padding-block: 0;
+  }
+  .home > .behind {
+    row-gap: 40px;
+  }
+  .start ol {
+    margin-top: 28px;
+    gap: 28px;
+  }
+  .start li > h3::before {
+    display: inline;
+    font-size: inherit;
+    margin-right: 10px;
+  }
+}
