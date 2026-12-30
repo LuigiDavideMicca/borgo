@@ -75,6 +75,12 @@ describe("the build of an app with one", () => {
     expect([...plan.entries.keys()]).toEqual(["photos/index.tsx"]);
     expect(plan.classified.pages["photos/index.tsx"]!.modules).toEqual([{ file: fileURLToPath(new URL("../src/navigation-place.ts", import.meta.url)), names: ["Place"] }]);
     expect((await planBoundaries(dir, ".borgo", pages, { ordered: true })).entries.size).toBe(0);
+    // a link that opens over the page is React's from the start: such a page does not wait to be near, and another does
+    await write("components/Near.tsx", '"use client";\nexport const hydrate = "visible";\nexport const Near = () => null;');
+    for (const file of ["pages/near.tsx", "pages/photos/near.tsx"]) await write(file, `import { Near } from "${file.includes("photos") ? "../" : ""}../components/Near";\n${SERVER}export default () => <Near />;`);
+    const both = await planBoundaries(dir, ".borgo", ["near.tsx", "photos/near.tsx"].map((file) => ({ file, roots: [`pages/${file}`] })), { ordered: true, places: ["photos/near.tsx"] });
+    expect(["near.tsx", "photos/near.tsx"].map((file) => both.classified.pages[file]!.waits)).toEqual([true, undefined]);
+    for (const file of ["pages/near.tsx", "pages/photos/near.tsx", "components/Near.tsx"]) rmSync(join(dir, file));
   }, 30_000);
 });
 

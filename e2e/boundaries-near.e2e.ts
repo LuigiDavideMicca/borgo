@@ -44,6 +44,10 @@ const FILES: Record<string, string> = {
 export function Provide({ children }: { children?: ReactNode }) { const [t, set] = useState("light"); return <section><button id="theme" onClick={() => set("dark")}>{t}</button>{children}</section>; }
 export function Read() { return <i id="read">{useContext(Theme)}{useContext(Theme) && ""}</i>; }
 export function Under() { const [n, set] = useState(0); return <b id="under" onClick={() => set(n + 1)}>{n}</b>; }`).replace("return <section>", "return <Theme.Provider value={t}><section>").replace("</section>; }", "</section></Theme.Provider>; }"),
+  // drawn again before the browser has a moment: what was typed is out of the field by then
+  "components/Soon.tsx": client('import { useLayoutEffect } from "react";\nexport function Soon() { const [text, set] = useState(""); const [n, again] = useState(0); useLayoutEffect(() => again(1), []); return <><input id="soon" data-n={n} value={text} onChange={(e) => set(e.target.value)} /><u>{text}</u></>; }'),
+  // server children that nobody has seen yet, with a client component among them
+  "components/Fold.tsx": client('export function Fold({ children }: { children?: ReactNode }) { const [open, set] = useState(false); return <div style={{ display: "contents" }}><button id="fold" onClick={() => set(true)}>open</button>{open && children}</div>; }'),
   "components/Bare.tsx": client('export function Bare() { useEffect(() => void (document.title = "bare is here"), []); return null; }'),
   "components/Wrong.tsx": client('export function Wrong() { useEffect(() => console.error("wrong once it is live"), []); return <b>wrong</b>; }'),
   "lib/kept.tsx": 'import { keep } from "borgo-framework/keep";\nimport { Count } from "../components/Count";\nexport const Card = keep("card", { revalidate: 3600 }, () => <div className="card"><Count text="card" /></div>);\n',
@@ -52,12 +56,13 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/near.tsx": page(`<h1>near</h1><a id="to-far" href="/far">far</a><Count text="one" />${gap()}<Count text="two" />`),
   "pages/plain.tsx": page(`<h1>plain</h1><a id="to-far" href="/far">far</a>`),
   "pages/some.tsx": page(`<h1>some</h1>${gap()}<Count text="one" /><Always />`).replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fields'),
-  "pages/fields.tsx": page(`<h1>fields</h1><Fields />`),
+  "pages/fields.tsx": page(`<h1>fields</h1><Fields /><Soon />`).replace("\nimport { Fields", '\nimport { Soon } from "../components/Soon";\nimport { Fields'),
+  "pages/fold.tsx": page(`<h1>fold</h1>${gap()}<Fold><Count text="inner" /></Fold>`).replace("\nimport { Fields", '\nimport { Fold } from "../components/Fold";\nimport { Fields'),
   "pages/tree.tsx": page(`<h1>tree</h1>${gap()}<Provide><Read /><Under /><Count text="in" /></Provide>`).replace("\nimport { Fields", '\nimport { Provide, Read, Under } from "../components/Theme";\nimport { Fields'),
   "pages/bare.tsx": page(`<h1>bare</h1>${gap()}<div id="holds"><Bare /></div>`).replace("\nimport { Fields", '\nimport { Bare } from "../components/Bare";\nimport { Fields'),
   "pages/wrong.tsx": page(`<h1>wrong</h1>${gap()}<Wrong />`).replace("\nimport { Fields", '\nimport { Wrong } from "../components/Wrong";\nimport { Fields'),
   "pages/isles.tsx": page(`<h1>isles</h1><Island name="InVue" client="visible" />${gap()}<Island name="Isle" client="visible" />${gap()}<Count text="one" />`),
-  "pages/kept.tsx": page(`<h1>kept</h1>${gap()}<Card /><Count text="one" />`, 'export const revalidate = "manual";').replace("\nimport { Fields", '\nimport { Card } from "../lib/kept";\nimport { Fields'),
+  "pages/kept.tsx": page(`<h1>kept</h1><img name="createTreeWalker" alt="" /><img name="querySelectorAll" alt="" /><img name="head" alt="" />${gap()}<Card /><Count text="one" />`, 'export const revalidate = "manual";').replace("\nimport { Fields", '\nimport { Card } from "../lib/kept";\nimport { Fields'),
   "pages/in/_layout.tsx": 'import type { ReactNode } from "react";\nimport { Count } from "../../components/Count";\nexport default ({ children }: { children?: ReactNode }) => <div>{children}<footer><Count text="foot" /></footer></div>;\n',
   "pages/in/index.tsx": `export const hydrate = false;\nexport default () => <main><h1>in</h1>${gap()}</main>;\n`,
 };
@@ -257,11 +262,14 @@ test.describe("a build", () => {
       await page.locator("#area").pressSequentially("long");
       await page.locator("#pick").selectOption("b");
       await page.locator("#free").pressSequentially("free");
+      await page.locator("#soon").pressSequentially("soon");
       await page.locator("#controlled").focus();
       await page.keyboard.press("ArrowLeft");
       free();
       await expect.poll(() => isLive(page, "again")).toBe(true);
       await page.waitForTimeout(300);
+      expect(await page.locator("#soon").inputValue()).toBe("soon");
+      await expect(page.locator("u")).toHaveText("soon");
       // told before anything was drawn again, and the cursor is where it was
       await expect(page.locator("output")).toHaveText('["held","long","b",false]');
       expect(await page.evaluate(() => [document.activeElement!.id, (document.activeElement as HTMLInputElement).selectionStart])).toEqual(["controlled", 3]);
@@ -327,6 +335,7 @@ test.describe("a build", () => {
     await works(page, "one");
     const links = await page.evaluate(() => [...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]')].map((one) => [new URL(one.href).origin, one.nonce !== "" && one.nonce === document.scripts[0]!.nonce]));
     expect(links.length).toBeGreaterThan(0);
+    expect(await page.evaluate(() => new Set([...document.querySelectorAll("link[rel=modulepreload]")].map((one) => (one as HTMLLinkElement).href)).size)).toBe(links.length);
     for (const link of links) expect(link).toEqual([base.replace("127.0.0.1", "localhost"), true]);
     expect(seen.wrong).toEqual([]);
   });
@@ -385,6 +394,18 @@ test.describe("a build", () => {
     } finally {
       await (there as Browser).close();
     }
+  });
+
+  test("one that has no box of its own is near where what it holds is, and what it has not shown yet is live when it does", async ({ page }) => {
+    const seen = await asks(page);
+    await page.goto(`${bases.intarsio}/fold`);
+    await settle(page);
+    expect(await isLive(page, "fold")).toBe(false);
+    await page.evaluate(() => scrollTo(0, innerHeight * 3));
+    await expect.poll(() => isLive(page, "fold")).toBe(true);
+    await page.locator("#fold").click();
+    await works(page, "inner");
+    expect(seen.wrong).toEqual([]);
   });
 
   test("borgo check looks at a page that waits as it is once it is live", () => {
