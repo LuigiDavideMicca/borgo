@@ -83,6 +83,7 @@ packages-build.ts:registered  build  once
 packages-lock.ts:lockMode  build  borgo packages
 route-attributes.ts:OS,ARCH,UNIX  build  what go calls its systems
 tailwind.ts:made  build  borgo build
+not-in-browser.ts:kept  build  the parsed source of the app's own files, by path and by when each was written; no request reaches it
 keep-watch.ts:filling  request  the fill an async context is of
 keep-watch.ts:ignored  setting  the app's own async contexts, by the object
 react-contexts.ts:made  setting  one follower for each React, by the object; whose page is drawn is on the page itself
