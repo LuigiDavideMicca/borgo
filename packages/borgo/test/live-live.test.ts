@@ -299,7 +299,8 @@ describe.skipIf(!servable)("live components, served", () => {
     const words = [..."0123456789abcdefghijklmnopqrstuv"].map((n) => `data-borgo-iid live1R${n} data-borgo-key ${key}`).join(" ");
     const posed = await web.get("/islands", await web.login(encodeURIComponent(words)));
     expect(posed.cache).toBe("hit");
-    expect(posed.text).toContain(words);
+    // ...and the copy's key is taken out of it: a second marker of an island of the page would stop that one
+    expect(posed.text).toContain(words.replaceAll(key, "-"));
     expect(posed.text).not.toContain("SECRET");
   });
 

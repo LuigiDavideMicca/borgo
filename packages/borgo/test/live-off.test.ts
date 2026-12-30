@@ -36,7 +36,7 @@ describe.skipIf(!servable)("an app that uses neither", () => {
         for (let i = 0; i < 3; i++) await web.get(path);
         await Bun.sleep(100);
         const { status, headers, text } = await web.get(path);
-        const once = [/'nonce-([^']+)'/.exec(headers.get("content-security-policy") ?? "")?.[1], /name="__borgo_csrf"[^>]*value="([^"]+)"/.exec(text)?.[1]];
+        const once = [/'nonce-([^']+)'/.exec(headers.get("content-security-policy") ?? "")?.[1], /name="__borgo_csrf"[^>]*value="([^"]+)"/.exec(text)?.[1], /data-borgo-key="(\w+)"/.exec(text)?.[1]];
         const same = (body: string) => once.reduce<string>((out, one) => (one ? out.replaceAll(one, "~") : out), body).replace(/(<!--~\/?\w+)\.\w+(?=-->)/g, "$1").replace(/__borgo_csrf=[\w.-]+/g, "").replace(/(data-borgo-\w+=")[a-z0-9]{8}\./g, "$1");
         const kept = Object.fromEntries([...headers].filter(([name]) => !/^(date|x-request-id|set-cookie|etag|content-length)$/.test(name)).map(([name, value]) => [name, same(value)]));
         pages[path] = { status, headers: kept, text: same(text) };

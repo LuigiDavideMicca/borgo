@@ -93,12 +93,16 @@ export class PageIslands extends IslandIds {
     const begins = text.lastIndexOf(IID);
     this.rest = text.slice(Math.max(read, text.length - LONGEST, begins < read ? text.length - IID.length : begins));
   }
-  // the html of a part that is whole, as it goes in the page it is a part of
+  // the html of a part that is whole, as it goes in the page it is a part of. The page's key is taken out of what it
+  // says itself: a stored text that has it, from somebody who read the page, would be one more marker
   settled(html: string): string {
     this.rest = "";
     this.see(Buffer.from(html));
     this.rest = "";
-    return this.made && this.kept ? html.replaceAll(this.made, this.kept.key) : html;
+    if (!this.kept) return html;
+    // (something stands in its place: with nothing there, what is around one could be another)
+    const own = html.replaceAll(this.kept.key, "-");
+    return this.made ? own.replaceAll(this.made, this.kept.key) : own;
   }
   // the rows of what was sent
   told(): IslandText[] {

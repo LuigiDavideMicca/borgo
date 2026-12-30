@@ -97,6 +97,22 @@ describe("what the server says", () => {
     quiet.mockRestore();
   });
 
+  test("a part of a kept page has the copy's key on its own markers, and nowhere in what it says", () => {
+    const key = "76bdecc04e9548da8f1b594394a9ad91";
+    const told = new PageIslands(() => "5ec7e7", { key, rows: [["R1", '"R1":["A","load",{}]']] });
+    told.row("live0R1", "B", "load", "{}");
+    const marker = (id: string, of: string) => `<div data-borgo-iid="${id}" data-borgo-key="${of}">`;
+    // (a key in a key: what is left is none)
+    const posed = marker("R1", key) + marker("R1", key.slice(0, 5) + key + key.slice(5));
+    const html = told.settled(marker("live0R1", told.key) + posed);
+    expect(html.split(key).length - 1).toBe(1);
+    expect(html).toStartWith(marker("live0R1", key));
+    expect(html).not.toContain("5ec7e7");
+    expect(told.tail((text) => text).table).toContain(`data-borgo-islands="${key}">{"R1":["A","load",{}],"live0R1":["B","load",{}]}<`);
+    // a part with no island of its own too
+    expect(new PageIslands(() => "5ec7e7", { key, rows: [] }).settled(posed)).not.toContain(key);
+  });
+
   test("a page written to a file has the key its own bytes make, everywhere the key was", () => {
     const page = (key: string, text = "a") => `<div data-borgo-iid="i0" data-borgo-key="${key}">${text}</div><p>${"0".repeat(32)}</p><script>x({"data-borgo-key":"${key}"})</script><script type="application/json" data-borgo-islands="${key}">{"i0":["A","load",{}]}</script><script type="module" src="/a.js" data-borgo-loader="${key}"></script></body>`;
     const [a, b] = ["1".repeat(32), "2".repeat(32)];

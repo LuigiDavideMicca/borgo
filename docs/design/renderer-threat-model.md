@@ -538,7 +538,9 @@ itself puts inside each `<Island>` marker. In that form:
   that said it, with the id of an island that was thrown away, would pass for
   that island's marker, and its props would be written. The part has a random
   key of its own, its bytes are searched for that one, and only then is it
-  replaced by the copy's. In a kept component a random word stands for the key
+  replaced by the copy's. Where the part's own text says the copy's key, the
+  key is taken out: stored markup in a live part cannot name an island of the
+  page. In a kept component a random word stands for the key
   in the same way, and each page puts its own there.
 - **A page that is written to a file has the key its bytes make**: 32 hex
   digits of the SHA-256 of the document with the key left blank, so two
