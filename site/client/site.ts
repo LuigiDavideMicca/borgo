@@ -9,6 +9,9 @@ doc.addEventListener("click", (e) => {
   const el = e.target instanceof Element ? e.target : null;
   if (!el) return;
 
+  // a heading of this page chosen in a list that lies over the page: the list goes
+  if (el.closest("[popover] a[href^='#']")) el.closest<HTMLElement>(":popover-open")?.hidePopover();
+
   const copy = el.closest("[data-copy]");
   if (copy) {
     // data-copy="a command" copies that; a bare data-copy, which React

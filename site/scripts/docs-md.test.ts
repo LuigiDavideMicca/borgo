@@ -28,12 +28,11 @@ test("every page is written, and every relative link of one leads to another", (
   }
 });
 
-test("the site's groups are those of docs/README.md, each starting at the same page", () => {
-  const index = readFileSync(join(docs, "README.md"), "utf8").replaceAll("\r\n", "\n");
-  const said = [...index.matchAll(/^## (.+)\n[\s\S]*?\n\| --- \| --- \|\n\| \[[^\]]+\]\(([^)]+)\.md\)/gm)].map(([, name, slug]) => [slug, name]);
+test("each page of the docs is in one group of the site, and docs/README.md lists it", () => {
   const source = readFileSync(join(import.meta.dir, "../lib/docs.ts"), "utf8");
-  const table = /GROUP_STARTS[^{]*\{([\s\S]*?)\n\};/.exec(source)![1]!;
-  const cut = [...table.matchAll(/^\s*"?([\w.-]+)"?: "([^"]+)"/gm)].map(([, slug, name]) => [slug, name]).filter(([, name]) => name !== "More");
-  expect(said.length).toBeGreaterThan(5);
-  expect(cut).toEqual(said);
+  const named = [...source.matchAll(/slugs: \[([\s\S]*?)\]/g)].flatMap((m) => [...m[1]!.matchAll(/"([^"]+)"/g)].map((s) => s[1]!));
+  const pages = readdirSync(docs).flatMap((f) => (f.endsWith(".md") && f !== "README.md" ? [f.slice(0, -3)] : []));
+  expect(named.toSorted()).toEqual(pages.toSorted());
+  const index = readFileSync(join(docs, "README.md"), "utf8");
+  for (const page of pages) expect(index).toContain(`](${page}.md)`);
 });
