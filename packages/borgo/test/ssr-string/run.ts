@@ -6,9 +6,12 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+// the react being tried is one of the pinned, for the job that tries it: try-react.ts
+export const TRY_REACT = process.env.BORGO_SSR_TRY_REACT === "1" ? ["--preload", fileURLToPath(new URL("./try-react.ts", import.meta.url))] : [];
+
 export async function program(name: string, args: string[] = [], env: Record<string, string> = {}, timeoutMs = 240_000): Promise<any> {
   const file = fileURLToPath(new URL(`./programs/${name}`, import.meta.url));
-  const proc = Bun.spawn([process.execPath, existsSync(file + ".tsx") ? file + ".tsx" : file + ".ts", ...args], {
+  const proc = Bun.spawn([process.execPath, ...TRY_REACT, existsSync(file + ".tsx") ? file + ".tsx" : file + ".ts", ...args], {
     env: { ...process.env, NODE_ENV: "production", ...env },
     windowsHide: true,
     stdout: "pipe",
