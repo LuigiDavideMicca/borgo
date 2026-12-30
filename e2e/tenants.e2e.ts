@@ -12,7 +12,7 @@ import { join } from "node:path";
 // Each has its own map of hosts, which a test changes through /api/change
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const first = Number(process.env.BORGO_E2E_TENANTS_PORT ?? 3485);
+const first = Number(process.env.BORGO_E2E_TENANTS_PORT ?? 3540); // to 3545, and 4040 to 4045: nothing else of the suite is there
 const servers: Array<{ name: string; port: number; env: Record<string, string>; dir: () => string }> = [
   { name: "borgo's renderer", port: first, env: {}, dir: () => dirs[0]! },
   { name: "react-dom/server", port: first + 2, env: { BORGO_SSR: "react" }, dir: () => dirs[0]! },

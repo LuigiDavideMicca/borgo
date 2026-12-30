@@ -79,7 +79,9 @@ func TestAPassLongerThanAReapPilesNothingUp(t *testing.T) {
 		if n := int(p1 - p0); n < 40 || n > 62 {
 			t.Errorf("%d passes of half a second in thirty seconds", n)
 		}
-		if g1 > g0+3 {
+		// a connection of the pool may bring one of its own, and there are 15 at most:
+		// one left by each Reap would be fifteen hundred
+		if g1 > g0+20 {
 			t.Errorf("goroutines went from %d to %d", g0, g1)
 		}
 		if h1 > h0+8<<20 {

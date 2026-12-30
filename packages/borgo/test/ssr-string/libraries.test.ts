@@ -5,12 +5,13 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { TRY_REACT } from "./run";
 
 const dir = fileURLToPath(new URL("./libraries/", import.meta.url));
 const installed = existsSync(dir + "node_modules/sonner");
 
 test.skipIf(!installed)("every library case is react-dom/server's bytes", async () => {
-  const proc = Bun.spawn([process.execPath, dir + "program.tsx"], { cwd: dir, env: { ...process.env, NODE_ENV: "production" }, stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn([process.execPath, ...TRY_REACT, dir + "program.tsx"], { cwd: dir, env: { ...process.env, NODE_ENV: "production" }, stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => proc.kill(), 120_000);
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   clearTimeout(timer);

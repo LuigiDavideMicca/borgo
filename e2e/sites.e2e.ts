@@ -66,7 +66,8 @@ test.beforeAll(async () => {
   const deadline = Date.now() + 120_000;
   for (;;) {
     try {
-      if ((await get("smart-state.test", "/healthz")).status === 200) break;
+      // a page, not /healthz: the front answers that before the render service is up
+      if ((await get("smart-state.test", "/")).status === 200) break;
     } catch {}
     if (Date.now() > deadline) throw new Error("the sites app never answered");
     await new Promise((r) => setTimeout(r, 500));
