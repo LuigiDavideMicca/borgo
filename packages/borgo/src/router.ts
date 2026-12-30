@@ -661,12 +661,6 @@ async function passGuards(route: Route, ctx: LoaderContext<RouteParamValues>): P
   return withHanded();
 }
 
-/** The answer of the guards, or null where they let the request through. */
-export async function passed(route: Route, given: LoaderContext<RouteParamValues>): Promise<Response | null> {
-  const said = await passGuards(route, given);
-  return said instanceof Response ? said : null;
-}
-
 // Runs the loaders of a route: its layouts' and its own, started together - a
 // layout level does not add a round trip. They are heard outermost first, and
 // the first that throws or answers with a Response decides without waiting

@@ -35,7 +35,6 @@ import {
   type GuardData,
   jsonLdTexts,
   loadRoute,
-  passed,
   rememberGuarded,
   routeGuards,
   resolveHead,
@@ -2101,7 +2100,7 @@ export function routeLoaders(wiring: {
   };
   return {
     // the guards alone, as they run in front of the loaders: for a page that is kept, whose parts are asked for
-    askGuards: (req, route, params, onSetCookie) => (guarded(route) ? passed(route, context(req, req, route, params, onSetCookie)) : Promise.resolve(null)),
+    askGuards: (req, route, params, onSetCookie) => (guarded(route) ? guardRoute({ ...route, layouts: route.layouts.map((layout) => ({ ...layout, loader: undefined })) }, context(req, req, route, params, onSetCookie)) : Promise.resolve(null)),
     runLoader: (req, route, params, onSetCookie) =>
       route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
