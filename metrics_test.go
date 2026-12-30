@@ -200,7 +200,7 @@ func TestPolicySourceFetchesOnceAndRemembersAFailure(t *testing.T) {
 	now := time.Now()
 	p := &policySource{now: func() time.Time { return now }, fetch: func() (string, []policyEntry, []redirectRule, error) {
 		atomic.AddInt32(&fetches, 1)
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(500 * time.Millisecond)
 		return "", nil, nil, errors.New("hung")
 	}}
 	started := time.Now()
@@ -213,7 +213,7 @@ func TestPolicySourceFetchesOnceAndRemembersAFailure(t *testing.T) {
 			t.Error("a table was found from a failing fetch")
 		}
 	}
-	if atomic.LoadInt32(&fetches) != 1 || time.Since(started) > 200*time.Millisecond {
+	if atomic.LoadInt32(&fetches) != 1 || time.Since(started) > 2*time.Second {
 		t.Errorf("5 lookups: %d fetches in %v, want 1 in one fetch's time", fetches, time.Since(started))
 	}
 	// within the second nobody fetches again
