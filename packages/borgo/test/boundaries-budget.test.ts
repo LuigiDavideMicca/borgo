@@ -175,6 +175,20 @@ async function weigh(elements: boolean, env = "production"): Promise<{ minified:
   return { minified: out.length, gzip: Bun.gzipSync(Buffer.from(out), { level: 9 }).length, out };
 }
 
+// The script of a page whose client components wait to be near (boundary-wait.ts) is all such a page downloads until one is.
+// (30/12: 1,411 measured. What it buys is React and the page's own entry, 60 kB, not asked for by who never comes to a
+// component. Of it, about 400 are what was typed before React came, told to the component that holds the field)
+test("the script that waits stays a small one, without React and without what only a navigation by data needs", async () => {
+  const entry = join(dir, "wait.js");
+  writeFileSync(entry, `import { waitForNear } from ${JSON.stringify(join(import.meta.dir, "../src/boundary-wait.ts").replaceAll("\\", "/"))};\nwaitForNear();\n`);
+  const built = await Bun.build({ entrypoints: [entry], minify: true, target: "browser", define: { "globalThis.__BORGO_NAVIGATION__": "undefined" } });
+  const out = await built.outputs[0]!.text();
+  expect(out).not.toContain("popstate");
+  const { length } = Bun.gzipSync(Buffer.from(out), { level: 9 });
+  expect(length).toBeLessThanOrEqual(1411 + MARGIN);
+  expect(length).toBeGreaterThanOrEqual(1411 - MARGIN);
+});
+
 // What the runtime says when server children could not be built of their nodes is for the one who writes the
 // page: a development entry says it, and a production entry does not hold a byte of it
 test("the line a development entry says when server children are kept as markup is not in a production entry", async () => {

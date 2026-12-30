@@ -3,10 +3,11 @@
 // tree it is without. An app of its own, built and served as it is deployed, its documents by borgo's renderer and
 // by react-dom/server.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
+import { createServer as createFiles } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { chromium, expect, firefox, test, webkit, type Browser, type Page } from "@playwright/test";
 
 const repo = process.cwd();
@@ -44,8 +45,9 @@ export function Provide({ children }: { children?: ReactNode }) { const [t, set]
 export function Read() { return <i id="read">{useContext(Theme)}{useContext(Theme) && ""}</i>; }
 export function Under() { const [n, set] = useState(0); return <b id="under" onClick={() => set(n + 1)}>{n}</b>; }`).replace("return <section>", "return <Theme.Provider value={t}><section>").replace("</section>; }", "</section></Theme.Provider>; }"),
   "components/Bare.tsx": client('export function Bare() { useEffect(() => void (document.title = "bare is here"), []); return null; }'),
+  "components/Wrong.tsx": client('export function Wrong() { useEffect(() => console.error("wrong once it is live"), []); return <b>wrong</b>; }'),
   "lib/kept.tsx": 'import { keep } from "borgo-framework/keep";\nimport { Count } from "../components/Count";\nexport const Card = keep("card", { revalidate: 3600 }, () => <div className="card"><Count text="card" /></div>);\n',
-  "pages/index.tsx": page(`<h1>home</h1><a id="to-far" href="/far">far</a>`),
+  "pages/index.tsx": page(`<h1>home</h1><a id="to-far" href="/far">far</a> <a href="/wrong">wrong</a>`),
   "pages/far.tsx": page(`<h1>far</h1><a id="to-plain" href="/plain">plain</a> <a id="to-near" href="/near">near</a><form action="/plain"><input name="q" id="q" /><button id="send">send</button></form>${gap()}<Count text="one" />${gap(300)}<Count text="two" />`),
   "pages/near.tsx": page(`<h1>near</h1><a id="to-far" href="/far">far</a><Count text="one" />${gap()}<Count text="two" />`),
   "pages/plain.tsx": page(`<h1>plain</h1><a id="to-far" href="/far">far</a>`),
@@ -53,6 +55,7 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/fields.tsx": page(`<h1>fields</h1><Fields />`),
   "pages/tree.tsx": page(`<h1>tree</h1>${gap()}<Provide><Read /><Under /><Count text="in" /></Provide>`).replace("\nimport { Fields", '\nimport { Provide, Read, Under } from "../components/Theme";\nimport { Fields'),
   "pages/bare.tsx": page(`<h1>bare</h1>${gap()}<div id="holds"><Bare /></div>`).replace("\nimport { Fields", '\nimport { Bare } from "../components/Bare";\nimport { Fields'),
+  "pages/wrong.tsx": page(`<h1>wrong</h1>${gap()}<Wrong />`).replace("\nimport { Fields", '\nimport { Wrong } from "../components/Wrong";\nimport { Fields'),
   "pages/isles.tsx": page(`<h1>isles</h1><Island name="InVue" client="visible" />${gap()}<Island name="Isle" client="visible" />${gap()}<Count text="one" />`),
   "pages/kept.tsx": page(`<h1>kept</h1>${gap()}<Card /><Count text="one" />`, 'export const revalidate = "manual";').replace("\nimport { Fields", '\nimport { Card } from "../lib/kept";\nimport { Fields'),
   "pages/in/_layout.tsx": 'import type { ReactNode } from "react";\nimport { Count } from "../../components/Count";\nexport default ({ children }: { children?: ReactNode }) => <div>{children}<footer><Count text="foot" /></footer></div>;\n',
@@ -69,7 +72,7 @@ const freePort = () =>
     });
   });
 
-type App = { dir: string; run: (...args: string[]) => string; serve: (env?: Record<string, string>, command?: string) => Promise<string>; end: () => Promise<void> };
+type App = { dir: string; run: (...args: string[]) => string; stop: () => Promise<void>; serve: (env?: Record<string, string>, command?: string) => Promise<string>; end: () => Promise<void> };
 function makeApp(name: string, more: Record<string, string>): App {
   const env = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_ENGINE: "2", NO_COLOR: "1", ...more };
   const dir = mkdtempSync(join(repo, "examples", "tasks", `borgo-near-${name}-`));
@@ -88,13 +91,22 @@ function makeApp(name: string, more: Record<string, string>): App {
     return done.stdout + done.stderr;
   };
   run("go", "mod", "tidy");
+  const stop = async () => {
+    for (const server of servers.splice(0)) {
+      const gone = new Promise((done) => (server.exitCode === null ? server.once("exit", done) : done(0)));
+      if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
+      else server.kill("SIGINT");
+      await gone;
+    }
+  };
   return {
     dir,
     run,
+    stop,
     async serve(own = {}, command = "start") {
       const [port, api] = [await freePort(), await freePort()];
       const base = `http://127.0.0.1:${port}`;
-      const server = spawn("bun", [cli, command], { cwd: dir, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...env, PORT: String(port), API_PORT: String(api), BORGO_ORIGIN: base, ...own } });
+      const server = spawn("bun", [cli, command], { cwd: dir, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...env, PORT: String(port), API_PORT: String(api), BORGO_ORIGIN: base, ...own, ...(own.BORGO_ASSET_ORIGIN ? { BORGO_ASSET_ORIGIN: `${own.BORGO_ASSET_ORIGIN}:${port}` } : {}) } });
       servers.push(server);
       let log = "";
       for (const stream of [server.stdout!, server.stderr!]) stream.on("data", (chunk) => (log += chunk));
@@ -106,13 +118,9 @@ function makeApp(name: string, more: Record<string, string>): App {
       return base;
     },
     async end() {
-      for (const server of servers) {
-        const gone = new Promise((done) => (server.exitCode === null ? server.once("exit", done) : done(0)));
-        if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
-        else server.kill("SIGINT");
-        await gone;
-      }
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      await stop();
+      // (windows holds the files of a process for a moment after its end)
+      await expect.poll(() => { try { return rmSync(dir, { recursive: true, force: true }), true; } catch { return false; } }, { timeout: 30_000 }).toBe(true);
     },
   };
 }
@@ -254,7 +262,9 @@ test.describe("a build", () => {
       free();
       await expect.poll(() => isLive(page, "again")).toBe(true);
       await page.waitForTimeout(300);
-      console.log(name, await page.locator("output").textContent(), await page.evaluate(() => [document.activeElement!.id, (document.activeElement as HTMLInputElement).selectionStart]));
+      // told before anything was drawn again, and the cursor is where it was
+      await expect(page.locator("output")).toHaveText('["held","long","b",false]');
+      expect(await page.evaluate(() => [document.activeElement!.id, (document.activeElement as HTMLInputElement).selectionStart])).toEqual(["controlled", 3]);
       await page.locator("#again").click();
       await expect(page.locator("#again")).toHaveText("again 1");
       expect(await page.locator("#controlled").inputValue()).toBe("held");
@@ -267,4 +277,277 @@ test.describe("a build", () => {
       await (there as Browser).close();
     }
   });
+
+  test("a box that is ticked before React is here: its component is not told, and shows its own when it is drawn again", async ({ page }) => {
+    const free = await hold(page);
+    await page.goto(`${bases.intarsio}/fields`);
+    await page.locator("#tick").click();
+    expect(await page.locator("#tick").isChecked()).toBe(true);
+    free();
+    await expect.poll(() => isLive(page, "again")).toBe(true);
+    await page.waitForTimeout(300);
+    await page.locator("#again").click();
+    await expect(page.locator("#again")).toHaveText("again 1");
+    // (docs/client-navigation.md says so: the component is right, and the visitor ticks it again)
+    expect(await page.locator("#tick").isChecked()).toBe(false);
+    await expect(page.locator("output")).toHaveText('["","","a",false]');
+  });
+
+  test("HTML that a visitor put in the page in the gap is not read as the server's, though it has the word that a kept page shows everybody", async ({ page, request }) => {
+    const words = [];
+    for (let i = 0; i < 2; i++) words.push(/self\.__b=\["([^"]+)"/.exec(await (await request.get(`${bases.intarsio}/kept`)).text())![1]);
+    // (kept: the same for all)
+    expect(words[0]).toBe(words[1]);
+    const seen = await asks(page);
+    await page.goto(`${bases.intarsio}/kept`);
+    await settle(page);
+    await page.evaluate((word) => {
+      const box = document.createElement("div");
+      const own = (n: number) => `<!--~b${n}.${word}--><p><button id="evil${n}" data-id="x">evil 0</button></p><!--~/b${n}.${word}--><!--~l${n}.${word}--><template data-b="~l${n}.${word}"><b class="evil">x</b></template><!--~/l${n}.${word}-->`;
+      box.id = "chat";
+      box.innerHTML = [1, 2, 3, 4].map(own).join("");
+      document.querySelector("h1")!.before(box);
+    }, words[0]);
+    const chat = await page.locator("#chat").innerHTML();
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await works(page, "one");
+    await works(page, "card");
+    expect(await page.locator("#chat").innerHTML()).toBe(chat);
+    for (let n = 1; n < 5; n++) expect(await isLive(page, `evil${n}`)).toBe(false);
+    expect(seen.wrong).toEqual([]);
+  });
+
+  test("the files are asked for with the page's nonce, from the origin of the build's files, and nothing is refused", async ({ page }) => {
+    // (the same server, by its other name)
+    const base = await app.serve({ BORGO_ASSET_ORIGIN: "http://localhost" });
+    const seen = await asks(page);
+    await page.goto(`${base}/far`);
+    await settle(page);
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await works(page, "one");
+    const links = await page.evaluate(() => [...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]')].map((one) => [new URL(one.href).origin, one.nonce !== "" && one.nonce === document.scripts[0]!.nonce]));
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) expect(link).toEqual([base.replace("127.0.0.1", "localhost"), true]);
+    expect(seen.wrong).toEqual([]);
+  });
+
+  test("islands of React's and of another framework on the same page: each asks for its own, and React's file is one", async ({ page }) => {
+    const seen = await asks(page);
+    await page.goto(`${bases.intarsio}/isles`);
+    await expect.poll(async () => (await page.locator("#vue").click(), await page.locator("#vue").textContent())).not.toBe("vue 0");
+    await settle(page);
+    await page.locator("#isle").scrollIntoViewIfNeeded();
+    await works(page, "isle");
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await works(page, "one");
+    await works(page, "isle");
+    expect(seen.files.filter((one) => one.react).length).toBe(1);
+    expect(seen.wrong).toEqual([]);
+  });
+
+  for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) test(`${name}: a download that fails is said once, the page stays the server's, and it is asked for again`, async () => {
+    const there = await engine.launch().catch((error: unknown) => String(error).split("\n")[0]!);
+    if (typeof there === "string") return test.skip(true, `${name} is not installed here: ${there}`);
+    try {
+      for (const how of ["near", "online", "react"]) {
+        const page = await there.newPage();
+        const wrong: string[] = [];
+        page.on("pageerror", (error) => wrong.push(error.message));
+        let down = true;
+        if (how === "react")
+          await page.route(/\/assets\/.*\.js$/, async (route) => {
+            const answer = await route.fetch();
+            return down && /Minified React error/.test(await answer.text()) ? route.abort() : route.fulfill({ response: answer });
+          });
+        else await page.route(/\/assets\/b-far-/, (route) => (down ? route.abort() : route.continue()));
+        await page.goto(`${bases.intarsio}/far`);
+        await page.locator("#one").scrollIntoViewIfNeeded();
+        await expect.poll(() => wrong.length).toBe(1);
+        expect(wrong[0]).toContain("the client components of this page could not be loaded: no network, or a deploy took their files (docs/deploy.md)");
+        await page.locator("#one").click();
+        await page.waitForTimeout(300);
+        await expect(page.locator("#one")).toHaveText("one 0");
+        await page.locator("#q").fill("typed");
+        down = false;
+        if (how === "near") await page.locator("#two").scrollIntoViewIfNeeded();
+        else for (let i = 0; i < 3; i++) await page.evaluate(() => dispatchEvent(new Event("online")));
+        if (how === "react" && name === "webkit") {
+          await settle(page);
+          expect(await isLive(page, "one")).toBe(false);
+          await page.reload();
+          await page.locator("#one").scrollIntoViewIfNeeded();
+        } else expect(await page.locator("#q").inputValue()).toBe("typed");
+        await works(page, "one");
+        await works(page, "two");
+        expect(wrong.length).toBe(1);
+        await page.close();
+      }
+    } finally {
+      await (there as Browser).close();
+    }
+  });
+
+  test("borgo check looks at a page that waits as it is once it is live", () => {
+    const done = spawnSync("bun", [cli, "check", bases.intarsio!, "--browser", "--json"], { cwd: app.dir, encoding: "utf8", windowsHide: true, timeout: 120_000, env: { ...process.env, NO_COLOR: "1" } });
+    expect(done.stdout).toContain("wrong once it is live");
+  });
+
+  test("an exported page waits as a served one does", async ({ page }) => {
+    test.setTimeout(180_000);
+    app.run("bun", cli, "export");
+    const root = join(app.dir, "dist", "site");
+    const files = createFiles((request, answer) => {
+      let file = join(root, new URL(request.url!, "http://x").pathname);
+      if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
+      if (!existsSync(file)) return void answer.writeHead(404).end();
+      answer.writeHead(200, { "content-type": ({ ".js": "text/javascript", ".html": "text/html; charset=utf-8" } as Record<string, string>)[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+    });
+    await new Promise<void>((done) => files.listen({ port: 0, host: "127.0.0.1" }, done));
+    try {
+      const seen = await asks(page);
+      await page.goto(`http://127.0.0.1:${(files.address() as AddressInfo).port}/far/`);
+      await settle(page);
+      expect([seen.react(), seen.files.length]).toEqual([false, 1]);
+      await page.locator("#one").scrollIntoViewIfNeeded();
+      await works(page, "one");
+      expect(seen.wrong.filter((one) => !/404/.test(one))).toEqual([]);
+    } finally {
+      await new Promise((done) => (files.closeAllConnections(), files.close(done)));
+    }
+  });
+
+  // (last: it is another build)
+  test("a page that was open before a build in place and a reload asks for the files of its own", async ({ page }) => {
+    test.setTimeout(240_000);
+    // (borgo reload speaks to the one that serves this folder)
+    await app.stop();
+    const seen = await asks(page);
+    const base = await app.serve();
+    await page.goto(`${base}/far`);
+    await settle(page);
+    writeFileSync(join(app.dir, "components", "Count.tsx"), FILES["components/Count.tsx"]!.replace("{text} {n}</button>", "{text} new {n}</button>"));
+    app.run("bun", cli, "build");
+    expect(app.run("bun", cli, "reload")).toContain("serving build");
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await works(page, "one");
+    await page.reload();
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await expect.poll(() => isLive(page, "one")).toBe(true);
+    await expect(page.locator("#one")).toHaveText("one new 0");
+    expect(seen.wrong).toEqual([]);
+  });
+});
+
+test.describe("navigation by data", () => {
+  let app: App;
+  let base = "";
+  test.beforeAll(async () => {
+    test.setTimeout(600_000);
+    app = makeApp("nav", { BORGO_NAVIGATION: "1" });
+    app.run("bun", cli, "build");
+    base = await app.serve();
+  });
+  test.afterAll(() => app?.end());
+  // the document this is, and whether it goes on being it
+  const mark = (page: Page) => page.evaluate(() => void Object.assign(self, { kept: 1 }));
+  const kept = (page: Page) => page.evaluate(() => (self as unknown as { kept?: number }).kept === 1);
+  const routed = (page: Page) => page.waitForLoadState("networkidle").then(() => page.waitForTimeout(500));
+
+  // (a link that is come to before it is clicked goes by data; one that is clicked at once loads its document:
+  // docs/client-navigation.md)
+  const follow = async (page: Page, id: string) => {
+    await page.locator(`#${id}`).hover();
+    await page.waitForTimeout(500);
+    await page.locator(`#${id}`).click();
+  };
+
+  test("from a page that is live to one that waits, back and forward: each is live at once, in one document", async ({ page }) => {
+    const seen = await asks(page);
+    await page.goto(`${base}/near`);
+    await works(page, "one");
+    await routed(page);
+    await mark(page);
+    await follow(page, "to-far");
+    await expect(page.locator("h1")).toHaveText("far");
+    // (far below the window, and live: React is here)
+    await expect.poll(() => isLive(page, "two")).toBe(true);
+    await works(page, "one");
+    await page.goBack();
+    await expect(page.locator("h1")).toHaveText("near");
+    await works(page, "two");
+    await page.goForward();
+    await expect(page.locator("h1")).toHaveText("far");
+    await works(page, "one");
+    await follow(page, "to-plain");
+    await expect(page.locator("h1")).toHaveText("plain");
+    await follow(page, "to-far");
+    await works(page, "two");
+    expect(await kept(page)).toBe(true);
+    expect(seen.wrong).toEqual([]);
+  });
+
+  test("before React is here a link loads its document, and so does the second of two; a step back is the page it says", async ({ page }) => {
+    const seen = await asks(page);
+    await page.goto(`${base}/near`);
+    await works(page, "one");
+    await routed(page);
+    await mark(page);
+    await follow(page, "to-far");
+    await expect(page.locator("h1")).toHaveText("far");
+    expect(await kept(page)).toBe(true);
+    // this document now begins at the second entry, and waits
+    await page.reload();
+    await settle(page);
+    expect(await isLive(page, "one")).toBe(false);
+    await page.goBack();
+    await expect(page.locator("h1")).toHaveText("near");
+    await works(page, "one");
+    await page.goto(`${base}/far`);
+    const free = await hold(page);
+    await page.reload();
+    await mark(page);
+    await page.evaluate(() => (document.querySelector<HTMLElement>("#to-plain")!.click(), document.querySelector<HTMLElement>("#to-near")!.click()));
+    await expect(page.locator("h1")).toHaveText("near");
+    expect(await kept(page)).toBe(false);
+    free();
+    await works(page, "one");
+    expect(seen.wrong).toEqual([]);
+  });
+
+  test("a page that waited goes on by data once it is live", async ({ page }) => {
+    const seen = await asks(page);
+    await page.goto(`${base}/far`);
+    await settle(page);
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await works(page, "one");
+    await routed(page);
+    await mark(page);
+    await follow(page, "to-near");
+    await expect(page.locator("h1")).toHaveText("near");
+    await works(page, "one");
+    expect(await kept(page)).toBe(true);
+    expect(seen.wrong).toEqual([]);
+  });
+});
+
+test("under borgo dev a page waits too, and an edit shows", async ({ page }) => {
+  test.setTimeout(240_000);
+  const app = makeApp("dev", { NODE_ENV: "" });
+  try {
+    const base = await app.serve({}, "dev");
+    const wrong: string[] = [];
+    page.on("pageerror", (error) => wrong.push(error.message));
+    await page.goto(`${base}/far`);
+    await settle(page);
+    expect(await isLive(page, "one")).toBe(false);
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await works(page, "one");
+    writeFileSync(join(app.dir, "components", "Count.tsx"), FILES["components/Count.tsx"]!.replace("{text} {n}</button>", "{text} edited {n}</button>"));
+    await expect(page.locator("#one")).toHaveText("one edited 0", { timeout: 30_000 });
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await expect.poll(() => isLive(page, "one")).toBe(true);
+    expect(wrong).toEqual([]);
+  } finally {
+    await app.end();
+  }
 });

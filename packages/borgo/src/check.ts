@@ -802,6 +802,8 @@ async function browserChecks(
         page.on("pageerror", (e: Error) => errors.push(e.message));
         try {
           await page.goto(url, { waitUntil: "load", timeout: TIMEOUT_MS });
+          // (a page whose client components wait to be near is looked at as it is once they are live: boundary-wait.ts)
+          await page.evaluate("self.__bw && void dispatchEvent(new Event('keydown'))");
           // what hydration lays out after load
           await page.waitForTimeout(250);
           const m = (await page.evaluate(MEASURE)) as { width: number; scroll: number; past: string[] };

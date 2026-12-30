@@ -11,8 +11,7 @@
 type Entry = { live: (then: () => void) => void };
 type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 
-// `load`: how the entry is asked for
-export function waitForNear(load: (entry: string) => Promise<Entry> = (entry) => import(entry)): void {
+export function waitForNear(): void {
   const page = self as unknown as { __b: [word: string, ...records: unknown[]]; __bw: string[] };
   const [entry, ...preload] = page.__bw as [string, ...string[]];
   const was = page.__b[0];
@@ -96,10 +95,10 @@ export function waitForNear(load: (entry: string) => Promise<Entry> = (entry) =>
     // (what the entry imports, asked for beside it; under the nonce of borgo's own tag, the last of the page)
     if (!failed)
       for (const href of preload) all(document, "head")[0]!.append(Object.assign(Document.prototype.createElement.call(document, "link"), { rel: "modulepreload", href, nonce: all<HTMLScriptElement>(document, "script[nonce]").at(-1)?.nonce ?? "" }));
-    load(entry).then(
+    (import(entry) as Promise<Entry>).then(
       (here) => {
         watch.disconnect();
-        removeEventListener("popstate", pop);
+        if (globalThis.__BORGO_NAVIGATION__) removeEventListener("popstate", pop);
         note();
         here.live(() => void setTimeout(tell));
       },
