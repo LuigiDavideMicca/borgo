@@ -20,8 +20,8 @@ type node struct {
 }
 
 type embedsItself struct {
-	*embedsItself //lint:ignore U1000 what is tried is that it is there
-	Name string `json:"name" check:"required"`
+	*embedsItself        //lint:ignore U1000 what is tried is that it is there
+	Name          string `json:"name" check:"required"`
 }
 
 type ownText string
@@ -155,10 +155,10 @@ func TestRefusedTags(t *testing.T) {
 
 func TestTypesWithoutTags(t *testing.T) {
 	type plain struct {
-		*plain //lint:ignore U1000 what is tried is that it is there
-		Gorm string `gorm:"not null;check:age > 13"`
-		Any  any
-		M    map[string][]time.Time
+		*plain        //lint:ignore U1000 what is tried is that it is there
+		Gorm   string `gorm:"not null;check:age > 13"`
+		Any    any
+		M      map[string][]time.Time
 	}
 	for _, typ := range []reflect.Type{reflect.TypeFor[plain](), reflect.TypeFor[string](), reflect.TypeFor[any](), reflect.TypeFor[map[string]any](), reflect.TypeFor[box[time.Time]]()} {
 		if rules, err := check.Compile(check.Reflect(typ)); rules != nil || err != nil {
