@@ -1985,7 +1985,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const all = [...hydrateOf];
   const still = {
     drawn: [...all.filter(([, hydrate]) => hydrate === "false").map(([file]) => ({ file, roots: rootsOf(file) })), ...(files.includes("_500.tsx") ? [{ file: "_500.tsx", roots: ["pages/_500.tsx"] }] : [])],
-    sent: [...new Set([...all.filter(([, hydrate]) => hydrate !== "false").flatMap(([file]) => rootsOf(file)), ...islandFiles.map((file) => `islands/${file}`)])],
+    sent: [...new Set([...all.filter(([, hydrate]) => hydrate !== "false").flatMap(([file]) => rootsOf(file)), ...islandFiles.map((file) => `islands/${file}`), ...adapterIslands.map((one) => one.file)])],
   };
 
   return { still, hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, runtimeImages: !!imagesForPages, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
