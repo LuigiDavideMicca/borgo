@@ -246,7 +246,8 @@ describe("the switches", () => {
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_SSR: "react" }).islandScope).toBe(false);
     expect(rendererSwitches({ NODE_ENV: "development", BORGO_ENGINE: "2" }).islandScope).toBe(true);
     // in dev, and in an export, no page is another renderer's than the rest: the first waits for it
-    expect([{}, { NODE_ENV: "production" }, { NODE_ENV: "production", BORGO_STATIC: "1" }].map((env) => rendererSwitches({ BORGO_SSR: "borgo", ...env }).waits)).toEqual([true, false, true]);
+    // (borgo dev says so, and no NODE_ENV: a server may have any)
+    expect([{ BORGO_DEV: "1" }, {}, { NODE_ENV: "staging" }, { NODE_ENV: "production", BORGO_STATIC: "1" }].map((env) => rendererSwitches({ BORGO_SSR: "borgo", ...env }).waits)).toEqual([true, false, false, true]);
     // a navigation by data is a build's
     expect(rendererSwitches({ NODE_ENV: "development", BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" }).navigation).toBe(false);
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" }).navigation).toBe(true);

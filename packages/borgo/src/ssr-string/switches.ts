@@ -63,7 +63,8 @@ export type RendererSwitches = {
   // an export and borgo dev: the first pages of a server are react-dom/server's while the renderer loads. Here they
   // are the pages everybody gets, or the one the developer is looking at
   waits: boolean;
-  // borgo dev: react-dom draws each page once more beside this renderer (second-drawing.ts)
+  // react-dom draws each page once more, to be compared with this renderer's (second-drawing.ts). Whether this is
+  // borgo dev, which alone does it, is the server's to know (`dev`): no NODE_ENV says so
   compared: boolean;
 };
 
@@ -131,23 +132,28 @@ export function readRecord(text: string): EngineWords | null {
 // What a start runs with: what its build was made with. `record` is null for a build that wrote none, and the
 // variables then decide, as they did before there was a record. One that says something else than the build is
 // refused by its name - but for BORGO_SSR beside a build that was not asked for one (BORGO_ENGINE=2 alone), which
-// wrote nothing that depends on it
-export function startWords({ flag, env, record }: { flag?: boolean; env: Env; record: EngineWords | null }): { words: EngineWords } | { mistake: string } {
+// wrote nothing that depends on it; and for BORGO_SSR=react, the way back from this renderer that needs no build:
+// react-dom/server draws the pages, with the browser's files as they were built, and what only Intarsio does is off
+// (`said`, for the operator: what that costs)
+export function startWords({ flag, env, record }: { flag?: boolean; env: Env; record: EngineWords | null }): { words: EngineWords; said?: string } | { mistake: string } {
   const made = record ? NAMES.filter((name) => record[name]).map((name) => `${name}=${record[name]}`).join(" ") : "none of it";
   if (flag && (record?.BORGO_ENGINE !== "2" || record.BORGO_SSR !== "borgo")) {
     return { mistake: `${INTARSIO_FLAG} was given to borgo start, and this build was made with ${record ? made : "no engine of its own"}: run borgo build ${INTARSIO_FLAG}, or start without the flag [BORGO_E2006]` };
   }
   if (!record) return { words: chooseEngine({ env }) };
   const words = { ...record };
+  const back = !flag && env.BORGO_SSR === "react" && record.BORGO_SSR !== "react";
   for (const name of NAMES) {
     const said = env[name];
     if (!said) continue;
-    if (name === "BORGO_SSR" && record[name] === "") words[name] = word(name, said);
+    if (name === "BORGO_SSR" && (back || record[name] === "")) words[name] = word(name, said);
     else if (word(name, said) !== record[name]) {
       return { mistake: `${name} is ${shown(said)}, and this build was made with ${made}: borgo start follows its build, so take ${name} out of its environment, or run borgo build with it [BORGO_E2006]` };
     }
   }
-  return { words };
+  if (!back) return { words };
+  Object.assign(words, { BORGO_SSR_STATIC: "", BORGO_NAVIGATION: "" });
+  return { words, said: `BORGO_SSR=react: react-dom/server draws the pages of a build made with ${made}. They are the same pages, drawn slower: keep() keeps nothing, cache() calls its function each time, static segments are not used, and going from one server page to another loads a document. Take BORGO_SSR out of the environment to go back to Intarsio` };
 }
 
 // The words this process runs with, once chosen: they stand for the variables wherever process.env is asked. Not
@@ -187,7 +193,8 @@ export function rendererSwitches(from: Env = process.env): RendererSwitches {
     islandScopeBuild: engine,
     navigationBuild: engine && env.BORGO_NAVIGATION === "1",
     navigation: production && renderer === "string" && engine && env.BORGO_NAVIGATION === "1" && env.BORGO_STATIC !== "1",
-    compared: !production && renderer === "string" && compareAsked(env.BORGO_DEV_COMPARE),
-    waits: !production || env.BORGO_STATIC === "1",
+    compared: renderer === "string" && compareAsked(env.BORGO_DEV_COMPARE),
+    // (BORGO_DEV is borgo dev's own word to its processes: production-env.ts)
+    waits: env.BORGO_DEV === "1" || env.BORGO_STATIC === "1",
   };
 }

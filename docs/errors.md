@@ -56,11 +56,11 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 ## BORGO_E2006
 
-`borgo start` was told of another engine than the one its build was made with: a variable that says something else, or `--intarsio` on a build made without it. A start follows its build, so it needs neither. Take the variable the message names out of the environment of `borgo start`, or run `borgo build` with it. [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
+`borgo start` was told of another engine than the one its build was made with: a variable that says something else, or `--intarsio` on a build made without it. A start follows its build, so it needs neither. Take the variable the message names out of the environment of `borgo start`, or run `borgo build` with it. One variable is not refused: `BORGO_SSR=react` starts a build of Intarsio's with `react-dom`'s pages, [without building again](intarsio.md#back-to-react-dom). [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
 
 ## BORGO_E2007
 
-`.borgo/engine.json` is damaged: `borgo build` writes there which engine it was made with, and `borgo start` does not guess when it cannot read it. Run `borgo build` again. If the file came with an image or a copy, copy the whole of `.borgo/` from one build. [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
+`.borgo/engine.json` is damaged, or it is missing from a build that had it: `borgo build` writes there which engine it was made with, and `borgo start` does not guess when it cannot read it. Run `borgo build` again. If the file came with an image or a copy, copy the whole of `.borgo/` from one build. [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
 
 ## BORGO_E2101
 
@@ -432,7 +432,7 @@ Something asked whose page is being drawn - `can()` or `usePermissions()` of [`b
 
 ## BORGO_E4220
 
-`borgo dev` with [Intarsio](intarsio.md): the page Intarsio drew is not the page `react-dom` draws, and the two must be the same. The line names the page and the place, and shows both sides. This is a fault of borgo's and not of your page: please report it, with the component. Until it is put right, `BORGO_SSR=react` draws the app's pages with `react-dom`. Said once per place, until you save a file. Not said of a component that gives something else each time it runs, such as the hour. `BORGO_DEV_COMPARE=0` turns the comparison off. [The second drawing](intarsio.md#the-second-drawing).
+`borgo dev` with [Intarsio](intarsio.md): the page Intarsio drew is not the page `react-dom` draws, and the two must be the same. The line names the page and the place, and shows both sides. This is a fault of borgo's and not of your page: please report it, with the component. Until it is put right, `BORGO_SSR=react` draws the app's pages with `react-dom`. The flag `--intarsio` is heard before the variable, so leave the flag out. Said once per place, until you save a file. Not said of a component that gives something else each time it runs, such as the hour. `BORGO_DEV_COMPARE=0` turns the comparison off. [The second drawing](intarsio.md#the-second-drawing).
 
 - **A render your code starts itself**, for an e-mail or a fragment: any stream or prerender of `react-dom`, `renderToString` of `react-dom/server.node`, a renderer of a package. It is no page of borgo's, and one that waits may go on in the request of somebody else. Ask before it, and pass the answer as a prop: `const may = await can("tasks.delete", id)`, then `renderToReadableStream(<Mail may={may} />)`. The `can` a loader is given, or `usePermissions()` of the page, may be passed itself: it is that request's wherever it is called. A render in which nothing asks is as it was, in a component, a loader, an action or an api route. `renderToString` of `react-dom/server` is over before it returns, belongs to whoever calls it, and may ask.
 - **A React that borgo cannot follow**: at start borgo draws a small page with `react-dom/server` that waits and is gone on with from elsewhere, and looks whether it can still tell whose it is. If it cannot, an app that imports `borgo-framework/permissions` or `borgo-framework/keep` does not start, and the message names the version of React. In one that imports them later, when it is already running, each question is refused, and so is every page that exports `hydrate = false` and that `react-dom/server` would draw. Use the version of React that `borgo-framework` names in its `package.json`.

@@ -16,6 +16,9 @@ const FILES = {
   "pages/index.tsx": 'import { WORD } from "../lib/word";\nexport const hydrate = false;\nexport const loader = () => ({ pid: process.pid });\nexport default ({ pid }: any) => <main data-pid={pid}>word {WORD}</main>;\n',
   "pages/plain.tsx": 'import { WORD } from "../lib/word";\nexport const hydrate = false;\nexport const prerender = true;\nexport default () => <main>word {WORD}</main>;\n',
   "pages/hydrates.tsx": "export default () => <main>hydrated</main>;\n",
+  "lib/drew.ts": 'import { appendFileSync } from "node:fs";\nexport const drew = (who: string) => appendFileSync("draws.log", who + "\\n");\n',
+  "pages/counts.tsx": 'import { drew } from "../lib/drew";\nexport default () => { drew("hydrated"); return <ul>{["a", "b"].map((x) => <li>{x}</li>)}</ul>; };\n',
+  "pages/server.tsx": 'import { drew } from "../lib/drew";\nexport const hydrate = false;\nexport default () => { drew("server"); return <main>word first<i>{new Error().stack?.includes("react-dom") ? "react-dom" : "Intarsio"}</i><b>{String(String(fetch).includes("marks"))}</b></main>; };\n',
 };
 const drawnBy = (html: string) => (/>word first<|>word second</.test(html) ? "intarsio" : /word <!-- -->/.test(html) ? "react" : html);
 const page = async (base: string) => {
@@ -80,7 +83,7 @@ describe.skipIf(!canServe)("an app whose build says its engine", () => {
 
   test("what says something else than the build is refused by its name, and a damaged record is not guessed at", () => {
     for (const [env, args, words] of [
-      [{ BORGO_SSR: "react" }, [], 'BORGO_SSR is "react", and this build was made with BORGO_ENGINE=2 BORGO_SSR=borgo'],
+      [{ BORGO_SSR: "react" }, ["--intarsio"], 'BORGO_SSR is "react", and this build was made with BORGO_ENGINE=2 BORGO_SSR=borgo'],
       [{ BORGO_ENGINE: "0" }, [], 'BORGO_ENGINE is "0"'],
       [{ BORGO_NAVIGATION: "1" }, ["--intarsio"], "take BORGO_NAVIGATION out of its environment"],
     ] as const) {
@@ -95,6 +98,38 @@ describe.skipIf(!canServe)("an app whose build says its engine", () => {
       expect([bad, done.code, done.said]).toEqual([bad, 1, expect.stringContaining("run borgo build again [BORGO_E2007]")]);
     }
     writeFileSync(file, whole);
+  });
+
+  test("a server draws a page once, whatever its NODE_ENV: the second drawing is borgo dev's", async () => {
+    const draws = () => readFileSync(join(app.dir, "draws.log"), "utf8").trim().split("\n");
+    for (const env of [{ NODE_ENV: "staging" }, { NODE_ENV: "test", BORGO_DEV_COMPARE: "1" }, { NODE_ENV: "development", BORGO_DEV: "1" }]) {
+      await served(env, [], async (server) => {
+        for (let i = 0; i < 5; i++) await (await fetch(`${server.base}/server`)).text();
+        await Bun.sleep(500);
+        writeFileSync(join(app.dir, "draws.log"), "");
+        const html = await (await fetch(`${server.base}/server`)).text();
+        expect(html).toContain("Intarsio");
+        // (the fetch of the app is the platform's: second-drawing.ts is not there)
+        expect(html).toContain("<b>false</b>");
+        await (await fetch(`${server.base}/counts`)).text();
+        await Bun.sleep(1_000);
+        expect([env, draws()]).toEqual([env, ["server", "hydrated"]]);
+        expect(server.said()).not.toMatch(/BORGO_E4220|unique "key"|second time/);
+      });
+    }
+  });
+
+  test("BORGO_SSR=react starts a build of Intarsio's with react-dom's pages, and says once what that costs, after a reload too", async () => {
+    await served({ BORGO_SSR: "react" }, [], async (server) => {
+      const by = async () => /<i>(.*?)<\/i>/.exec(await (await fetch(`${server.base}/server`)).text())?.[1];
+      expect(await by()).toBe("react-dom");
+      build(["--intarsio"], { BORGO_NAVIGATION: "1" });
+      expect(borgo(["reload"]).code).toBe(0);
+      for (let i = 0; i < 5; i++) expect(await by()).toBe("react-dom");
+      expect(server.said().match(/BORGO_SSR=react: react-dom\/server draws the pages/g)?.length).toBe(1);
+      expect(server.said()).not.toMatch(/needs a build made with it/);
+    });
+    build(["--intarsio"]);
   });
 
   test("borgo reload: the processes there were keep their engine, and the new ones have the new build's", async () => {

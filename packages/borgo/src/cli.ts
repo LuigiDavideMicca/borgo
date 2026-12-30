@@ -16,8 +16,8 @@ import {
 import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
-import { askedWords, followBuild } from "./engine-record";
-import { holdEngine, INTARSIO_FLAG, type EngineWords } from "./ssr-string/switches";
+import { askedWords, followBuild, type Asked } from "./engine-record";
+import { holdEngine, INTARSIO_FLAG } from "./ssr-string/switches";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
 import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build";
 
@@ -92,8 +92,11 @@ if ((command === "build" || command === "export" || command === "mirror") && !pr
 
 // the engine of the app, held before anything that asks for it is imported. A mistake stops the command: one that
 // guessed would run with another engine than the one somebody wrote down
-function holdOrStop(found: { words: EngineWords } | { mistake: string }): void {
-  if ("words" in found) return holdEngine(found.words);
+function holdOrStop(found: Asked): void {
+  if ("words" in found) {
+    if (found.said) console.error(`  ${c.yellow("!")} ${found.said}`);
+    return holdEngine(found.words);
+  }
   console.error(`\n  ${banner(command)}\n\n  ${c.red(g.err)} ${found.mistake}\n`);
   process.exit(1);
 }

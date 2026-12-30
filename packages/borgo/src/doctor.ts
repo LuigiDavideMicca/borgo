@@ -958,6 +958,7 @@ export function checkPageRenderer(d: DoctorEnv, arch: string = process.arch): Ch
     return { name, ok: false, detail: detail!, fix: fix!, code: code! };
   }
   const switches = rendererSwitches({ ...d.env, ...engine.words, NODE_ENV: "production" });
+  if (engine.said) return { name, ok: false, info: true, detail: engine.said.split(". They are")[0]!, fix: "take BORGO_SSR out of the environment for borgo's renderer" };
   if (switches.renderer !== "string") return null;
   const react = pkgVersion(d, d.resolve("react/package.json"));
   if (!react) return null;

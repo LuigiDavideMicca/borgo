@@ -27,7 +27,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E2004: { where: "boot", meaning: "BORGO_SSR is set to a value that names no renderer." },
   BORGO_E2005: { where: "boot", meaning: "\"borgo\" in package.json says something that is not a setting." },
   BORGO_E2006: { where: "boot", meaning: "borgo start was told of another engine than the one its build was made with." },
-  BORGO_E2007: { where: "boot", meaning: "The build's record of its engine, .borgo/engine.json, is damaged." },
+  BORGO_E2007: { where: "boot", meaning: "The build's record of its engine, .borgo/engine.json, is damaged or missing." },
   BORGO_E2101: { where: "boot", meaning: "borgo.Keep was given a pattern that names no topic a history can be kept for." },
   BORGO_E2102: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was given options outside what can be kept." },
   BORGO_E2103: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was called twice for the same thing, or after serving began." },

@@ -96,7 +96,7 @@ describe("what a start runs with", () => {
     expect(startWords({ env: {}, record: null })).toEqual({ words: NONE });
   });
   test("a variable that says something else is refused by its name, with the way out", () => {
-    for (const [name, value] of [["BORGO_SSR", "react"], ["BORGO_ENGINE", "1"], ["BORGO_ENGINE", "0"], ["BORGO_NAVIGATION", "1"], ["BORGO_SSR_STATIC", "1"]] as const) {
+    for (const [name, value] of [["BORGO_ENGINE", "1"], ["BORGO_ENGINE", "0"], ["BORGO_NAVIGATION", "1"], ["BORGO_SSR_STATIC", "1"]] as const) {
       const mistake = said(startWords({ env: { [name]: value }, record: INTARSIO }));
       expect(mistake).toStartWith(`${name} is "${value}", and this build was made with BORGO_ENGINE=2 BORGO_SSR=borgo: `);
       expect(mistake).toContain(`take ${name} out of its environment, or run borgo build with it`);
@@ -107,8 +107,24 @@ describe("what a start runs with", () => {
     expect(startWords({ env: { BORGO_NAVIGATION: "0" }, record: INTARSIO })).toEqual({ words: INTARSIO });
   });
   test("a build with BORGO_ENGINE=2 alone leaves the renderer of the other pages to the start, as before", () => {
-    expect(startWords({ env: { BORGO_SSR: "react" }, record: words("2") })).toEqual({ words: words("2", "react") });
+    expect(startWords({ env: { BORGO_SSR: "react" }, record: words("2") })).toMatchObject({ words: words("2", "react") });
     expect(startWords({ env: { BORGO_SSR: "borgo" }, record: words("2") })).toEqual({ words: INTARSIO });
+  });
+  test("BORGO_SSR=react is the way back that needs no build: said, with what is lost, and what only Intarsio does is off", () => {
+    for (const record of [INTARSIO, words("2", "borgo", "1", "1"), words("2", "", "", "1"), words("", "borgo", "1")]) {
+      for (const env of [{}, { BORGO_SSR_STATIC: record.BORGO_SSR_STATIC, BORGO_NAVIGATION: record.BORGO_NAVIGATION }]) {
+        const found = startWords({ env: { ...env, BORGO_SSR: "react" }, record });
+        expect(found).toEqual({ words: words(record.BORGO_ENGINE, "react"), said: expect.stringMatching(/^BORGO_SSR=react: [^\n]*keep\(\) keeps nothing[^\n]*Take BORGO_SSR out of the environment/) });
+        expect(rendererSwitches({ NODE_ENV: "production", ...(found as { words: EngineWords }).words })).toMatchObject({ renderer: "react", hydrated: false, staticSegments: false, navigation: false, islandScopeBuild: record.BORGO_ENGINE === "2" });
+      }
+    }
+    // a build that is react-dom's already has nothing to go back from, and is not made Intarsio's by a word
+    expect(startWords({ env: { BORGO_SSR: "react" }, record: words("", "react") })).toEqual({ words: words("", "react") });
+    expect(said(startWords({ env: { BORGO_SSR: "borgo" }, record: words("", "react") }))).toStartWith('BORGO_SSR is "borgo", and this build was made with BORGO_SSR=react');
+    // the flag and the variable say two things
+    expect(said(startWords({ flag: true, env: { BORGO_SSR: "react" }, record: INTARSIO }))).toEndWith("[BORGO_E2006]");
+    // and another variable that contradicts the build is refused all the same
+    expect(said(startWords({ env: { BORGO_SSR: "react", BORGO_ENGINE: "0" }, record: INTARSIO }))).toStartWith("BORGO_ENGINE is");
   });
   test("the flag beside a build made without it is refused", () => {
     for (const record of [null, words("2"), words("", "borgo"), words("", "react")]) {
@@ -120,7 +136,9 @@ describe("what a start runs with", () => {
   test("a damaged record is refused, and so is one of another build", () => {
     const text = recordText(INTARSIO)!;
     expect(followBuild([], {}, text, "1\n")).toEqual({ words: INTARSIO });
-    expect(followBuild([], {}, null, null)).toEqual({ words: NONE });
+    for (const scope of [null, "0\n"]) expect(followBuild([], {}, null, scope)).toEqual({ words: NONE });
+    // the islands read a scope, so there was one: a copy that is not whole
+    expect(said(followBuild([], {}, null, "1\n"))).toBe(".borgo/engine.json, where borgo build says which engine it was made with, is missing: run borgo build again, or copy the whole of .borgo/ [BORGO_E2007]");
     for (const [record, scope] of [["", "1\n"], ["{}", "0\n"], ["{}", null], [text, "0\n"], [text, null], [recordText(words("", "borgo"))!, "1\n"]] as const) {
       expect(said(followBuild([], {}, record, scope))).toBe(".borgo/engine.json, where borgo build says which engine it was made with, is damaged: run borgo build again [BORGO_E2007]");
     }

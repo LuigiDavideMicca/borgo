@@ -5,7 +5,7 @@
 import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { chooseEngine, INTARSIO_FLAG, readRecord, recordText, settingMistake, ssrMistake, startWords, type EngineSetting, type EngineWords } from "./ssr-string/switches";
 
-export type Asked = { words: EngineWords } | { mistake: string };
+export type Asked = { words: EngineWords; said?: string } | { mistake: string };
 type Env = Record<string, string | undefined>;
 
 export const ENGINE_RECORD = ".borgo/engine.json";
@@ -59,7 +59,11 @@ export function followBuild(argv: readonly string[], env: Env = process.env, tex
   const mistake = ssrMistake(env);
   if (mistake) return { mistake };
   const record = text === null ? null : readRecord(text);
-  // the same build wrote, beside it, whether its islands read an id scope: of two builds, neither is believed
+  // the same build wrote, beside it, whether its islands read an id scope: of two builds, neither is believed. Nor is
+  // a copy that left the record behind
+  if (text === null && scope?.trim() === "1") {
+    return { mistake: `${ENGINE_RECORD}, where borgo build says which engine it was made with, is missing: run borgo build again, or copy the whole of .borgo/ [BORGO_E2007]` };
+  }
   if (text !== null && scope?.trim() !== (record?.BORGO_ENGINE === "2" ? "1" : record ? "0" : null)) {
     return { mistake: `${ENGINE_RECORD}, where borgo build says which engine it was made with, is damaged: run borgo build again [BORGO_E2007]` };
   }
