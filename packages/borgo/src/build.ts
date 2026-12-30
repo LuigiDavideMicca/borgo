@@ -3157,6 +3157,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     entrypoints: [
       `${genDir}/client.tsx`,
       ...(hasIslands ? [`${genDir}/islands-client.tsx`] : []),
+      // (dev: by a name that stays, as the entry's. It holds a module of borgo's, and a library's file that is another one
+      // after an edit of an island is a page load: dev-graph.ts, libraryEra)
+      ...(hasIslands && dev ? [`${genDir}/islands-react.tsx`] : []),
       ...(joined ? boundaries!.entries.values() : []),
       // its own entry, loaded by the shell as a module script BEFORE the
       // client: shared chunks holding refresh-transformed modules evaluate

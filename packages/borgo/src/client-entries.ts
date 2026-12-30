@@ -25,7 +25,7 @@ const ENTRY_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs"]);
 const ENTRY_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 // borgo's own entries are found by these prefixes - by the runtime (its own
 // build), the dev shell and the exporter - so an entry may not start with one
-const OWN_PREFIXES = ["client", "islands-client", "refresh"];
+const OWN_PREFIXES = ["client", "islands-client", "islands-react", "refresh"];
 
 export type ClientEntrySource = { name: string; file: string };
 
