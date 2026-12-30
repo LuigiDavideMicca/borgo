@@ -123,7 +123,9 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
         if (answer.body.includes(SECRET) && !document.body.includes(SECRET)) no("a word that is guarded");
         if ([...answer.headers].some(([, value]) => value.includes(SECRET))) no("a word that is guarded, in a header");
         // nothing ran for the answer that did not for the document
-        for (const line of answer.ran) if (!document.ran.includes(line)) no(`${line} ran`);
+        // (where both are refused for want of an answer, how many questions had been asked by then is a matter of time)
+        const refused = undecided.includes(who) && document.status === 503 && answer.status === 503;
+        for (const line of answer.ran) if (!document.ran.includes(line) && !(refused && line.startsWith("decide "))) no(`${line} ran`);
         if (answer.set.join() !== document.set.join()) no("another cookie");
         // nobody else's, whatever the app said of its pages
         const caches = [...answer.headers.keys()].filter((name) => /cdn-cache|surrogate|expires|etag|last-modified|x-borgo-(?:private|page|nav)/.test(name));
@@ -302,7 +304,7 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
     const name = app.dir.split(/[\\/]/).at(-1)!;
     for (const path of ["/s/where", "/s/where-late"]) {
       const [document, answer] = [await ask(path, ""), await nav(path)];
-      expect([path, answer.status, answer.body.includes("x"), document.body.includes(name), answer.body.includes(name)]).toEqual([path, 200, true, false, false]);
+      expect([path, answer.status, answer.body.includes("x"), document.body.includes("redacted"), document.body.includes(name), answer.body.includes(name)]).toEqual([path, 200, true, true, false, false]);
     }
     expect(said((await nav("/s/where-late")).body).map((line) => line[0]).filter((kind) => kind !== "d")).toEqual(["borgo", "n", "w", "z"]);
   });
