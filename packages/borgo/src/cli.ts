@@ -55,6 +55,16 @@ if (badArg) {
   process.exit(1);
 }
 
+// a file that the system does not run, cut short in a copy or made for another machine, is thrown by the spawn itself
+function startBinary<O extends NonNullable<Parameters<typeof Bun.spawn>[1]>>(bin: string, options: O) {
+  try {
+    return Bun.spawn([bin], options);
+  } catch (error) {
+    console.error(`  ${c.red(g.err)} ${bin} cannot be started here (${(error as { code?: string }).code ?? (error as Error).message}): it is damaged, or was built for another system - run \`borgo build\` again on this one`);
+    process.exit(1);
+  }
+}
+
 const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} kB`;
 
 async function build(dev = false): Promise<BuildResult> {
@@ -326,7 +336,7 @@ switch (command) {
       }
       const { BORGO_RENDER: _render, BORGO_RENDER_PORT: _port, BORGO_RENDER_URL: _url, ...frontEnv } = process.env;
       const handed = handOn(process.env);
-      const front = Bun.spawn([bin], {
+      const front = startBinary(bin, {
         stdout: "inherit",
         stderr: "inherit",
         windowsHide: true,
@@ -523,7 +533,7 @@ switch (command) {
       const handed = handOn(process.env);
       frontAt = Date.now();
       // the api watches this pid: a force-killed start leaves no orphan
-      apiProc = Bun.spawn([bin], {
+      apiProc = startBinary(bin, {
         stdout: "inherit",
         stderr: "inherit",
         windowsHide: true,
@@ -604,7 +614,7 @@ switch (command) {
     // a socket systemd handed this command goes on to the mirror, which serves on it
     const link = await import("./link");
     const handed = link.handOn(process.env, "inherit");
-    const mirror = Bun.spawn([bin], {
+    const mirror = startBinary(bin, {
       stdout: "inherit",
       stderr: "inherit",
       stdin: "inherit",

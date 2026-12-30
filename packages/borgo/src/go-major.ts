@@ -80,10 +80,11 @@ export function refuseOtherMajor(root = process.cwd(), version = own()): void {
 
 // What Go wrote of the modules in a binary (runtime/debug.BuildInfo): after a head of 32 bytes that begins at a multiple
 // of 16, two strings, each after its length - the version of Go, and the lines, between two marks of 16 bytes. The words
-// of the head may stand in the binary's own code as well, so what follows them has to be that. null: not found, or an
-// older form
+// of the head may stand in the binary's own code as well, so what follows them has to be that; and a program may hold
+// another program, with a record of its own, so all of them are read. null: none found, or one that is not understood
 const HEAD = Buffer.from("\xff Go buildinf:", "latin1");
 export function builtModules(bytes: Buffer, mine: string | null = null): string[] | null {
+  let found: string[] | null = null;
   for (let at = bytes.indexOf(HEAD); at !== -1; at = bytes.indexOf(HEAD, at + 1)) {
     if (at % 16 !== 0 || !(bytes[at + 15]! & 2)) continue;
     let from = at + 32;
@@ -100,9 +101,10 @@ export function builtModules(bytes: Buffer, mine: string | null = null): string[
     const lines = next();
     if (lines.length < 33 || lines[lines.length - 17] !== 10) return null;
     // (one with a `=>` line after it is another one's code, by a path or a fork: as in go.mod, not judged)
-    return [...lines.toString("utf8", 16, lines.length - 16).matchAll(/^(?:mod|dep)\t([^\t\n]+)\t.*(\n=>)?/gm)].filter((one) => !one[2] || !OURS.test(one[1]!) || one[1] === mine).map((one) => one[1]!);
+    const named = [...lines.toString("utf8", 16, lines.length - 16).matchAll(/^(?:mod|dep)\t([^\t\n]+)\t.*(\n=>)?/gm)].filter((one) => !one[2] || !OURS.test(one[1]!) || one[1] === mine).map((one) => one[1]!);
+    found = [...(found ?? []), ...named];
   }
-  return null;
+  return found;
 }
 
 // before a binary is started: the npm half may have been moved since it was built, and go.mod may not be deployed.

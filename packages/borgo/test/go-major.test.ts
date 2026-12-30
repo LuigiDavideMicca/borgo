@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { goBinName } from "../src/util";
+import { removeApp, writeApp } from "./served-app";
 import { binaryOfOtherMajor, otherMajor, refuseOtherMajor } from "../src/go-major";
 
 // The npm half of 2.0 beside the Go half of 1.x: refused by build, dev and start (BORGO_E1006). And what is no such
@@ -92,6 +93,16 @@ describe("the binary", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  test("a program inside of the program has a record too: one that names this major is enough, and one that is not understood is a doubt", () => {
+    const [old, right] = [built(`dep\t${V1}\tv1.7.0\th1:abc=`), built(`dep\t${V2}\tv2.0.0\th1:abc=`)].map((one) => Buffer.concat([one, Buffer.alloc(16 - (one.length % 16))])) as [Buffer, Buffer];
+    const cut = Buffer.concat([Buffer.from(`${HEAD}\x08\x02${"\0".repeat(16)}`, "latin1"), string("go1.27.5"), string("cut")]);
+    for (const [bytes, refused] of [[[old, right], false], [[right, old], false], [[old, old], true], [[old, cut], false]] as const) {
+      const bin = join(app({}), "api");
+      writeFileSync(bin, Buffer.concat([...bytes]));
+      expect(binaryOfOtherMajor(bin, "2.0.0") !== null).toBe(refused);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   test("a version that says nothing judges nothing", () => {
     const bin = join(app({}), "api");
     writeFileSync(bin, built(`dep\t${V1}\tv1.7.0\th1:abc=`));
@@ -132,6 +143,20 @@ test("borgo start, whole or the front alone, refuses the binary an upgrade left 
     const { exitCode, said } = run({ BORGO_LINK_DIR: link || undefined }, ...args);
     expect([exitCode, said.includes(`was built with ${V1}, and borgo-framework`), said.includes("BORGO_E1006")]).toEqual([1, true, true]);
   }
+});
+
+test("borgo start and borgo mirror say of a binary the system does not run what to do, with no stack", async () => {
+  // an app that can be built: start builds the pages when nothing says which build they are of
+  const served = await writeApp({ "package.json": '{"name":"cut-binary","private":true,"type":"module"}', "pages/index.tsx": "export default () => <p>home</p>;\n", "dist/keep": "" }, {});
+  dir = served.dir;
+  const bin = join(dir, "dist", goBinName());
+  // the head of a program, and nothing after it
+  writeFileSync(bin, process.platform === "win32" ? `MZ${"\0".repeat(200)}` : `\x7fELF${"\0".repeat(200)}`, { mode: 0o755 });
+  for (const command of ["start", "mirror"]) {
+    const { exitCode, said } = run({ ...served.env, BORGO_MIRROR_OF: "https://origin.example.com" }, command);
+    expect([command, exitCode, said.includes(`${goBinName()} cannot be started here (`), said.includes("run `borgo build` again"), /\n\s+at .*:\d+/.test(said) ? said : ""]).toEqual([command, 1, true, true, ""]);
+  }
+  await removeApp(served.dir);
 });
 
 test("borgo dev outside an app says where to run it, and leaves nothing behind", () => {
