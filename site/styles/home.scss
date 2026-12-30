@@ -1336,10 +1336,25 @@
     font-size: inherit;
     margin-right: 10px;
   }
+  // beside the step's name, clear of the code
   .start .copy {
     position: absolute;
-    top: 9px;
-    right: 9px;
+    top: -46px;
+    right: 0;
     margin: 0;
+    background: var(--bg);
+  }
+  .start .snip pre {
+    padding-inline: 14px;
+    font-size: 13px;
+  }
+}
+// too narrow for three pieces of code side by side: the page goes below
+@media (min-width: 901px) and (max-width: 1240px) {
+  .start ol {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .start li:last-child {
+    grid-column: 1 / -1;
   }
 }
