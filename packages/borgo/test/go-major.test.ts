@@ -136,11 +136,12 @@ test("borgo build and borgo dev stop before they write anything, with the comman
 
 test("borgo start, whole or the front alone, refuses the binary an upgrade left behind", () => {
   app({ "dist/keep": "" });
+  mkdirSync(join(dir, "link"), { mode: 0o700 });
   writeFileSync(join(dir, "dist", goBinName()), built(`dep\t${V1}\tv1.7.0\th1:abc=`));
   // (a directory for the link is refused on Windows before anything else)
   const whole = ["", "start"] as const;
   for (const [link, ...args] of process.platform === "win32" ? [whole] : ([whole, [join(dir, "link"), "start", "--front"]] as const)) {
-    const { exitCode, said } = run({ BORGO_LINK_DIR: link || undefined }, ...args);
+    const { exitCode, said } = run({ BORGO_LINK_DIR: link || undefined, BORGO_INTERNAL_KEY: link ? "k".repeat(48) : undefined }, ...args);
     expect([exitCode, said.includes(`was built with ${V1}, and borgo-framework`), said.includes("BORGO_E1006")]).toEqual([1, true, true]);
   }
 });
