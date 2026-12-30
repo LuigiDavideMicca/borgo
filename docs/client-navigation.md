@@ -178,13 +178,24 @@ export default function Guide() {
 }
 ```
 
-On a `hydrate = false` page each island hydrates independently — through a small dedicated entry that touches only the island markers — so a content page can carry a search box without hydrating anything else. `client="visible"` waits until the island scrolls into view. On normally hydrated pages `<Island>` renders inline as part of the page tree.
+On a `hydrate = false` page each island hydrates independently — through a small dedicated entry that touches only the island markers — so a content page can carry a search box without hydrating anything else. `client="visible"` waits until the island scrolls into view, and `client="idle"`, for React's islands new in 2.0, until the browser has nothing else to do, two seconds at most. On normally hydrated pages `<Island>` renders inline as part of the page tree.
 
 An `<Island>` can sit anywhere the page renders: in the page, in a layout, or in a component either of them draws, however deep — a theme toggle inside the site's header component, rendered by `pages/_layout.tsx`, hydrates on every `hydrate = false` page under that layout. Whether a document gets the islands entry is decided by its render: the entry is written after the body, once the render has finished, including boundaries that streamed in late, and only if an `<Island>` was drawn. A `hydrate = false` page whose render drew none ships no JavaScript at all.
 
 An island can be written in Svelte, Vue or Solid too, drawn by the server in the same way: [islands of another framework](adapter-islands.md).
 
-The tradeoff, stated: island modules are registered eagerly, so their code rides with the client entry (and the islands entry loads React). `client="visible"` defers the hydration *work*, not the download. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
+**React is downloaded when an island wants it.** New in 2.0. What a `hydrate = false` page with islands loads is an entry of about 1.5 kB with no React in it, which reads the islands of the page. React and the islands' code follow with the first island that is to live:
+
+| `client` of the page's islands | React is downloaded |
+| --- | --- |
+| one is `"load"`, the default | at once: the document links the files, so they come beside the entry |
+| all are `"visible"` | when the first is within half a screen of the window, so it is usually there as the island is seen |
+| the others are `"idle"` | when the browser is idle |
+| none is React's ([another framework's](adapter-islands.md)) | never |
+
+Until then the island is the server's HTML: its links and native forms work, its handlers do not answer. A click before that is not kept, as before 2.0; what was typed in a field the component does not control stays. A download that fails is reported - in the console, and to `window`'s `error` event - and tried again when another island wants it or the network is back.
+
+The tradeoff, stated: the islands of an app are one download, so the first that lives brings the code of all of them. On a page React hydrates, island code rides with the client entry, and `client` changes nothing. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
 
 ### Server pages: `BORGO_ENGINE=2`
 

@@ -91,7 +91,7 @@ export default function About() {
 }
 ```
 
-That page ships HTML and CSS. The props are not serialized at all — not sent and not built — and the client entry is not referenced, so the browser never requests it. If such a page contains an `<Island>`, it gets a second, smaller entry that hydrates only the island markers. `export const hydrate = "visible"` keeps the full page bundle but defers the hydration work until the page scrolls into view. [Client navigation and hydration](client-navigation.md#partial-hydration) covers the three modes.
+That page ships HTML and CSS. The props are not serialized at all — not sent and not built — and the client entry is not referenced, so the browser never requests it. If such a page contains an `<Island>`, it gets a second, smaller entry for the island markers alone, 1.5 kB; React comes [when an island wants it](client-navigation.md#islands), and on a page whose islands are all `client="visible"` not before one is near. `export const hydrate = "visible"` keeps the full page bundle but defers the hydration work until the page scrolls into view. [Client navigation and hydration](client-navigation.md#partial-hydration) covers the three modes.
 
 **Navigation transfers props, not documents.** A client-side navigation asks the same URL with `?__borgo=props` and gets the loader's return value as JSON — no shell, no markup, no re-render of anything the browser already has. The response is `private, no-store`, because it carries session-shaped data.
 
@@ -344,7 +344,7 @@ The list below is where borgo will lose, and to whom.
 
 **Loader data is not streamed on client navigations.** One JSON payload, fetched in parallel with the route chunk. Streaming is applied to the initial SSR, where it matters most; a navigation waits for the whole loader result before rendering.
 
-**Islands download with the entry.** Island components are registered eagerly, so `client="visible"` defers hydration work, not bytes. A page full of heavy islands ships them all.
+**The islands of React are one download.** On a `hydrate = false` page it waits for the first island that is to live, and then brings the code of every island of the app. On a page React hydrates, island code is in the client entry.
 
 **Broadcast fan-out is a loop under a mutex.** The SSE hub holds one mutex while it offers the frame to every subscriber's channel. Correct and cheap for hundreds of connected clients; it is not a message bus, and at tens of thousands of subscribers you want one.
 
