@@ -67,9 +67,16 @@ In development React warns about mistakes: a missing `key`, `class` for `classNa
 
 This is done in a process of its own, which `borgo dev` starts with the first page, starts again when you save, and ends with the session. It serves nobody and has no port. So the page you look at never waits for it, and nothing it does can reach a page: it shares no variable, no promise and no batch with the server.
 
-**It draws with what the page had.** The server hands it a copy of the request, of what the loaders gave, of the answers to the page's `fetch` calls and of the answers to its questions of permission. A call gets the answer it had, and nothing is sent, not even a `GET`.
+**It draws with what the page had.** The server hands it a copy of the request, of what the loaders gave, of the answers to the page's `fetch` calls and of the answers to its questions of permission. A `fetch` gets the answer it had, and is not sent again.
 
-**It can change nothing.** Your app is loaded there a second time, so what a module does at its top runs there too. A file it writes, a connection it opens or a program it starts goes nowhere, and a SQLite database can only be read. An addon in machine code is the one thing borgo cannot hold back.
+**It adds nothing to what your app does.** Your app is loaded there a second time, so what a module does at its top runs there too, and so does the `preload` of your `bunfig.toml`. In development that is nothing new: `borgo dev` loads every module again each time you save. But this process adds no mail, no request and no write: everything Bun has built in for that is taken away before the first file of your app. A request is not sent, by `fetch`, `node:http`, `undici`, `node-fetch` or `ws`. A file is not written, a connection is not opened, a program is not started, and a SQLite database can only be read.
+
+What borgo cannot hold back there:
+
+- an addon in machine code (`.node`, or an extension of SQLite), such as the engine of some database clients. If yours writes while a page is drawn or a module loads, it writes once more;
+- a `fetch` imported from `"bun"` that is given a `proxy` or a `unix` socket of its own, and the browser that a `WebView` imported from `"bun"` starts, which can then go nowhere.
+
+If your app has one of these and it matters, turn the second drawing off (below).
 
 Some pages have no second drawing. Then you do not see React's warnings for them. `borgo dev` says why, once, and not again after you save a file:
 
@@ -77,8 +84,8 @@ Some pages have no second drawing. Then you do not see React's warnings for them
 - the page reads the answer of a `fetch` as a stream (`res.body`), cancels it, or does not wait for it;
 - the page and its answers are more than 4 MB;
 - a component asks there for something the page had not asked for. This is the case when your module keeps an answer from an earlier page: the other process does not have it;
-- a component writes, connects or starts something while it is drawn;
-- it takes more than six seconds, or it throws there.
+- a component writes, connects or starts something while it is drawn, or calls a server with another client than `fetch`;
+- it takes more than six seconds, or it throws there. The terminal says what kind of error it was and not its text, which may hold something of a visitor's.
 
 A component that does one of the last three costs a process. After two, borgo leaves that page alone until you save. If your app cannot be loaded a second time at all, there is no second drawing, and the terminal says so.
 
