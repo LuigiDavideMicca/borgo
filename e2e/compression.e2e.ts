@@ -41,7 +41,7 @@ test("client entry serves the precompressed brotli sibling", async ({ request })
 
 test("hashed chunks arrive compressed, immutable and byte-identical", async ({ request }) => {
   // of this build: a chunk an older one left in the folder is served, and not for a year
-  const built = readFileSync(join("examples", "tasks", ".borgo", "build-output.json"), "utf8");
+  const built: string[] = JSON.parse(readFileSync(join("examples", "tasks", ".borgo", "build-output.json"), "utf8")).files;
   const chunk = readdirSync(assetsDir)
     .filter((f) => /-[a-z0-9]{8}\.js$/.test(f) && built.includes(f))
     .sort((a, b) => statSync(join(assetsDir, b)).size - statSync(join(assetsDir, a)).size)[0];
