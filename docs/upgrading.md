@@ -196,7 +196,7 @@ Not breaks, and nothing to do for them:
 - **`borgo upgrade --confirm <step>` writes `borgo-upgrade.json`** in the app root, a file to commit: which of the steps no file can show - a key set on the host, a migration run - somebody has done.
 - **A new entry, `borgo-framework/client`**: [the calls behind the hooks with no React](client-entries.md#borgo-without-react-borgo-frameworkclient), for a custom element or an entry of `client/`. Nothing moves for an existing import: the root entry hands on the same functions. And a call of `api()` that leaves out what its route needs is told what, in the names `tsc` quotes.
 - **An entry of `client/` may export `onPage`**, [and is then called with each page it is on](client-entries.md#an-entry-that-stays-onpage). One of 1.x that happens to export that name is called now, once per document: rename the export.
-- **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.48 MB to about 0.97 MB.
+- **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.47 MB to about 2.2 MB, the engine included.
 - **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
 - **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.
 
