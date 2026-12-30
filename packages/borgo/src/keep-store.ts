@@ -2,9 +2,26 @@
 // was purged (docs/design/component-cache.md, purgelog.go). Two bounded
 // things: how much is held, and by whom.
 
+import type { KeptIslands } from "./island-server";
+
+// what stands between two pieces of html, and is put there anew in each document
+export type Hole =
+  // a client component: its props as text, and what the elements around it ask of its own
+  | { type: unknown; props: string; fmt: object }
+  // an island of another framework
+  | { island: { put: (watch: any, text: (said: string) => string) => unknown; chars: number }; fmt: object };
+
 export type Copy = {
-  /** The html between the places of its ids. */
-  html: readonly string[];
+  /** The html, cut where one of the holes is, and each piece of it at the places of its ids. */
+  html: readonly (readonly string[])[];
+  /** One less than the pieces. */
+  holes: readonly Hole[];
+  /** How many React islands are in the html. */
+  islands: number;
+  /** What their markers say for the key of a page, and the row of each. */
+  told?: KeptIslands | null;
+  /** What stands where an id goes in the text of an island. */
+  token: string;
   /** Whose it is: "" in an app without tenants. */
   tenant: string;
   name: string;
@@ -69,13 +86,18 @@ export class KeepStore {
   set(key: string, copy: Copy): void {
     this.delete(key);
     // (a piece is an object of its own beside its letters)
-    const pieces = copy.html.length * 64;
+    const pieces = copy.html.reduce((sum, one) => sum + one.length * 64, 0) + copy.holes.length * 256;
     let chars = key.length;
     let wide = false;
-    for (const piece of copy.html) {
-      chars += piece.length;
-      wide ||= /[^\x00-\xff]/.test(piece);
+    for (const pieces of copy.html) {
+      for (const piece of pieces) {
+        chars += piece.length;
+        wide ||= /[^\x00-\xff]/.test(piece);
+      }
     }
+    // (an island's words are not looked at: as wide as they can be)
+    for (const hole of copy.holes) chars += "island" in hole ? hole.island.chars * 2 : hole.props.length * 2;
+    for (const [id, row] of copy.told?.rows ?? []) chars += (id.length + row.length) * 2;
     // what a string weighs in memory, and about what the rest of an entry does
     const bytes = chars * (wide ? 2 : 1) + pieces + 512;
     if (bytes > this.each || (this.most > 0 && bytes > this.most)) return;

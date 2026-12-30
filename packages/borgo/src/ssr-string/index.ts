@@ -41,6 +41,7 @@ const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 // layers: how the renderer is told that a page is server components with client roots in it (engine.js)
 // noClient: the page sends no client code that could render a part of it (hydrate = false)
+// complete: nothing of it is sent before it is all there, so a part that waits is waited for
 // onRefused: the renderer met something it does not take after the shell had been sent, and says so at that moment
 // handBack: asked when the page is react-dom/server's and not the renderer's - it is still loading, it is off, the
 //   route is denied, or it has just refused this page. What it returns is rendered in place of the element, and
@@ -52,6 +53,7 @@ type Init = {
   onError: (error: unknown) => void;
   layers?: { ref: (type: unknown) => string | undefined; plain: true };
   noClient?: boolean;
+  complete?: boolean;
   identifierPrefix?: string;
   onRefused?: (reason: string) => void;
   handBack?: (why: HandBack) => { element: unknown; body: (rendered: Rendered) => Rendered } | undefined;

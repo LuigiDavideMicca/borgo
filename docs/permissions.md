@@ -182,7 +182,7 @@ export async function loader({ params, can }: LoaderContext) {
 }
 ```
 
-**In a part that streams** after the page's headers have left, a status can no longer be changed: there the answer is `false`, and logged.
+**In a part that streams** after the page's headers have left, a status can no longer be changed: there the answer is `false`, and logged. A [live part](kept-components.md) of a kept page shows its fallback instead.
 
 In a Go handler `borgo.Can` has only yes and no. One that answers a refusal by itself asks with `Decide`, or puts `permit=` on the route:
 

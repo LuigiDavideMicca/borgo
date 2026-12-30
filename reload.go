@@ -298,8 +298,47 @@ func (b *frontBuilds) serve(g *servedBuild) {
 	frontIsrMu.Unlock()
 	if old != nil {
 		close(old.gone)
+		go g.follow(old, b.current.Load)
 	}
 }
+
+// follow has what the old build gave a cdn or a mirror as everybody's, and this
+// one does not, dropped there. A render of the old one that is running is
+// private when it ends (invalidatePath); what was past that and still on its
+// way is purged once more when the old build has answered everybody
+func (g *servedBuild) follow(old *servedBuild, serving func() *servedBuild) {
+	if g.policies == nil || g.pages == nil || old.policies == nil {
+		return
+	}
+	was := old.policies.current.Load()
+	for was != nil && serving() == g {
+		is, ok := g.policies.routes()
+		if !ok {
+			time.Sleep(policyRetryAfter)
+			continue
+		}
+		paths := noLongerShared(was.entries, is.entries)
+		if old.pages != nil {
+			for _, path := range paths {
+				old.pages.invalidatePath(path)
+			}
+		}
+		busy := !old.idle()
+		g.pages.newTable(was.entries, is.entries)
+		if len(paths) == 0 || !busy {
+			return
+		}
+		for !old.idle() {
+			time.Sleep(reloadDrainLook)
+		}
+		for _, path := range everybodysPurges(paths) {
+			purgeOfTable(path)
+		}
+		return
+	}
+}
+
+const reloadDrainLook = 200 * time.Millisecond
 
 // reloadOrder is what borgo start says of the processes it has started
 type reloadOrder struct {

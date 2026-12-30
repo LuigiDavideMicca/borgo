@@ -28,6 +28,7 @@ import {
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
+  readBuildWord,
   readModulePreloads,
   reportBuildFailure,
 } from "./build";
@@ -51,6 +52,7 @@ import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
 import { routeCsp } from "./csp";
+import type { LiveAsk } from "./live-server";
 import { checkPackagePageCsp, packagesRuntime } from "./packages-runtime";
 import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, siteOrigin, weakOrigin } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
@@ -91,6 +93,7 @@ import {
   NONCE_SLOT,
   prepareShell,
   escapeHtml,
+  renderLive,
   renderPage as renderDocument,
   createSecurity,
   resolveSwitches,
@@ -98,11 +101,15 @@ import {
   internalKeyRejects,
   INTERNAL_KEY_HEADER,
   SHARED_RENDER_HEADER,
+  LIVE_HEADER,
+  LIVE_ADDED_HEADER,
+  UNKEPT_HEADER,
   STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
   pageAddress,
   pageParts,
+  readBodyWithin,
   withCookies,
   sessionFrom,
   localsFrom,
@@ -1025,8 +1032,10 @@ export async function serve({
 
   // the browser's cookies go to go, so handlers see the session during ssr
   // and actions; set-cookie headers coming back are forwarded to the browser
-  const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void) => {
+  const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void, told?: (call: string, res: Response) => void) => {
     const scope = asker();
+    // the copy everybody is served, in an app with live components: go says what its handlers read
+    const watched = keeping?.watches && Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
     const heard = scope
       ? (cookies: string[]) => {
           scope.changed(cookies);
@@ -1034,13 +1043,18 @@ export async function serve({
         }
       : onSetCookie;
     const answered = (method: string, res: Response) => {
+      if (watched || told) {
+        const call = `${method} ${new URL(res.url || api).pathname}`;
+        if (watched) keeping!.heard(req, call, res);
+        told?.(call, res);
+      }
       if (res.headers.has(PRIVATE_RENDER_HEADER)) {
         scope?.heard();
         heardAsked.add(req);
         if (req.headers.get(STRICT_RENDER_HEADER) === "1") console.error(`  ${c.red(g.err)} ${new URL(req.url).pathname}: ${method} ${new URL(res.url || api).pathname}, which it calls, asks for a permission`);
       }
     };
-    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries, answered, {
+    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render), ...(watched ? keeping!.asFill : {}) }, req.headers.get("cookie"), heard, apiRetries, answered, {
       page: pageAddress(req, Boolean(render)),
       // counted as it leaves and again when it is over: one that was given up
       // on may have been carried out
@@ -1054,6 +1068,9 @@ export async function serve({
     if (answer instanceof Response) appResponse();
     return answer;
   };
+  // the shared renders whose loaders read the session, and the pages it was said of
+  const sessionInCopy = new WeakSet<Request>();
+  const sessionSaid = new Set<string>();
   const loaders = routeLoaders({
     apiUrl,
     serverError,
@@ -1066,6 +1083,9 @@ export async function serve({
     themeFor,
     siteFor,
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
+    verdictFirst: (req, route) => verdictFirst(req, route),
+    sharedRead: (req) => (keeping?.watches ? (what) => keeping.read(req, what) : null),
+    sharedSession: (req) => void sessionInCopy.add(req),
     told: (req) => navigation?.told(req) ?? req,
     permissionsFor,
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
@@ -1186,6 +1206,8 @@ export async function serve({
   // borgo-framework/keep, in an app that imports it: every page is loaded by
   // now, and what the app keeps is declared (keep-server.ts)
   const keepSlot = (globalThis as Record<symbol, unknown>)[Symbol.for("borgo.keep")] as import("./keep").KeepSlot | undefined;
+  // which build this process drew a kept page with, and draws its parts with
+  const builtAs = keepSlot ? readBuildWord() : "";
   if (keepSlot || permission.used) {
     contexts.follow(true);
     const why = await contexts.ready();
@@ -1197,7 +1219,7 @@ export async function serve({
     const copies = reactCopies(process.cwd());
     if (copies.length) console.error(`borgo: ${copiesSaid(copies)}. Install one react for all (borgo doctor) [BORGO_E4213]`);
   }
-  const keeping = keepSlot
+  const keeping: import("./keep-server").KeepServer | null = keepSlot
     ? (await import("./keep-server")).keepServer(keepSlot, {
         asked: rendererSwitches().islandScopeBuild,
         React,
@@ -1218,6 +1240,8 @@ export async function serve({
         again: () => second?.thrownAway === true,
         permissionsFor,
         origin: headOrigin,
+        report: (error, req) => reportServerError(error, { request: req }),
+        build: builtAs,
       })
     : null;
   // borgo dev's page inspector (dev-inspect.ts): what a build would keep of a
@@ -1292,6 +1316,7 @@ export async function serve({
               },
             }
           : {}),
+        ...(shared && keeping?.watches && route.module.hydrate === false ? { ending: keeping.ending } : {}),
         renderToStream: async (element, init) => {
           // (never of an action's answer, nor of a copy somebody keeps)
           const compares = req.method === "GET" && !shared ? second : null;
@@ -1354,7 +1379,8 @@ export async function serve({
               await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
               layers = { ...layers, ...made() };
             }
-            init = { ...init, noClient: true, ...(owner ? { owner } : {}), ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
+            // (the copy that is cut into pieces is read whole before any of it is sent: what waits in it may be waited for)
+            init = { ...init, noClient: true, ...(shared && keeping?.watches ? { complete: true } : {}), ...(owner ? { owner } : {}), ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
             const draw = () => renderPageStream(element, init, route.file);
             if (!compares) return pageStream((await draw()) as never, pathNeedles, rendered(route.file));
             const { Island } = await import("./index");
@@ -1432,7 +1458,7 @@ export async function serve({
     draws.begin(async ({ at, file, params, status, extra, request }) => {
       const route = at === "404" ? notFound : at === "500" ? serverError : routes[at];
       if (!route || `pages/${route.file}` !== file) throw new Error("the app was built again");
-      const res = await asOneRequest((req) => renderPage(req, route, params as RouteParamValues, status, extra))(new Request(request.url, request));
+      const res = await (keeping?.around ?? ((page) => page))(asOneRequest((req) => renderPage(req, route, params as RouteParamValues, status, extra)))(new Request(request.url, request));
       await res.body?.cancel();
     });
     return undefined as never;
@@ -1474,6 +1500,16 @@ export async function serve({
   // one copy per site, language and theme, for every address no route answers
   const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw), notFound ? routeGuards(notFound).length > 0 : false);
   if (kept404) policyTable.push(kept404);
+  // Pages whose guards are asked for each visitor, ahead of the copy that is
+  // kept: that copy is drawn without them, for whoever they let in
+  const keptBehind = new Set(policyTable.filter((entry) => entry.guarded).map((entry) => entry.pattern));
+  const verdictFirst = (req: Request, route: Route): boolean =>
+    keptBehind.size > 0 && Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1" && keptBehind.has(route.pattern) && !new URL(req.url).searchParams.has("__borgo");
+  // (middleware.ts would decide of nobody: it is asked with the parts, for who asks)
+  const copyBehind = (req: Request, url: URL): boolean => {
+    const page = keptBehind.size > 0 ? matchPage(url.pathname) : null;
+    return page !== null && verdictFirst(req, page.route);
+  };
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
   // own of that shape would be dropped with a site it is not of. A page that
   // is not cached has no copy to drop, and may have a tags of its own
@@ -1599,7 +1635,7 @@ export async function serve({
     }
 
     let pathname = url.pathname;
-    if (pageMw) {
+    if (pageMw && !copyBehind(req, url)) {
       const told = nav?.told(req) ?? req;
       const decision = await decidePage(pageMw, told, told === req ? url : new URL(told.url), {
         session: sessionFrom(req, render),
@@ -1610,6 +1646,8 @@ export async function serve({
       if (decision.kind === "respond" && nav) return nav.respond(req, ofTheApp(decision.response));
       if (decision.kind === "respond") return answerForDoor(req, url, ofTheApp(decision.response), sendJson);
       pathname = decision.pathname;
+      // another page than the one that is kept under this address: drawn whole
+      if (pathname !== url.pathname && partsAsked.has(req)) return notThisPage();
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
     }
 
@@ -1689,6 +1727,8 @@ export async function serve({
       }
       if (wantsProps) return sendJson(req, { notFound: true }, { status: 404 });
       if (nav) return navigationNotFound(nav, req, url, []);
+      const parts = partsAsked.get(req);
+      if (parts) return notFound ? answerParts(req, notFound, {}, parts) : notThisPage();
       if (notFound && req.headers.get(STRICT_RENDER_HEADER) === "1") return keptRender(req, notFound, {}, 404, false);
       if (notFound) return renderPage(req, notFound, {}, 404);
       return new Response("not found", { status: 404 });
@@ -1739,6 +1779,8 @@ export async function serve({
     // (2.0) and a slot whose loader failed is a 200 as well, with the slot's
     // error state in it: marked the same way. borgo export asks the same of
     // its own renders, which are nobody's shared copy
+    const parts = partsAsked.get(req);
+    if (parts) return answerParts(req, matched.route, matched.params, parts);
     const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
     const keeps = shared || req.headers.get(STRICT_RENDER_HEADER) === "1";
     if (keeps) return keptRender(req, matched.route, matched.params, 200, shared);
@@ -1770,17 +1812,66 @@ export async function serve({
     const slot = slotFailureOf(req);
     if (failed?.errored) headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
     else if (slot) headers.set(RENDER_ERRORED_HEADER, slot);
+    const framed = shared && keeping?.watches ? keeping.frame(new TextDecoder().decode(body), verdictFirst(req, route)) : null;
     keeping?.seal(headers);
-    return new Response(body, { status: res.status, headers });
+    // nothing leaks, and the page is not what its author sees when signed in. One that ends in a redirect,
+    // or is not kept for another reason, is said by who does not keep it
+    if (shared && !framed && res.status === 200 && sessionInCopy.has(req) && !headers.has(UNKEPT_HEADER) && !headers.has(PRIVATE_RENDER_HEADER) && !sessionSaid.has(route.file)) {
+      sessionSaid.add(route.file);
+      console.error(`  ${c.red(g.err)} pages/${route.file} read the session while rendering the copy the cache shares with every visitor, or copied the whole context of its loader, session and all: nobody is signed in there, so whoever is may see the page of who is not. Read it in a live component (borgo-framework/keep), or in the browser, or drop revalidate from the page [BORGO_E4216]`);
+    }
+    if (!framed) return new Response(body, { status: res.status, headers });
+    const head = new TextEncoder().encode(framed.head);
+    headers.set(LIVE_HEADER, String(head.length));
+    headers.delete("Content-Length");
+    return new Response(Buffer.concat([head, new TextEncoder().encode(framed.html)]), { status: res.status, headers });
+  }
+
+  // the parts of a kept page, asked for by the front for the visitor of a request
+  const LIVE_ASK_LIMIT = 16 << 20;
+  const partsAsked = new WeakMap<Request, LiveAsk & { build: string }>();
+  // (outside of everything that knows a request: what is asked for is the page at this address, as its visitor asks for it)
+  const withParts = (page: (req: Request) => Promise<Response>) => async (req: Request) => {
+    if (!render || !req.headers.has(LIVE_HEADER) || internalKeyRejects(req, switches.internalKey)) return page(req);
+    const headers = new Headers(req.headers);
+    for (const name of [LIVE_HEADER, SHARED_RENDER_HEADER, "content-length", "content-type"]) headers.delete(name);
+    // (what the front was given with the copy, which has a size it is not kept over)
+    const said = req.body && (await readBodyWithin(req.body, LIVE_ASK_LIMIT));
+    const ask = said ? keeping!.asked(new TextDecoder().decode(said)) : null;
+    if (!ask || ask.build !== builtAs) return notThisBuild();
+    const own = new Request(req.url, { headers, signal: req.signal });
+    partsAsked.set(own, ask);
+    return page(own);
+  };
+  // two answers, and the front does two things: this visitor's page is another, and the copy stays
+  // for the rest; or the copy is of no use to anybody here, and goes
+  const notTheParts = (why: "no" | "old") => new Response(null, { status: 409, headers: { [LIVE_HEADER]: why, "Cache-Control": "private, no-store" } });
+  const notThisPage = () => notTheParts("no");
+  const notThisBuild = () => notTheParts("old");
+  async function answerParts(req: Request, route: Route, params: RouteParamValues, ask: LiveAsk & { build: string }): Promise<Response> {
+    if (!keeping) return notThisBuild();
+    // the page's guards, and its layouts', as they run in front of it: what
+    // they answer is the answer, and the front has sent nothing yet
+    const cookies: string[] = [];
+    const refused = await loaders.askGuards(req, route, params, (more) => cookies.push(...more));
+    if (refused) return withCookies(refused, cookies);
+    // (what is asked of the visitor from here on is asked after the headers, by parts that have a fallback)
+    asker()?.late(true);
+    const table = await boundaryPages.get(route.file)?.table();
+    keeping.page(route, table);
+    const nav = navigation && entriesStay(routeScripts(route), clientEntries) ? { nav: () => navigation.forTab(req, route), ...(navigation.runtime ? { navEntry: `${switches.assetOrigin}/assets/${navigation.runtime}` } : {}) } : {};
+    const options = { ...renderOptions, ...nav, redactText: (text: string) => redactLocalPathText(text, pathNeedles, rendered(route.file)) };
+    return withCookies(renderLive(req, route, params, options, ask, keeping.part), cookies);
   }
 
   // the go front asks this to report the render service as reachable; it
   // stays out of the request log, as it always did
   const bootTime = Date.now();
+  // (and which boot answers, for a front that no page tells: renderClient.look)
   const healthz = () =>
     Response.json(
       { status: "ok", uptime: (Date.now() - bootTime) / 1000 },
-      dev && bundleMs !== null ? { headers: { [BUNDLE_MS_HEADER]: String(Math.round(bundleMs)) } } : undefined,
+      { headers: { ...(render ? { [BOOT_HEADER]: String(bootStamp) } : {}), ...(dev && bundleMs !== null ? { [BUNDLE_MS_HEADER]: String(Math.round(bundleMs)) } : {}) } },
     );
 
   function logRequest(req: Request, path: string, status: number, ms: number) {
@@ -1842,7 +1933,7 @@ export async function serve({
         }),
       );
     },
-    fetch: withRoutes((keeping?.around ?? ((page) => page))(asOneRequest(async (req) => {
+    fetch: withRoutes((keeping?.watches ? withParts : (page: (req: Request) => Promise<Response>) => page)((keeping?.around ?? ((page) => page))(asOneRequest(async (req) => {
       const t0 = performance.now();
       const url = new URL(req.url);
       // render mode: before the path is even looked at. a request without
@@ -1851,6 +1942,8 @@ export async function serve({
       if (render && internalKeyRejects(req, switches.internalKey)) {
         return proofAnswer(req, url.pathname, switches.internalKey, bootStamp, server.port) ?? new Response("forbidden", { status: 403 });
       }
+      // a question for live parts (withParts has taken those it answers): this build has none, and it is no post to a page
+      if (render && req.method === "POST" && req.headers.has(LIVE_HEADER)) return notThisBuild();
       // read, and nobody's to see: a loader that hands the headers of its
       // request on would hand on the key of both halves
       if (render) req.headers.delete(INTERNAL_KEY_HEADER);
@@ -1953,6 +2046,8 @@ export async function serve({
         if (added) {
           response = new Response(response.body, response);
           for (const [name, value] of Object.entries(added)) if (!nav || nav.mayAdd(name)) response.headers.set(name, value);
+          // the front puts them on the page it keeps, and has to know which they are
+          if (partsAsked.has(req) && response.headers.has(LIVE_HEADER)) response.headers.set(LIVE_ADDED_HEADER, Object.keys(added).join(","));
         }
       } catch (error) {
         // the client is already gone: building the 500 document (loader, api
@@ -2007,7 +2102,7 @@ export async function serve({
       asker()?.seal(response);
       if (heardAsked.has(req)) sealPrivate(response);
       return secure(response);
-    }))),
+    })))),
   })));
   // the name must go on leading here: a render service whose socket somebody
   // else bound over is reachable by nobody, and ends instead of looking healthy

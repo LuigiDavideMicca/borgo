@@ -1,7 +1,8 @@
-// `import { keep } from "borgo-framework/keep"`: a server component whose
-// output is kept and used again (docs/design/component-cache.md). For the
-// server pages of BORGO_ENGINE=2, and for nothing a browser is sent
-// (BORGO_E4212). The server's half is keep-server.ts, loaded when this is.
+// `import { keep, live } from "borgo-framework/keep"`: a server component whose
+// output is kept and used again, and one that is drawn for each visitor on a
+// page that is kept (docs/design/component-cache.md). For the server pages of
+// BORGO_ENGINE=2, and for nothing a browser is sent (BORGO_E4212). The server's
+// half is keep-server.ts and live-server.ts, loaded when this is.
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ReactNode } from "react";
 import { ignoreStore } from "./keep-watch";
@@ -41,14 +42,27 @@ export type Kept = {
   per: ReadonlySet<KeepPer>;
   draw: (props: any, context: any) => ReactNode;
 };
-export type KeepSlot = { declared: Map<string, Kept>; host: { draw(kept: Kept, props: object): ReactNode } | null };
+/** What a live component is given besides its props: all of its visitor's, but the page's own params and request. */
+export type LiveContext = Pick<LoaderContext, "api" | "once" | "session" | "locals" | "country" | "lang" | "t" | "theme" | "site" | "can" | "canEach" | "denied"> & TenantFact;
+export type Live = { name: string; file: string; fallback: ReactNode; draw: (props: any, context: any) => ReactNode | Promise<ReactNode> };
+export type KeepSlot = {
+  declared: Map<string, Kept>;
+  lives: Map<string, Live>;
+  host: { draw(kept: Kept, props: object): ReactNode; live(one: Live, props: object): ReactNode } | null;
+};
 
 const SLOT = Symbol.for("borgo.keep");
 /** Null in an app where nothing imports this file: the server asks this and nothing else. */
-const slot = ((globalThis as { [SLOT]?: KeepSlot })[SLOT] ??= { declared: new Map(), host: null });
+const slot = ((globalThis as { [SLOT]?: KeepSlot })[SLOT] ??= { declared: new Map(), lives: new Map(), host: null });
 
 const PER: readonly string[] = ["visitor", "language", "theme"];
-const wrong = (name: string, what: string) => new Error(`keep(${JSON.stringify(name)}): ${what} [BORGO_E4211]`);
+const wrong = (name: string, what: string, by = "keep") => new Error(`${by}(${JSON.stringify(name)}): ${what} [BORGO_E4211]`);
+function claimed(name: string, by: string): void {
+  if (typeof name !== "string" || !/^[A-Za-z0-9][\w.\/-]{0,63}$/.test(name)) throw wrong(String(name).slice(0, 80), "a name is letters, digits, _ . / and -, 64 at most", by);
+  if (slot.host) throw wrong(name, "called while requests are being answered: it could hold on to one of them. Call it at the top of a module the pages import", by);
+  const other = slot.declared.get(name) ?? slot.lives.get(name);
+  if (other) throw wrong(name, `the name is taken by another in ${other.file || "another module"}, and it is ${by === "keep" ? "in the key of" : "what is asked for by"} both`, by);
+}
 
 // the module that called keep, as the stack says it
 function calledFrom(): string {
@@ -82,9 +96,7 @@ export function keep<P extends object, const K extends KeepPer = never>(
   options: KeepOptions<P, K>,
   component: (props: P, context: KeepContext<K>) => ReactNode | Promise<ReactNode>,
 ): (props: P) => ReactNode {
-  if (typeof name !== "string" || !/^[A-Za-z0-9][\w.\/-]{0,63}$/.test(name)) throw wrong(String(name).slice(0, 80), "a name is letters, digits, _ . / and -, 64 at most");
-  if (slot.host) throw wrong(name, "called while requests are being answered: it could hold on to one of them. Call it at the top of a module the pages import");
-  if (slot.declared.has(name)) throw wrong(name, `the name is taken by another in ${slot.declared.get(name)!.file || "another module"}, and it is in the key of both`);
+  claimed(name, "keep");
   const { revalidate, tags, per = [], can } = options;
   if (revalidate !== "manual" && !(typeof revalidate === "number" && Number.isFinite(revalidate) && revalidate > 0)) throw wrong(name, 'revalidate is a positive number of seconds, or "manual"');
   const unknown = per.find((one) => !PER.includes(one));
@@ -102,6 +114,36 @@ export function keep<P extends object, const K extends KeepPer = never>(
     return slot.host.draw(kept, props);
   };
   return Object.defineProperty(drawn, "name", { value: `keep(${name})` });
+}
+
+/**
+ * A server component that is drawn for each visitor, also where the page it
+ * stands on is kept (`export const revalidate`): the front sends the kept page
+ * at once and asks for this alone. It may read the session, a permission, the
+ * api as its visitor. On a page that is not kept it is a component like any
+ * other.
+ *
+ *     export const UserMenu = live(
+ *       "user-menu",
+ *       { fallback: <a href="/login">Sign in</a> },
+ *       (_: object, { session }) => (session ? <a href="/me">{session.name}</a> : <a href="/login">Sign in</a>),
+ *     );
+ *
+ * `fallback` is part of the kept page: it is what a visitor sees when the
+ * component is slow, for as long as it is, and when it failed. The answer has
+ * begun by then, so the component cannot redirect or set a cookie: a guard can.
+ */
+export function live<P extends object>(name: string, options: { fallback: ReactNode }, component: (props: P, context: LiveContext) => ReactNode | Promise<ReactNode>): (props: P) => ReactNode {
+  claimed(name, "live");
+  if (!options || !("fallback" in options)) throw wrong(name, "says no fallback: what stands in its place when it is slow, or fails. null is nothing", "live");
+  if (typeof component !== "function") throw wrong(name, "the third argument is the component", "live");
+  const one: Live = { name, file: calledFrom(), fallback: options.fallback, draw: component as Live["draw"] };
+  slot.lives.set(name, one);
+  const drawn = (props: P): ReactNode => {
+    if (!slot.host) throw wrong(name, "drawn outside borgo's server, where there is nobody to draw it for", "live");
+    return slot.host.live(one, props);
+  };
+  return Object.defineProperty(drawn, "name", { value: `live(${name})` });
 }
 
 export const areTags = (tags: unknown): tags is string[] => Array.isArray(tags) && tags.every((tag) => typeof tag === "string" && tag.trim() !== "");

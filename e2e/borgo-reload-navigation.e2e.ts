@@ -11,7 +11,7 @@ const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
 const port = process.env.BORGO_E2E_RELOAD_NAV_PORT ?? "3518";
 const base = `http://127.0.0.1:${port}`;
-const env = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: port, SESSION_SECRET: "reload-secret-0123456789abcdef0123", BORGO_ENGINE: "2", BORGO_NAVIGATION: "1", BORGO_RENDER_PROCESSES: "2" };
+const env = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: port, API_PORT: String(Number(port) + 500), SESSION_SECRET: "reload-secret-0123456789abcdef0123", BORGO_ENGINE: "2", BORGO_NAVIGATION: "1", BORGO_RENDER_PROCESSES: "2" };
 let dir = "";
 let server: ChildProcess | null = null;
 

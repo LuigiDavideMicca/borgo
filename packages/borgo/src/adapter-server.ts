@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { createElement as CreateElement, use as Use, useContext as UseContext, useId as UseId } from "react";
-import { markerOf, refuseNotData, type DrawnIsland, type IslandWatch } from "./adapter-islands";
+import { markerOf, refuseNotData, type DrawnIsland, type HeldIsland, type IslandWatch } from "./adapter-islands";
 import { csrfRuntime } from "./internal";
 import { IslandIds, oneRow, rowJson, type PageIslands } from "./island-server";
 
@@ -77,6 +77,16 @@ export class DocumentIslands {
   row(id: string, name: string, client: string, props: string) {
     this.page?.row(id, name, client, props);
   }
+  // what a page that is kept knows of them, beside their rows, and the same page when parts of it are drawn for a visitor (live-server.ts)
+  state(): object | null {
+    return this.any ? { css: [...this.css] } : null;
+  }
+  resume(kept: unknown) {
+    this.early = false;
+    if (!kept) return;
+    this.any = true;
+    for (const name of (kept as { css: string[] }).css) this.css.add(name);
+  }
   // for <head>, which leaves now: what is drawn from here on brings its own
   headHtml(nonceAttr: string, redact: (text: string) => string): string {
     this.early = false;
@@ -103,7 +113,7 @@ export class AnswerIslands {
   private drawn = new Map<string, { name: string; row: string; react?: true } | null>();
   private ids = new IslandIds();
   private next = (place?: string) => this.ids.next(place);
-  private keep = (react?: true) => (id: string, name: string, client: string, props: string) => oneRow(this.drawn, id, name, { name, row: rowJson(id, name, client, props), react });
+  private keep = (react?: true) => (id: string, name: string, client: string, props: string) => oneRow(this.drawn, id, { name, row: rowJson(id, name, client, props), react });
   readonly watch: IslandWatch = Object.assign(() => {}, {
     react: { key: null, next: this.next, row: this.keep(true) },
     adapter: {
@@ -172,7 +182,7 @@ export function adapterServerElement(
     ids.set(given, id);
     refuseNotData(name, props);
     const json = JSON.stringify(props ?? {});
-    let drawn: { html: string; head?: string } = { html: "" };
+    let drawn: { html: string; head?: string; failed?: true } = { html: "" };
     if (marker["data-borgo-client"] !== "only") {
       let asked = waiting.get(given);
       if (!asked) {
@@ -180,16 +190,24 @@ export function adapterServerElement(
           // what the browser will read, and nothing the page still holds
           const made = renders[name]!(JSON.parse(json), { id, warn: warned(name) });
           if (typeof (made as Promise<unknown>).then !== "function") drawn = made as typeof drawn;
-          else waiting.set(given, (asked = (made as Promise<typeof drawn>).catch((error) => (options.failed(name, error), { html: "" }))));
+          else waiting.set(given, (asked = (made as Promise<typeof drawn>).catch((error) => (options.failed(name, error), { html: "", failed: true as const }))));
         } catch (error) {
           options.failed(name, error);
+          drawn.failed = true;
         }
       }
       if (asked) drawn = use(asked);
     }
+    const put: HeldIsland["put"] = (watch, text) => placed(watch, marker, name, text(id), text(json), { html: text(drawn.html), head: text(drawn.head ?? "") });
+    if (watch?.held) return watch.held({ put, chars: drawn.html.length + (drawn.head?.length ?? 0) + json.length, failed: drawn.failed === true }) as never;
+    return put(watch, (said) => said) as never;
+  }
+
+  // the island in its document, which is told what it brings
+  function placed(watch: IslandWatch | null, marker: Record<string, string>, name: string, id: string, json: string, drawn: { html: string; head: string }) {
     const files = index.islands[name]!;
     watch?.adapter?.row(id, name, marker["data-borgo-client"]!, json);
-    const early = watch?.adapter?.drawn({ css: files.css, js: marker["data-borgo-client"] === "load" || marker["data-borgo-client"] === "only" ? files.js : [], head: drawn.head ?? "" }) ?? true;
+    const early = watch?.adapter?.drawn({ css: files.css, js: marker["data-borgo-client"] === "load" || marker["data-borgo-client"] === "only" ? files.js : [], head: drawn.head }) ?? true;
     // the head has left: the sheet comes in front of what it styles, and holds back the script that shows this part
     const html =
       early || !files.css.length

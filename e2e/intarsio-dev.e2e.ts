@@ -64,6 +64,29 @@ test("a server page that streams is react-dom's, as borgo start has it, and says
   expect(dev.said().match(/BORGO_E4154/g)?.length).toBe(1);
 });
 
+test("a page with live parts is drawn in its place by both, for who asks, and is no difference", async ({ page }) => {
+  const errors = heard(page);
+  const [before, , asked] = await counts();
+  const over = compared(page);
+  await page.goto(`${dev.base}/live`);
+  expect((await over).status()).toBe(204);
+  const html = await text("/live");
+  expect(html).not.toMatch(/nobody yet|not yet|<!--l[0-9a-f]{32}/);
+  await expect(page.getByTestId("hello")).toHaveText([/^for nobody /, /^again nobody /]);
+  // (the kept component beside it is looked at once more; the part is drawn once for each request)
+  await expect(page.getByTestId("late-part")).toContainText(/^late \d+ true/);
+  await expect(async () => {
+    await page.getByTestId("tick").click();
+    await expect(page.getByTestId("tick")).not.toHaveText("tick 5", { timeout: 200 });
+  }).toPass();
+  expect(errors).toEqual([]);
+  // react-dom has drawn the part to its end, in the process that compares: it has said what it had to
+  await expect.poll(() => dev.said()).toMatch(/    at lib\/kept\.tsx:\d+:\d+/);
+  const now = await counts();
+  expect([now[0] - before, now[2] - asked]).toEqual([6, 2]);
+  expect(dev.said()).not.toMatch(/BORGO_E4220|BORGO_E421|pages\/live\.tsx (?:has|is rendered by)|pages\/(?:live|server)\.tsx is not drawn a second time/);
+});
+
 test("what a page writes is written once, and its answer has the cookie it had", async ({ page }) => {
   const [, before] = await counts();
   const over = compared(page);
@@ -216,7 +239,7 @@ const status = (base: string, path: string, headers: Record<string, string>) =>
 for (const [fixture, paths, headers, env, without = []] of [
   ["theme", ["/"], { Cookie: "borgo_theme=dark" }, {}],
   ["i18n-detect", ["/it", "/en"], {}, {}],
-  ["server-pages", ["/", "/plain", "/hydrated"], {}, {}],
+  ["server-pages", ["/", "/plain", "/hydrated", "/kept", "/raw"], {}, {}],
   ["boundaries-pages", ["/s-count", "/s-clone", "/s-twice", "/s-values", "/s-deep", "/s-nested", "/s-heavy", "/r-count", "/r-deep", "/r-nested"], {}, {}],
   ["i18n-never", ["/news", "/inbox"], { "Accept-Language": "it" }, {}],
   ["sites", ["/", "/docs/start"], { Host: "react-smart-state.test" }, { SESSION_SECRET: "sites-e2e-secret-0123456789abcdef" }],
@@ -226,6 +249,8 @@ for (const [fixture, paths, headers, env, without = []] of [
     test.setTimeout(200_000);
     const app = await startDev(fixture, env, () => {}, ["--intarsio"]);
     try {
+      // (startDev asked without the host of `headers`, and an app of tenants refuses that one before it has any page)
+      await expect.poll(() => status(app.base, paths[0]!, headers), { timeout: 60_000 }).not.toBe(503);
       for (const path of paths) expect([path, await status(app.base, path, headers)]).toEqual([path, 200]);
       await new Promise((r) => setTimeout(r, 1_500));
       expect(app.said()).not.toMatch(/BORGO_E4220|BORGO_E4154|BORGO_E4201/);

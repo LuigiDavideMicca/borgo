@@ -733,7 +733,7 @@ function renderNode(node) {
   }
   if (node == null || t === "boolean") return;
   let mark;
-  if (t === "object" && node.$$typeof === REACT_ELEMENT_TYPE && typeof node.type === "function" && (mark = markOf(node.type)) !== 0) {
+  if (t === "object" && node.$$typeof === REACT_ELEMENT_TYPE && typeof node.type === "function" && (mark = markOf(node.type)) !== 0 && mark !== 6) {
     // static segments cannot suspend themselves (their slots have their own renderNode)
     if (mark === 1) { out += node.props.html; lastText = false; }
     else if (mark === 2) runTemplate(node.props.t, node.props.h);
@@ -1164,13 +1164,16 @@ function cache(fn) {
 function RawHtml() { return null; }
 function ServerRegion() { return null; }
 function ClientBound() { return null; }
+//   Placed { fmt, node }     what is drawn anew between two pieces of finished HTML, written as the elements those
+//                            left open ask (keep-server.ts): `fmt` is what layers.hole was told where it stood
+function Placed() { return null; }
 // Which of the renderer's own element types a function is: 1 finished HTML (written RAW from props.html), 2 a
 // template, 3 a slot, 4 a server region, 5 a client root; 0 for every other function. By IDENTITY, with the two
 // functions of static-runtime.js that transformed modules create elements of, and never by a property of the
 // function: a property can be inherited, and a polluted Object.prototype must not turn an app's component into
 // something whose props.html is written unescaped.
 function markOf(type) {
-  return type === StaticHtml || type === RawHtml ? 1 : type === Template ? 2 : type === SlotOut ? 3 : type === ServerRegion ? 4 : type === ClientBound ? 5 : 0;
+  return type === StaticHtml || type === RawHtml ? 1 : type === Template ? 2 : type === SlotOut ? 3 : type === ServerRegion ? 4 : type === ClientBound ? 5 : type === Placed ? 6 : 0;
 }
 function renderRegion(c) {
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
@@ -1500,6 +1503,14 @@ function renderComponent(node, type, props) {
     if (!waiting) renderNode(props.children);
     return;
   }
+  if (layer === 1 && req.hole !== null) {
+    const mark = req.hole(type, props, fmt, curBoundary !== null, fmt.sel === null && fmt.un === null && !req.inHead);
+    if (mark != null) {
+      out += mark;
+      lastText = false;
+      return;
+    }
+  }
   if (layer === 1 && req.page !== null) {
     // (the page between its layouts: a holder in the browser's tree, as a StrictMode of the server is)
     const pn = req.page(type);
@@ -1562,6 +1573,17 @@ function renderComponent(node, type, props) {
     }
     if (mark === 5) {
       renderClient(props);
+      return;
+    }
+    if (mark === 6) {
+      const pFmt = fmt;
+      fmt = props.fmt;
+      try {
+        renderNode(props.node);
+      } finally {
+        fmt = pFmt;
+      }
+      lastText = false;
       return;
     }
     if (type.prototype && type.prototype.isReactComponent) renderClass(node, type, props);
@@ -3154,6 +3176,9 @@ function createRequest(options) {
     // layers.bound(type, props, slot, inside) -> null | { n, props }: a client boundary, hydrated where it stands
     // (renderBound). inside: it stands among the server children of another
     bound: (options && options.layers && options.layers.bound) || null,
+    // layers.hole(type, props, fmt, within a Suspense, whether markup made apart may stand here) -> what is written in
+    // the place of a component of the server layer that is not drawn now (keep-server.ts), or null
+    hole: (options && options.layers && options.layers.hole) || null,
     // layers.place() -> a number among the boundaries for what is no boundary and is in the browser's tree all the
     // same: a Suspense or a StrictMode of the server layer (renderSuspense, renderStrict)
     place: (options && options.layers && options.layers.bound && options.layers.place) || null,
@@ -3287,8 +3312,9 @@ function renderToHtml(element, options) {
    }
    // A page with no client code, and a part of it still waiting: were that part refused after the shell, nobody
    // could render it, and the visitor would keep its fallback. Such a page is react-dom/server's from the start
-   // (when everything is there by the end of the first walk, as above, it is the engine's).
-   if (options && options.noClient && r.blockers === 0 && r.pendingRoot === 0 && r.waits.length === 0) unsupported("a streamed part on a page without client code");
+   // (when everything is there by the end of the first walk, as above, it is the engine's; complete: the caller sends
+   // nothing before it is all there, so nothing is refused after bytes that left).
+   if (options && options.noClient && !options.complete && r.blockers === 0 && r.pendingRoot === 0 && r.waits.length === 0) unsupported("a streamed part on a page without client code");
   } catch (x) {
     // The walk is abandoned: the caller renders the page again with react-dom/server, or answers with an error.
     // Parts of it that wait on a promise must not run when it settles - they would run the app's components, its
@@ -3370,7 +3396,7 @@ function renderToHtml(element, options) {
           return;
         }
         if (r.pendingAll > 0 && options && options.noClient) {
-          if (r.waits.length > 0) return;
+          if (r.waits.length > 0 || options.complete) return;
           retire(r);
           reject(new Unsupported("a streamed part on a page without client code"));
           return;
@@ -3429,5 +3455,5 @@ function internalsShapeOk() {
 
 // what the renderer keeps between requests, for the tests that hold it bounded
 const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, wireWord, around, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, Placed, scoping, renderToHtml, wireWord, around, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
 }

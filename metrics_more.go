@@ -165,12 +165,14 @@ func renderGauges() string {
 	counter("borgo_untrusted_forwarded_requests_total", "requests carrying X-Forwarded-For or Forwarded from a peer, public or private, that is not in BORGO_TRUSTED_PROXIES", untrustedForwarded.total.Load())
 	counter("borgo_ws_handshake_refusals_total", "websocket handshakes answered 429 past BORGO_WS_HANDSHAKES_PER_CLIENT or BORGO_WS_HANDSHAKES_PER_SESSION", wsHandshakes.refused.Load())
 	counter("borgo_ws_refusals_unlogged_total", "refused /ws handshakes whose log line was not written: one a client in 10 s, 10 a second in all", wsRefusals.unlogged.Load())
-	keepMetrics(gauge, counter, func(name, help, label string, values map[string]int64) {
+	labelled := func(name, help, label string, values map[string]int64) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s counter\n", name, help, name)
 		for _, value := range slices.Sorted(maps.Keys(values)) {
 			fmt.Fprintf(&b, "%s{%s=%q} %d\n", name, label, value, values[value])
 		}
-	})
+	}
+	keepMetrics(gauge, counter, labelled)
+	renderLiveMetrics(counter, labelled)
 	navigationDocuments.write(&b)
 	bridgeSkew.write(&b, "borgo_bridge_skew_total", "api calls from a page or a render service whose build has another bridge than this one")
 	counter("borgo_render_refusals_total", "requests answered 503 past BORGO_MAX_RENDERS: pages, and routes written in TypeScript", rendersRefused.Load())

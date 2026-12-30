@@ -27,6 +27,7 @@ What a visitor sees, and what the browser does with it.
 | [Client navigation and hydration](client-navigation.md) | client-side transitions, prefetching, scroll restoration, code splitting, hydration modes, islands |
 | [Mutations from the browser](mutations.md) | `useMutation` and `useShown`: a change on screen before its answer, taken back when it is refused, and the pages it made old read again by tag |
 | [Islands of another framework](adapter-islands.md) | an island written in Svelte, Vue or Solid: drawn by the server, hydrated, styled in the head; writing an adapter. Provisional |
+| [Kept components and live parts](kept-components.md) | `keep`: a server component whose output is used again; `live`: the part of a kept page that is each visitor's, behind a guard too. New in 2.0 |
 | [React Compiler](react-compiler.md) | off unless asked: which components it pays for, by measurement, `borgo compiler` and `react-compiler.json`. Provisional |
 | [Client entries](client-entries.md) | `client/`: scripts that are not React - a Vue, Solid or Svelte widget, plain DOM code - bundled by borgo with the plugins of `client.config.ts`, hashed, under the nonce, on the pages that name them in `scripts` |
 | [Light and dark](theme.md) | `theme.ts`: light, dark or the visitor's system, chosen by the visitor and painted from the first byte with no script in the head; `useTheme()`, `<ThemeToggle />` that works without JavaScript, and a cached page kept in one copy per theme |

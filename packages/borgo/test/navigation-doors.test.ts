@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readNavigation } from "../src/navigation-build";
 import { SECRET } from "./fixtures/doors-app";
@@ -123,7 +123,9 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
         if (answer.body.includes(SECRET) && !document.body.includes(SECRET)) no("a word that is guarded");
         if ([...answer.headers].some(([, value]) => value.includes(SECRET))) no("a word that is guarded, in a header");
         // nothing ran for the answer that did not for the document
-        for (const line of answer.ran) if (!document.ran.includes(line)) no(`${line} ran`);
+        // (where both are refused for want of an answer, how many questions had been asked by then is a matter of time)
+        const refused = undecided.includes(who) && document.status === 503 && answer.status === 503;
+        for (const line of answer.ran) if (!document.ran.includes(line) && !(refused && line.startsWith("decide "))) no(`${line} ran`);
         if (answer.set.join() !== document.set.join()) no("another cookie");
         // nobody else's, whatever the app said of its pages
         const caches = [...answer.headers.keys()].filter((name) => /cdn-cache|surrogate|expires|etag|last-modified|x-borgo-(?:private|page|nav)/.test(name));
@@ -302,7 +304,7 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
     const name = app.dir.split(/[\\/]/).at(-1)!;
     for (const path of ["/s/where", "/s/where-late"]) {
       const [document, answer] = [await ask(path, ""), await nav(path)];
-      expect([path, answer.status, answer.body.includes("x"), document.body.includes(name), answer.body.includes(name)]).toEqual([path, 200, true, false, false]);
+      expect([path, answer.status, answer.body.includes("x"), document.body.includes("redacted"), document.body.includes(name), answer.body.includes(name)]).toEqual([path, 200, true, true, false, false]);
     }
     expect(said((await nav("/s/where-late")).body).map((line) => line[0]).filter((kind) => kind !== "d")).toEqual(["borgo", "n", "w", "z"]);
   });
@@ -320,8 +322,10 @@ describe.skipIf(!canServe)("without BORGO_NAVIGATION the address is a document's
     const some = Object.fromEntries(Object.entries(files).filter(([file]) => !/^pages\/(g|t|l|m|w|p|s|cdn|as|jar|docs|slotted|pub)\//.test(file)));
     const built = await buildApp(some, { BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" });
     try {
-      // (a build of before there was a record of it: with one, a start follows its build)
-      rmSync(join(built.dir, ".borgo/engine.json"));
+      // (a start follows the record of its build: this one's says that it has no navigation)
+      const { recordText } = await import("../src/ssr-string/switches");
+      const words = JSON.parse(readFileSync(join(built.dir, ".borgo/engine.json"), "utf8"));
+      writeFileSync(join(built.dir, ".borgo/engine.json"), recordText({ ...words, BORGO_NAVIGATION: "" })!);
       const app = await startApp(built, { BORGO_NAVIGATION: undefined });
       try {
         const get = async (path: string, headers: Record<string, string> = {}) => {

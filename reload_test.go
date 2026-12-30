@@ -28,7 +28,10 @@ type oneBuild struct {
 	word, boot, key, bridge string
 	// built with BORGO_NAVIGATION
 	navigation bool
-	server     *httptest.Server
+	guards     atomic.Bool
+	// the visitor's cookie chooses the language, which no cdn keys on
+	oneLanguage atomic.Bool
+	server      *httptest.Server
 	// a page under /held waits here, and so does a shared render of /held-copy
 	hold    chan struct{}
 	holding chan string
@@ -58,7 +61,12 @@ func newOneBuild(t *testing.T, word, boot string) *oneBuild {
 			if b.table != nil {
 				b.table()
 			}
-			fmt.Fprintf(w, `{"boot":%s,"navigation":%t,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"]},{"pattern":"/held-copy","seconds":60,"tags":["kept"]}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.navigation, b.bridge, b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
+			table := fmt.Sprintf(`{"boot":%s,"navigation":%t,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"],"guarded":%t},{"pattern":"/held-copy","seconds":60,"tags":["kept"],"guarded":%t}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.navigation, b.bridge, b.guards.Load(), b.guards.Load(), b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
+			if b.oneLanguage.Load() {
+				table, _, _ = strings.Cut(table, `,"i18n"`)
+				table += "}"
+			}
+			io.WriteString(w, table)
 			return
 		}
 		b.renders.Add(1)
@@ -125,7 +133,7 @@ func aFrontOf(t *testing.T, first *oneBuild, id string) (*frontBuilds, *httptest
 		t.Fatal(err)
 	}
 	api := apiUnderTest()
-	b := &frontBuilds{api: api, key: testInternalKey, timeout: 10 * time.Second}
+	b := &frontBuilds{api: api, key: testInternalKey, timeout: 10 * time.Second, opts: frontOptions{cdn: true, security: &securityConfig{cdn: true}}}
 	u, _ := url.Parse(first.server.URL)
 	g := &servedBuild{id: id, boot: first.boot, site: site, assets: newAssetIndexLogged(outputs, false)}
 	g.pages = newIsr(nil, isrPersistFromEnv(outputs), func(string) {})
@@ -368,7 +376,7 @@ func TestReloadLeavesNoOldCopyOnDisk(t *testing.T) {
 				}
 				key := fmt.Sprintf("http://localhost/p%d-%d", n, i%20)
 				old.mu.Lock()
-				entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, "<html>alpha</html>", policy, time.Now())
+				entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, "<html>alpha</html>", policy, time.Now(), nil)
 				old.cache.store(key, entry)
 				old.saveEntry(key, entry)
 				old.mu.Unlock()
@@ -917,7 +925,7 @@ func TestReloadKeepsTenantsApart(t *testing.T) {
 	pages := b.current.Load().pages
 	policy := &isrPolicy{seconds: 60}
 	pages.mu.Lock()
-	pages.cache.store(keyOf("a"), newCachedPage(200, http.Header{}, "a's", policy, time.Now()))
+	pages.cache.store(keyOf("a"), newCachedPage(200, http.Header{}, "a's", policy, time.Now(), nil))
 	other := pages.cache.get(keyOf("b"))
 	pages.mu.Unlock()
 	if other != nil || localIsr() != pages {

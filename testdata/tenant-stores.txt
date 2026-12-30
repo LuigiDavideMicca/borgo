@@ -15,6 +15,7 @@ isr.saveGen             tenant  by cache key
 isr.toSave              tenant  by cache key
 isr.landed              tenant  by cache key
 isr.refused             tenant  by cache key
+isr.tablePurges         shared  the patterns of the build's pages, which are everybody's
 isr.noted               tenant  by cache key: what was logged once of a page
 tenantMemo.policies     tenant  hangs from one tenant's answer: its pages' policies with its tags
 mirror.counts           shared  a mirror's own counts, by outcome
@@ -34,6 +35,8 @@ policySource.current    setting the build's table of pages
 renderClient.themes     setting theme.ts, the build's
 isrGzipBuffers          request a buffer, emptied before it is lent
 isrGzipWriters          request a compressor, reset before it is lent
+livePartWriters         request a compressor, reset before it is lent
+livePieceWriters        request a compressor, reset before it is lent
 
 # pictures: of the build's files, or of an address fetched as nobody
 imageCache.entries      shared  made from public/, the build's, or from a remote address with no cookie
@@ -440,3 +443,13 @@ fillMark.read             request   what the api was asked of the visitor, while
 purgeLog.epoch            setting   the process's
 purgeLog.last             shared    each purge names its tenant, and only the render processes read them
 purges                    shared    each purge names its tenant, and only the render processes read them
+livePage.Page                         tenant  the copy is under a cache key, which holds the scope
+livePage.Parts                        tenant  the copy is under a cache key, which holds the scope
+livePage.pieces                       tenant  the copy is under a cache key, which holds the scope
+livePage.raw                          tenant  the copy is under a cache key, which holds the scope
+liveAsk.body                          request lives as long as one request
+liveAsk.header                        request lives as long as one request
+liveAsk.line                          request lives as long as one request
+liveAsk.paniced                       request lives as long as one request
+liveAsk.seen                          request lives as long as one request
+liveAsk.to                            request lives as long as one request

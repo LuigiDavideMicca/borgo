@@ -49,7 +49,7 @@ func savedPages(tb testing.TB, dir string, n, rows int) *isrPersist {
 			}
 			key := fmt.Sprintf("https://example.com\x00/p%d", page)
 			raw, _ := json.Marshal(savedMeta{Key: key, Status: 200, Tags: []string{}, BuildID: "b", StoredAt: int64(1_800_000_000_000 + page),
-				Headers: [][2]string{{"Content-Type", "text/html; charset=utf-8"}}, Bytes: body.Len(), Sum: bodySum([]byte(body.String()))})
+				Headers: [][2]string{{"Content-Type", "text/html; charset=utf-8"}}, Bytes: body.Len(), Sum: bodySum([]byte(body.String()), "")})
 			os.WriteFile(namer.fileFor(key)+".html", []byte(body.String()), 0o600)
 			os.WriteFile(namer.fileFor(key)+".json", raw, 0o600)
 		})

@@ -135,11 +135,18 @@ function tagsRead(tags: unknown): string[] {
 // was imported from
 type RouteLike = {
   pattern: string;
-  module: { revalidate?: unknown; tags?: unknown; languages?: unknown; cacheQuery?: unknown; guard?: unknown };
+  module: { revalidate?: unknown; tags?: unknown; languages?: unknown; cacheQuery?: unknown; guard?: unknown; hydrate?: unknown };
   // the layouts around it: one with a guard export guards the page
   layouts?: ReadonlyArray<{ guard?: unknown }>;
   anyHost?: boolean;
 };
+
+// A page behind a guard is kept in one case: the app has live components
+// (borgo-framework/keep), and the page is drawn by the server alone. The front
+// then asks the guards for each visitor, before a byte of the copy (isr_live.go);
+// a copy that turned out to have no live part is not kept (keep-server.ts)
+const askedFirst = (route: RouteLike): boolean =>
+  route.module.hydrate === false && (((globalThis as Record<symbol, unknown>)[Symbol.for("borgo.keep")] as { lives: Map<string, unknown> } | undefined)?.lives.size ?? 0) > 0;
 
 const hasGuardExport = (route: RouteLike) =>
   (route.module.guard !== undefined && route.module.guard !== null) || (route.layouts ?? []).some((layout) => layout.guard !== undefined && layout.guard !== null);
@@ -152,7 +159,7 @@ const hasGuardExport = (route: RouteLike) =>
 // theme: in an app with theme.ts, the theme a copy without a borgo_theme
 // cookie is painted in. The front keeps one copy of the page per theme its
 // visitors chose, and the default's under the page's own key
-export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true; theme?: Theme; query?: string[]; notFound?: true };
+export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true; theme?: Theme; query?: string[]; notFound?: true; guarded?: true };
 
 // The name the shared copy of the 404 page is asked for and kept under: one
 // of the two processes' own (isr.go's notFoundSharedPath), which the front
@@ -237,7 +244,8 @@ export function isrPolicyTable(
       return uncached();
     }
     if (read === null) return uncached();
-    if (guarded(route.pattern)) {
+    const asked = askedFirst(route) && (guarded(route.pattern) || hasGuardExport(route));
+    if (!asked && guarded(route.pattern)) {
       warn(
         `${route.pattern}: exports revalidate but middleware.ts guards it - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
@@ -245,7 +253,7 @@ export function isrPolicyTable(
     }
     // (2.0) a guard export, the page's or a layout's above it, is a guard like
     // middleware.ts's: a kept copy would be served without it having run
-    if (hasGuardExport(route)) {
+    if (!asked && hasGuardExport(route)) {
       warn(
         `${route.pattern}: exports revalidate but a guard export guards it (the page's, or a layout's above it) - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
@@ -263,6 +271,7 @@ export function isrPolicyTable(
       ...(read.languages ? { languages: read.languages } : {}),
       ...(read.query ? { query: read.query } : {}),
       ...(route.anyHost ? { anyHost: true as const } : {}),
+      ...(asked ? { guarded: true as const } : {}),
     };
   });
 }

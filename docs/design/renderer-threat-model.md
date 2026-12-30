@@ -531,6 +531,15 @@ itself puts inside each `<Island>` marker. In that form:
   that drops `data-*` closes it, as does inserting after `load`.
   `Object.hasOwn` reads the rows and the islands, so a prototype's names are
   none.
+- **A kept page with live parts has one key and one table for each visitor**:
+  the key and the rows of the copy, which are what was drawn for all, and the
+  rows of the parts that were drawn for this one. The copy's key is known to
+  whoever read the page, so a part is not drawn with it: a text in the part
+  that said it, with the id of an island that was thrown away, would pass for
+  that island's marker, and its props would be written. The part has a random
+  key of its own, its bytes are searched for that one, and only then is it
+  replaced by the copy's. In a kept component a random word stands for the key
+  in the same way, and each page puts its own there.
 - **A page that is written to a file has the key its bytes make**: 32 hex
   digits of the SHA-256 of the document with the key left blank, so two
   exports of one site are the same files. While it is drawn the key is random

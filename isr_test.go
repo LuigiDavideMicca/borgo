@@ -615,10 +615,9 @@ func TestAnonymisedDropsEveryPersonalHeader(t *testing.T) {
 			t.Errorf("%s survived as %q: the copy is not rendered as nobody", name, got)
 		}
 	}
-	// what is not personal stays: a render that cannot see the agent at all
-	// is a different render, and this function's job is narrow
-	if anon.Header.Get("User-Agent") != "borgo-test" || anon.Header.Get("Accept") != "text/html" {
-		t.Error("anonymised took a header that was not personal")
+	// the two a render may expect are there, and are nobody's
+	if anon.Header.Get("User-Agent") != sharedUserAgent || anon.Header.Get("Accept") != sharedAccept {
+		t.Errorf("the browser of a visitor is told: %v", anon.Header)
 	}
 	if anon.Method != "GET" || anon.ContentLength != 0 {
 		t.Errorf("method %q length %d: a shared render is a plain GET", anon.Method, anon.ContentLength)

@@ -840,7 +840,9 @@ Name the locale too, as above: the server's default and the browser's are not th
 
 ## Cached pages
 
-A page that is the same for every visitor can say so, and stop rendering per request. Two things decide whether it really is cached: the copy is rendered as nobody - no session, no cookies - so a loader that reads `session` serves everyone the logged-out page; and a page `middleware.ts` can reach is never cached, so a matcher-less `middleware.ts` turns caching off for every page:
+A page that is the same for every visitor can say so, and stop rendering per request. Two things decide whether it really is cached: the copy is rendered as nobody - no session, no cookies - so a loader that reads `session` serves everyone the logged-out page; and a page `middleware.ts` can reach is never cached, so a matcher-less `middleware.ts` turns caching off for every page. In 2.0 a server page can be kept for everybody and still have a menu or a cart that is each visitor's, behind a guard too: [live parts](kept-components.md).
+
+In its simplest form:
 
 ```tsx
 import type { LoaderContext } from "borgo-framework";
@@ -858,7 +860,7 @@ export default function Summary({ count }: { count: number }) {
 }
 ```
 
-In production the first request renders the page **as nobody**: a plain GET carrying only `Accept` and `User-Agent` of what the visitor sent - no cookies, no `Authorization`, no verified session, no address of the visitor who triggered it, none of the negotiation a render could personalise on, and no other header a loader could read and bake into everybody's copy. The copy is cached and shared under the scheme and host that were asked, the path as written in its one spelling, and the query - see [below](#the-query-of-a-cached-page) for which of it. Within the window every request is served from memory; past it the stale copy is served immediately while one background render replaces it, however many requests arrive at once. `revalidate = "manual"` never goes stale by clock: the copy lives until the data drops it.
+In production the first request renders the page **as nobody**: a plain GET with an `Accept` and a `User-Agent` that are the same whoever asked (since 2.0; before, they were those of the visitor who caused the render) - no cookies, no `Authorization`, no verified session, no address of the visitor who triggered it, none of the negotiation a render could personalise on, and no other header a loader could read and bake into everybody's copy. The copy is cached and shared under the scheme and host that were asked, the path as written in its one spelling, and the query - see [below](#the-query-of-a-cached-page) for which of it. Within the window every request is served from memory; past it the stale copy is served immediately while one background render replaces it, however many requests arrive at once. `revalidate = "manual"` never goes stale by clock: the copy lives until the data drops it.
 
 Dropping it is the api's side of the contract. The moment a Go handler writes the data a page depends on, it names the tag — `borgo.RevalidateTag("tasks")` — and every page that declared it re-renders on its next request. `borgo.Revalidate("/path")` drops one page instead (its query variants with it, and every host that holds a copy of it; a trailing `*` drops a prefix). A handler the browser calls with [`useMutation`](mutations.md) says `borgo.InvalidateTags(w, r, "tasks")` instead, which also has the browser that called read its own page again. Both are local calls: the cache lives in the process your handler runs in, so an invalidation is a function call and not a round trip. It is also per instance — two borgo processes behind a load balancer each hold their own copies.
 

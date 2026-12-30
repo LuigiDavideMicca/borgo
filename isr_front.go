@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,7 +54,9 @@ type policySource struct {
 	// the hosts and trailing slash of the same answer, read by the fetch
 	// that read the rest; nil for a source that has none
 	fetchSite func() siteRules
-	now       func() time.Time
+	// told a table that took another's place, and what the other said
+	onTable func(was, is []policyEntry)
+	now     func() time.Time
 }
 
 const policyRetryAfter = time.Second
@@ -129,6 +133,7 @@ func (p *policySource) read(done chan struct{}) (*routeTable, bool) {
 		close(done)
 		return nil, false
 	}
+	was, another := p.entries, p.boot != "" && p.boot != boot
 	p.boot, p.entries, p.redirects, p.loaded, p.failedAt, p.failedOnce = boot, entries, redirects, true, time.Time{}, false
 	if p.fetchSite != nil {
 		p.site = p.fetchSite()
@@ -140,6 +145,9 @@ func (p *policySource) read(done chan struct{}) (*routeTable, bool) {
 	p.current.Store(t)
 	p.mu.Unlock()
 	close(done)
+	if another && p.onTable != nil {
+		p.onTable(was, entries)
+	}
 	return t, true
 }
 
@@ -242,6 +250,133 @@ func (p *policySource) sawBoot(stamp string) {
 		p.current.Store(nil)
 	}
 	p.mu.Unlock()
+}
+
+// noLongerShared is the pages whose copies were everybody's and are not in the
+// new table: they have a guard now, are not kept any more, or are gone. Each
+// as Revalidate takes it, a pattern with a parameter as what is before it
+func noLongerShared(was, is []policyEntry) (paths []string) {
+	shared := map[string]bool{}
+	for _, e := range is {
+		shared[e.pattern] = e.policy != nil && !e.policy.guarded
+	}
+	for _, e := range was {
+		if e.policy == nil || e.policy.guarded || e.policy.notFound || shared[e.pattern] {
+			continue
+		}
+		path, _, param := strings.Cut(e.pattern, ":")
+		if param {
+			path += "*"
+		}
+		if path = revalidatePath(path); !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// newTable is told that the render service was started again, on a build
+// that may say something else of its pages. What it refused to have kept is
+// asked again; and the copies of a page that has a guard now, or is kept no
+// more, are gone from here, from a mirror and from the cdn.
+func (i *isr) newTable(was, is []policyEntry) {
+	i.mu.Lock()
+	clear(i.refused)
+	i.mu.Unlock()
+	paths := noLongerShared(was, is)
+	for _, path := range paths {
+		i.invalidatePath(path)
+	}
+	for _, path := range everybodysPurges(paths) {
+		i.purgeInTurn(path)
+	}
+}
+
+// everybodysPurges is what the pages of these paths are purged by: each path,
+// and once the tag of every tenant ("") where a page may be a tenant's, as
+// RevalidateIn has it
+func everybodysPurges(paths []string) []string {
+	if len(paths) > 0 && tenant.On() {
+		return append(slices.Clone(paths), "")
+	}
+	return paths
+}
+
+func purgeOfTable(path string) {
+	if path == "" {
+		emitPurge(purgeKindTag, everyTenantTag)
+	} else {
+		purgePath(path)
+	}
+}
+
+// tablePurgeEvery: a path is purged for a new table at most once in this long.
+// In a rolling deploy two builds answer in turn behind one address, and each
+// answer of the other one is a new table
+const tablePurgeEvery = 10 * time.Second
+
+type tablePurge struct {
+	at time.Time
+	// said again since: purged once more when its time has passed, so what was
+	// given out under any table before the last is gone in the end
+	again bool
+}
+
+func (i *isr) purgeInTurn(path string) {
+	i.mu.Lock()
+	now := i.now()
+	for of, p := range i.tablePurges {
+		if !p.again && now.Sub(p.at) >= tablePurgeEvery {
+			delete(i.tablePurges, of)
+		}
+	}
+	p := i.tablePurges[path]
+	if p != nil {
+		if !p.again {
+			p.again = true
+			after := i.purgeAfter
+			if after == nil {
+				after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+			}
+			after(tablePurgeEvery-now.Sub(p.at), func() {
+				i.mu.Lock()
+				p.at, p.again = i.now(), false
+				i.mu.Unlock()
+				purgeOfTable(path)
+			})
+		}
+		i.mu.Unlock()
+		return
+	}
+	if i.tablePurges == nil {
+		i.tablePurges = map[string]*tablePurge{}
+	}
+	i.tablePurges[path] = &tablePurge{at: now}
+	i.mu.Unlock()
+	purgeOfTable(path)
+}
+
+// look asks the render service which boot of it answers, with no page to
+// tell: a front that answers all it is asked from what it keeps would not
+// hear of another build, and go on by the table of the one before
+func (c *renderClient) look() {
+	req, err := http.NewRequest(http.MethodGet, c.renderer.String()+"/healthz", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set(internalKeyHeader, c.key)
+	res, err := c.table.Do(req)
+	if err != nil {
+		return
+	}
+	res.Body.Close()
+	c.onBoot(res.Header.Get(bootHeader))
+}
+
+// keepsPages: whether the table that is loaded names a page that is kept
+func (p *policySource) keepsPages() bool {
+	t := p.current.Load()
+	return t != nil && slices.ContainsFunc(t.entries, func(e policyEntry) bool { return e.policy != nil })
 }
 
 // renderClient talks to the render service outside the proxy: the policy

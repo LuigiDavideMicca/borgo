@@ -100,6 +100,37 @@ describe("loaders", () => {
   });
 });
 
+// What is told when it is read in the copy everybody is given is still an entry
+// of an object of the loader's own: whatever it does to one goes on working.
+describe("the context of a shared render is an object like any other", () => {
+  const acts: Record<string, (c: any, name: string) => unknown> = {
+    assign: (c, name) => ((c[name] = { own: 1 }), c[name]),
+    "assign what it was, or a default": (c, name) => ((c[name] = c[name] ?? { own: 1 }), (c[name] ||= "x"), c[name]),
+    define: (c, name) => (Object.defineProperty(c, name, { value: "own" }), c[name]),
+    delete: (c, name) => (delete c[name], [name in c, c[name]]),
+    "spread, then assign": (c, name) => { const own = { ...c }; own[name] = "own"; return [own[name], c[name]]; },
+    "Object.assign into it": (c, name) => (Object.assign(c, { [name]: "own" }), c[name]),
+    "assign to one that inherits": (c, name) => { const own = Object.create(c); own[name] = "own"; return [own[name], c[name], Object.keys(own)]; },
+    keys: (c, name) => [Object.keys(c).includes(name), name in c, Object.hasOwn(c, name), JSON.stringify(c[name])],
+    "headers of its request": (c) => ((c.request.headers.get = () => "own"), c.request.headers.get("x")),
+  };
+  const wiring = { apiUrl: "http://api.test/api", serverError: null, apiFor: () => ({}) as never, sessionFor: () => null, localsFor: () => ({}), warn: () => {} };
+  const kinds: [string, Partial<Parameters<typeof routeLoaders>[0]>][] = [
+    ["with neither keep nor live", { sharedRender: () => true, sharedSession: () => {} }],
+    ["with live, behind a guard", { sharedRender: () => true, sharedSession: () => {}, sharedRead: () => () => {}, verdictFirst: () => true }],
+  ];
+  for (const [kind, more] of kinds)
+    for (const [act, run] of Object.entries(acts))
+      test(`${kind}: ${act}`, async () => {
+        const seen = async (wired: Parameters<typeof routeLoaders>[0]) => {
+          const out: Record<string, unknown> = {};
+          for (const name of ["session", "locals", "country", "guarded"]) await routeLoaders(wired).runLoader(stated(null), route(async (c) => ((out[name] = run(c, name)), {})), {});
+          return out;
+        };
+        expect(await seen({ ...wiring, ...more })).toEqual(await seen(wiring));
+      });
+});
+
 describe("actions", () => {
   const options = (countryFor?: ActionOptions["countryFor"]): ActionOptions => ({
     dev: true,

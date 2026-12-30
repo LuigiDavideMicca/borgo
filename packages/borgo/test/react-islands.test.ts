@@ -71,7 +71,7 @@ describe("what the server says", () => {
     told.row("R2", "Label", "load", "{}");
     told.see(new TextEncoder().encode(["R1", "R2"].map((id) => `<div data-borgo-iid="${id}" data-borgo-key="${told.key}">`).join("")));
     expect(Object.keys(table(told.tail((text) => text).table))).toEqual(["R2"]);
-    expect(said.join()).toContain('two islands "Label"');
+    expect(said.join()).toContain("two islands were drawn with the id R1");
     quiet.mockRestore();
   });
 

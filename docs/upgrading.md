@@ -112,6 +112,12 @@ What to do: rename the export in each file `borgo doctor` lists, unless a guard 
 
 **`tags` is read on a page without `revalidate`.** It was ignored there; it now says when [a mutation](mutations.md) has the browser read the page again. A value that is not a list of names - an export of yours that means something else - is passed over without a word, and nothing is cached that was not.
 
+**A page with `revalidate` is no longer told whose browser caused its render.** The copy everybody is given was drawn with the `User-Agent` and the `Accept` of the first visitor who asked. Both are constants now.
+
+What says so: nothing. It shows only in a page that prints them, or draws one thing for a phone and another for a desk by the `User-Agent` - and that one gave everybody the first visitor's.
+
+What to do: choose by the size of the screen in CSS, or by the `User-Agent` in the browser, or drop `revalidate`.
+
 **What a page says to the cache is not in the browser's bundle any more**: `tags`, `revalidate`, `languages`, `cacheQuery` and `messages`. One stays where it is used: by the page itself, or by a component, another page or an island that imports it from the page - `import { languages } from "../pages/index"` works as it did. A file of `pages/` that is not a page is not touched.
 
 What says so: the build names each page whose `tags` are still in the bundle since another file imports them, and each page that writes one of the five in a form it cannot take out - `export const { tags } = make()`, `export * from "../lib/cache"`, `tags.push(...)`. These are warnings, and such an app builds and runs as before.
@@ -151,7 +157,7 @@ A new app from `create-borgo` starts with these ranges. An app scaffolded earlie
 
 **`"borgo"` in `package.json` is borgo's now.** It holds `engine` and `navigation`, and any other key or value under that name stops the command ([BORGO_E2005](errors.md#borgo_e2005)). What to do: nothing, unless your `package.json` already has a key called `borgo` of your own: give it another name.
 
-**A component can be kept, and it is opt-in.** `keep` of the new entry [`borgo-framework/keep`](api-reference.md#borgo-frameworkkeep) makes a server component whose output is used again, for its props and what it declares to read, until its time or `RevalidateTag`. What to do: nothing; an app that does not import it runs none of it, and its pages and bundles are the same bytes. If you use it: a middleware in `api/` that reads the session of every request must skip the calls [`borgo.IsFill`](api-reference.md#cache-invalidation) names, and a kept component that reads what it does not declare is not kept, with a line that says why ([`BORGO_E4210`](errors.md#borgo_e4210)).
+**A component can be kept, and it is opt-in** ([the guide](kept-components.md)). `keep` of the new entry [`borgo-framework/keep`](api-reference.md#borgo-frameworkkeep) makes a server component whose output is used again, for its props and what it declares to read, until its time or `RevalidateTag`. What to do: nothing; an app that does not import it runs none of it, and its pages and bundles are the same bytes. If you use it: a middleware in `api/` that reads the session of every request must skip the calls [`borgo.IsFill`](api-reference.md#cache-invalidation) names, and a kept component that reads what it does not declare is not kept, with a line that says why ([`BORGO_E4210`](errors.md#borgo_e4210)). `live`, of the same entry, makes a part of a page with `revalidate` each visitor's. In an app that has one, a page with `hydrate = false`, `revalidate` and a guard is no longer refused at start: its loader is run once with no session, and the page is kept only if it has a live part.
 
 **A guard, a loader and an action are handed `can`, `canEach` and `denied`**, for an app that says who may do what in Go ([permissions](permissions.md)). What to do: nothing in an app; a test that writes a `LoaderContext` or an `ActionContext` by hand no longer type-checks without the three, and `loaderContext()` of [`borgo-framework/testing`](testing.md#typescript-borgo-frameworktesting) gives them.
 

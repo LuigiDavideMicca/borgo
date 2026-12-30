@@ -1,7 +1,7 @@
 // What a document that does not hydrate says of its islands (island-table.ts
 // reads it): the key, the rows, and what <Island> draws for one of React's.
 import type { createElement as CreateElement, ReactNode } from "react";
-import type { IslandWatch } from "./adapter-islands";
+import type { IslandText, IslandWatch } from "./adapter-islands";
 import { createHash } from "node:crypto";
 import { csrfRuntime } from "./internal";
 
@@ -37,8 +37,8 @@ export class IslandIds {
 }
 
 // (a row for an id that has one would be the wrong props in one of two markers: neither has any)
-export const oneRow = <T>(rows: Map<string, T | null>, id: string, name: string, row: T): void => {
-  if (rows.has(id)) console.error(`borgo: two islands "${name}" were drawn with the id ${id}, and neither is mounted. This is a fault of borgo's: please report it`);
+export const oneRow = <T>(rows: Map<string, T | null>, id: string, row: T): void => {
+  if (rows.has(id)) console.error(`borgo: two islands were drawn with the id ${id}, and neither is mounted. This is a fault of borgo's: please report it`);
   rows.set(id, rows.has(id) ? null : row);
 };
 
@@ -46,14 +46,26 @@ export const oneRow = <T>(rows: Map<string, T | null>, id: string, name: string,
 const LONGEST = 4_096;
 const IID = "data-borgo-iid";
 
+export type KeptIslands = { key: string; rows: IslandText[] };
+
 // The islands of one document, of every framework: one key and one table
 export class PageIslands extends IslandIds {
   private made = "";
   private rows = new Map<string, string | null>();
   private sent = new Set<string>();
   private rest = "";
-  constructor(private mint: () => string) {
+  // `kept`: the page is a copy, and this is a part of it that is drawn for one visitor (live-server.ts). The copy has its
+  // key and its rows, and the part is drawn with a key of its own, which `settled` replaces: everybody can read the
+  // copy's, and a text in the part that says it must not pass for the marker of an island that was thrown away
+  constructor(
+    private mint: () => string,
+    private kept: KeptIslands | null = null,
+  ) {
     super();
+    for (const [id, row] of kept?.rows ?? []) {
+      this.rows.set(id, row);
+      this.sent.add(id);
+    }
   }
   // (made by the first island: a page with none has none)
   get key(): string {
@@ -61,7 +73,10 @@ export class PageIslands extends IslandIds {
   }
   row(id: string, name: string, client: string, props: string): void {
     if (id.length > LONGEST / 2) console.error(`borgo: the island "${name}" stands too deep in the page to be mounted: its id has ${id.length} characters`);
-    oneRow(this.rows, id, name, rowJson(id, name, client, props));
+    oneRow(this.rows, id, rowJson(id, name, client, props));
+  }
+  copied(rows: readonly IslandText[], text: (said: string) => string): void {
+    for (const [id, row] of rows) oneRow(this.rows, text(id), text(row));
   }
   // What is sent, piece by piece. A row is written for a marker that was in it: an island that was drawn and thrown
   // away - a part that failed after it, a drawing that was begun again - is told to nobody
@@ -78,13 +93,30 @@ export class PageIslands extends IslandIds {
     const begins = text.lastIndexOf(IID);
     this.rest = text.slice(Math.max(read, text.length - LONGEST, begins < read ? text.length - IID.length : begins));
   }
+  // the html of a part that is whole, as it goes in the page it is a part of
+  settled(html: string): string {
+    this.rest = "";
+    this.see(Buffer.from(html));
+    this.rest = "";
+    return this.made && this.kept ? html.replaceAll(this.made, this.kept.key) : html;
+  }
+  // the rows of what was sent
+  told(): IslandText[] {
+    return [...this.rows].flatMap(([id, row]) => (row !== null && this.sent.has(id) ? [[id, row] as const] : []));
+  }
+  // what the front keeps of them with a page it keeps
+  state(): KeptIslands | null {
+    const rows = this.told();
+    return rows.length ? { key: this.key, rows } : null;
+  }
   // the table, and what the tag of an entry that reads it carries; nothing on a page without an island
   tail(redact: (text: string) => string): { table: string; tag: string } {
-    const rows = [...this.rows].filter(([id]) => this.sent.has(id)).flatMap(([, row]) => row ?? []);
+    const rows = this.told().map(([, row]) => row);
     if (!rows.length) return { table: "", tag: "" };
+    const key = this.kept?.key ?? this.key;
     return {
-      table: `<script type="application/json" data-borgo-islands="${this.key}">${redact(inScript(`{${rows.join(",")}}`))}</script>`,
-      tag: ` data-borgo-loader="${this.key}"`,
+      table: `<script type="application/json" data-borgo-islands="${key}">${redact(inScript(`{${rows.join(",")}}`))}</script>`,
+      tag: ` data-borgo-loader="${key}"`,
     };
   }
 }
@@ -103,7 +135,7 @@ export function islandServerElement(React: { createElement: typeof CreateElement
   const inside = new WeakMap<IslandWatch, IslandWatch>();
   const within = (watch: IslandWatch) => {
     let made = inside.get(watch);
-    if (!made) inside.set(watch, (made = Object.assign(() => watch(), watch.adapter ? { adapter: watch.adapter } : {})));
+    if (!made) inside.set(watch, (made = Object.assign(() => watch(), watch, { react: undefined })));
     return made;
   };
   return ((type: unknown, props: Record<string, unknown> | null, ...children: { props?: unknown }[]) => {

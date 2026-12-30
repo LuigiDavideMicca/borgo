@@ -15,11 +15,18 @@ export { readIslandTable, type IslandTable };
 // on a page that does not hydrate, and nothing inside an island, where a row of
 // one of React's goes and what its marker holds (island-server.ts). `adapter`: the key
 // of its markers, whether <head> can still take what one brings, and the row
-// of its table each one is
+// of its table each one is. `copied`: the rows of a drawing that was kept, for the ids it has here
+// `held`: a drawing that is kept and stands in other documents (keep-server.ts)
+// is not one of these: it is handed the island, to put in each of them
 export type IslandWatch = (() => void) & {
-  react?: { key: string | null; next: (place?: string) => string; row: (id: string, name: string, client: string, props: string) => void };
+  react?: { key: string | null; next: (place?: string) => string; row: (id: string, name: string, client: string, props: string) => void; copied?: (rows: readonly IslandText[], text: (said: string) => string) => void };
   adapter?: { key: string | null; next: (place: string) => string; mine: () => void; drawn: (island: DrawnIsland) => boolean; row: (id: string, name: string, client: string, props: string) => void };
+  held?: (island: HeldIsland) => unknown;
 };
+// an id and its row, as text
+export type IslandText = readonly [id: string, row: string];
+// the island in a document that has `watch`; `text`: what each text of it is there
+export type HeldIsland = { put: (watch: IslandWatch | null, text: (said: string) => string) => unknown; chars: number; failed: boolean };
 
 const ofDocument = <K extends "head" | "styleSheets">(name: K): Document[K] => Reflect.get(Document.prototype, name, document);
 

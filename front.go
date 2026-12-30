@@ -552,7 +552,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader, fillHeader, purgedHeader} {
+	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader, fillHeader, purgedHeader, liveHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -962,6 +962,13 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	f.draw(w, r, nil)
+}
+
+// draw has the render service answer a page as its visitor asks for it: the
+// page, or the live parts of one that is kept (isr_live.go), which hold a place
+// of within beside the one of the gate
+func (f *front) draw(w http.ResponseWriter, r *http.Request, within *renderGate) {
 	// what the app's middleware forwarded, encoded before the hop: locals.go
 	r, ok := withEncodedLocals(w, r)
 	if !ok {
@@ -1001,7 +1008,12 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		}
 		mine = release
 	}
-	if !f.gate.enter(r.Context().Done()) {
+	// (after the share: a request that waits for its client's holds no place
+	// another client waits for)
+	if entered := within.enter(r.Context().Done()); !entered || !f.gate.enter(r.Context().Done()) {
+		if entered {
+			within.leave()
+		}
 		mine()
 		if r.Context().Err() != nil {
 			w.WriteHeader(statusClientClosed)
@@ -1012,6 +1024,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	}
 	leave := sync.OnceFunc(func() {
 		f.gate.leave()
+		within.leave()
 		mine()
 	})
 	defer leave()
@@ -1024,6 +1037,58 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	defer forTenant()
 	f.proxy.ServeHTTP(proxied(w, r), r)
 	traceOf(r).hopDone()
+}
+
+// livePlaces is how many places of the gate the live parts of kept pages may
+// hold at once: three in four, and one at least. A page with a slow part holds
+// its place for as long as the part takes, and the rest of the site is drawn
+// in what is left. 0 without a gate
+func livePlaces(gate *renderGate) int {
+	if gate == nil {
+		return 0
+	}
+	return max(1, cap(gate.slots)*3/4)
+}
+
+// liveParts is draw for the live parts of a kept page, within their places.
+// With none free the page is shown with its fallbacks.
+//
+// A guard is asked as an uncached page is drawn: in a place of the gate and in
+// none of these, or the slow parts of one page would keep every guard from
+// being asked. Its parts want theirs once it has let the visitor in, and may
+// do without for as long as the page waits for them (liveInPlace): what is
+// ready by then never needed one
+func (f *front) liveParts(places *renderGate) func(http.ResponseWriter, *http.Request) {
+	if places == nil {
+		return func(w http.ResponseWriter, r *http.Request) { f.draw(w, r, nil) }
+	}
+	soon := &renderGate{slots: places.slots, wait: liveInPlace}
+	return func(w http.ResponseWriter, r *http.Request) {
+		a := liveAskOf(r)
+		if a == nil || !a.guarded {
+			f.draw(w, r, places)
+			return
+		}
+		ctx, stop := context.WithCancel(r.Context())
+		defer stop()
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.decided:
+			}
+			if a.verdict != liveLetIn {
+				return
+			}
+			if !soon.enter(ctx.Done()) {
+				stop()
+				return
+			}
+			<-ctx.Done()
+			soon.leave()
+		}()
+		f.draw(w, r.WithContext(ctx), nil)
+	}
 }
 
 // renderPlaceKey carries the way to give back the place of a request that
@@ -1090,6 +1155,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
 	opts.served.whenServing(func() { frontPolicies.Store(policies) })
 	rc.bridge = bridgeCheckOf(policies)
+	rc.bridge.look = rc.look
 	opts.served.whenServing(rc.bridge.start)
 	opts.served.holds(policies, rc, transport)
 	// and it is told the boot stamp of every shared render too, not only of
@@ -1207,6 +1273,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if encoded := encodedLocals(pr.In); encoded != "" {
 				pr.Out.Header.Set(localsHeader, encoded)
 			}
+			if ask := liveAskOf(pr.In); ask != nil {
+				ask.put(pr.Out)
+			}
 		},
 		// the render service sets neither; if it ever did, the names stay
 		// between the two processes
@@ -1231,6 +1300,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(languageHeader)
 			res.Header.Del(siteHeader)
 			res.Header.Del(tenantHeader)
+			if res.Request == nil || liveAskOf(res.Request) == nil {
+				res.Header.Del(liveHeader)
+			}
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with
@@ -1321,6 +1393,10 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		})
 	}
 	self = f
+	if opts.isr != nil {
+		opts.isr.parts, opts.isr.partsWait = f.liveParts(newRenderGate(livePlaces(gate), wait)), timeout
+		policies.onTable = opts.isr.newTable
+	}
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withholdFromCrossSite(withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded)))

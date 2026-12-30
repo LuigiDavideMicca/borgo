@@ -23,7 +23,8 @@ export type PermissionScope = {
   // an answer this request was given had asked in Go
   heard(): void;
   // the answer has a part that may still ask once its headers are gone
-  late(): void;
+  // told: who asks after the headers has something of its own to show where nobody could decide (live-server.ts)
+  late(told?: boolean): void;
   // a component threw, and the renderer closed the hole with a fallback
   broke(error: unknown): void;
   // the one of those that has to be the answer: a question nobody decided,
@@ -91,6 +92,7 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
   const { req, kept } = options;
   let asked = false;
   let late = false;
+  let tells = false;
   let changes = 0;
   let moving = 0;
   // the headers are gone: from here on a question that is not decided is a no
@@ -115,7 +117,7 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
   };
 
   const unanswered = (): { undecided?: true } => {
-    if (over()) return {};
+    if (tells ? req.signal.aborted : over()) return {};
     open = true;
     return { undecided: true };
   };
@@ -239,8 +241,9 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
     heard() {
       asked = true;
     },
-    late() {
+    late(told = false) {
       late = true;
+      tells = told;
     },
     broke(error) {
       if (!left && isUndecided(error)) broken ??= error;
