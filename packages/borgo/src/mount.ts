@@ -47,7 +47,7 @@ import {
   type SlotModule,
 } from "./router";
 import { commitInTransition, transitionsAvailable, viewTransitionOf, type TransitionDirection } from "./view-transition";
-import { attachDevChannel, attachDevOverlay, noteRecovered } from "./dev-client";
+import { attachDevChannel, attachDevOverlay, noteRecovered, reportBoundaryError } from "./dev-client";
 import { showOverlay } from "./client-overlay";
 import {
   afterRender,
@@ -290,6 +290,13 @@ function framed(props: object, url: string, readAt: number, was?: PageFrame): vo
   frames.set(props, { key: `${visit} ${url}`, url, readAt, stale: stale > readAt ? stale : 0 });
 }
 
+// under borgo dev alone, where a page that works on the server and fails in the browser would otherwise say so to
+// nobody but the console: the overlay, and a line of the terminal
+const toldInDev = (error: unknown, info: unknown) => {
+  reportClientError(error, info);
+  if (window.__BORGO_DEV__) reportBoundaryError(error, info);
+};
+
 function compose(
   createElement: MountOptions["createElement"],
   route: ClientRoute,
@@ -303,13 +310,13 @@ function compose(
   let element = createElement(module.default, page);
   if (globalThis.__BORGO_MUTATIONS__ !== false && over) over.framed = (element) => withFrame(element, frames.get(over.props));
   if (Boundary) {
-    element = createElement(Boundary, { fallback: module.ErrorBoundary, resetOn: shown, report: reportClientError }, element);
+    element = createElement(Boundary, { fallback: module.ErrorBoundary, resetOn: shown, report: process.env.NODE_ENV !== "production" ? toldInDev : reportClientError }, element);
   }
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     // the same props the server gave the layout: its data, and its slots as elements
     const given =
       globalThis.__BORGO_SLOTS__ !== false && route.slots?.[i]
-        ? slotProps({ createElement: createElement as never, Boundary: Boundary as never, Suspense: SuspenseOf }, route, i, slotted!.slots, shown, reportClientError, over)
+        ? slotProps({ createElement: createElement as never, Boundary: Boundary as never, Suspense: SuspenseOf }, route, i, slotted!.slots, shown, process.env.NODE_ENV !== "production" ? toldInDev : reportClientError, over)
         : null;
     element = createElement(route.layouts[i].default, given ? { ...(layouts[i] ?? {}), ...given } : (layouts[i] ?? null), element);
   }

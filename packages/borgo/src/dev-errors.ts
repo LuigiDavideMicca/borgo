@@ -23,6 +23,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { c, g } from "./colors";
 import { errorCodeOf, ERRORS } from "./errors";
 
 export const DEV_ERRORS_VERSION = 1;
@@ -653,6 +654,11 @@ export type DevToolOptions = {
   secret?: string;
 };
 
+const IN_BROWSER: Partial<Record<DevErrorKind, string>> = { rejection: "a promise rejected with nobody waiting for it", hydration: "the page built in the browser is not the one the server sent" };
+// what a page reported, on one line: its words are shown, never trusted
+export const browserLine = (e: DevError): string =>
+  shownName(`in the browser: ${IN_BROWSER[e.kind] ? `${IN_BROWSER[e.kind]}: ` : ""}${e.name}: ${e.message.split("\n")[0]}${e.source ? ` (${e.source.file}:${e.source.line})` : ""}`.slice(0, 280)) + (e.route ? ` ${c.dim(e.route.split("?")[0]!)}` : "");
+
 // the three doors. null: not one of them
 export async function devTools(req: Request, url: URL, options: DevToolOptions = {}): Promise<Response | null> {
   const path = url.pathname;
@@ -705,6 +711,8 @@ export async function devTools(req: Request, url: URL, options: DevToolOptions =
       { kind, route: text(body.route, 500) || undefined, reportedBy: "browser" },
     ),
   );
+  // the terminal too: whoever works there does not see the page. Once for each error in a row
+  if (!record.count) console.error(`  ${c.red(g.err)} ${browserLine(record)}`);
   // the token is not among what is answered: whoever asked has it already
   return json({ error: record, text: agentText(record), ...(options.panel ? { html: options.panel(record) } : {}) });
 }
