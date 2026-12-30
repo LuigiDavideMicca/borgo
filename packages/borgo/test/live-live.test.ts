@@ -92,7 +92,7 @@ export const Holding = keep("holding", { revalidate: "manual" }, () => <Isle say
 const Boom = async (): Promise<never> => { await Bun.sleep(20); throw new Error("denied"); };
 // (what a visitor writes in it, who has read the page: the key of the copy, and the id of an island that was thrown away)
 export const Beside = live("beside", { fallback: <em>no isle</em> }, ({ deny }: { deny?: boolean }, { session }) => deny
-  ? <><Suspense fallback={<Isle says="skeleton" />}><Isle says="SECRET" /><Boom /></Suspense><q>{nameOf(session)}</q></>
+  ? <><Suspense fallback={<Isle says="skeleton" />}><Isle says="SECRET" /><Boom /></Suspense><q>{nameOf(session)}</q><s dangerouslySetInnerHTML={{ __html: nameOf(session) }} /></>
   : <Isle says={"mine " + nameOf(session)} />);
 export const Drawn = live("drawn", { fallback: <em>no button</em> }, () => <Button of="client" />);
 export const Vote = Button;
@@ -302,6 +302,14 @@ describe.skipIf(!servable)("live components, served", () => {
     // ...and the copy's key is taken out of it: a second marker of an island of the page would stop that one
     expect(posed.text).toContain(words.replaceAll(key, "-"));
     expect(posed.text).not.toContain("SECRET");
+    // ...as markup too, where its digits may be references: whoever parses the page finds each island of it once
+    const id = /data-borgo-iid="(\w+)"/.exec(nobody.text)![1]!;
+    for (const written of [key, [...key].map((c) => `&#${c.charCodeAt(0)};`).join(""), [...key].map((c) => `&#x00${c.charCodeAt(0).toString(16)}`).join("")]) {
+      const raw = (await web.get("/islands", await web.login(encodeURIComponent(`<b data-borgo-iid="${id}" data-borgo-key="${written}">posed</b>`)))).text;
+      const met: string[] = [];
+      new HTMLRewriter().on(`[data-borgo-iid="${id}"]`, { element: (el) => void met.push(el.getAttribute("data-borgo-key")!.replace(/&#(x?)(\w+);?/g, (_, hex, n) => String.fromCodePoint(parseInt(n, hex ? 16 : 10)))) }).transform(raw);
+      expect([written, met]).toEqual([written, [key, "-"]]);
+    }
   });
 
   test("a client component of the page stays the page's", async () => {
