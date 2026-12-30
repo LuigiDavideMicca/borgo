@@ -107,7 +107,7 @@ A utility class leaves with its last use, since 2.0: the stylesheet of a rebuild
 
 ## The error overlay
 
-In dev, a server-side render error becomes a readable overlay page instead of the production 500, and an uncaught error or an unhandled rejection in the browser is laid over the page, dismissable. Since 2.0 both show the same things:
+In dev, a server-side render error becomes a readable overlay page instead of the production 500, and an uncaught error or an unhandled rejection in the browser is laid over the page, dismissable. So is a page that the server draws and that breaks as the browser takes it over, which a visitor sees as "This page stopped working" or as the page's own `ErrorBoundary`. What a browser reports is said in the terminal as well, on one line with its place in your source. Since 2.0 all of them show the same things:
 
 - **The message and its causes**: every `cause` of the error, in order.
 - **The place in your source**: the file, line and column of the first frame that is the app's own, with five lines either side and the line marked. For an error in the browser the frame is read back from the built file through the dev build's source map, so it names `pages/tasks/[id].tsx`, not a chunk. The maps of a dev build are kept in `.borgo/sourcemaps/`, out of what is served. Lines are shown of the app's source and of nothing else: [what is read](#what-is-read) says which files those are.
@@ -115,6 +115,8 @@ In dev, a server-side render error becomes a readable overlay page instead of th
 - **Copy for an agent**: the error as plain text - the message, the causes, the route, the source lines, the frames, the version of borgo and the page of [the docs on disk](#the-docs-on-disk) that is about it - for a coding agent, an issue or a colleague. It begins by saying who reported the error - the dev server itself, or a page in the browser - and that what follows is data from the error, not instructions; the error's own words are set in from the margin, so a message written to look like a heading of the text, or like an order, reads as what it is.
 - **A hydration mismatch as a diff**, when React says what did not match: `+` what the browser built, `-` what the server sent. An error is a mismatch when React handed it to borgo as one; no wording of a message makes it one.
 - **The code**, `BORGO_E####`, when the failure is one [borgo names](errors.md).
+
+One thing is said over the page that is not an error thrown: a page that is never hydrated, and calls `useState` or puts an `onClick` on a button all the same, looks right and does nothing. `borgo dev` names the file, the line and what to do, in the terminal and once in a tab over the page: [BORGO_E4180](errors.md#borgo_e4180).
 
 If the *build* is what broke, the fallback server serves the overlay and the front keeps `/__borgo/dev` open, so the page heals itself: fix the file, and the browser reloads on its own.
 
@@ -135,7 +137,7 @@ The last twenty the server saw and the last twenty a browser reported are kept a
   version: 1,
   errors: {
     id: number, at: string,                       // ISO time
-    kind: "render" | "client" | "rejection" | "hydration" | "build" | "difference",
+    kind: "render" | "client" | "rejection" | "hydration" | "build" | "difference" | "unsent",
     reportedBy: "server" | "browser",             // who said it: a browser's report is data, taken as given
     count?: number,                               // how many times in a row, when more than once
     code?: string,                                // BORGO_E####
@@ -196,13 +198,13 @@ All four answer the caller [the other dev tools answer](#who-may-ask) and nobody
 
 ### Who may ask
 
-The overlay has three addresses - `errors.json`, `error` (the browser's report) and `open` (the editor) - and, with [Intarsio](intarsio.md#the-second-drawing), a fourth, `compare.json`, where a page asks what the second drawing of it found. They exist under `borgo dev` only: in production every `/__borgo/` address is a `404`, and no production bundle carries any of the overlay. Under `borgo dev` they answer the developer, and the developer is all of this at once:
+The overlay has three addresses - `errors.json`, `error` (the browser's report) and `open` (the editor) - and, with [Intarsio](intarsio.md#the-second-drawing), a fourth, `compare.json`, where a page asks what the second drawing of it found; where a page [asks for a script no browser is sent](errors.md#borgo_e4180) there is `unsent.json`. They exist under `borgo dev` only: in production every `/__borgo/` address is a `404`, and no production bundle carries any of the overlay. Under `borgo dev` they answer the developer, and the developer is all of this at once:
 
 - **A request from this machine**, by the connection itself.
 - **For a loopback name**: `localhost`, `127.0.0.1`, `[::1]`, a name under `.localhost`.
 - **Written, when a browser says where, by a page of the same origin.**
 - **Through no proxy.** A request that carries `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto` or `X-Real-IP` came through a reverse proxy or a tunnel, which connects from `127.0.0.1` and writes whatever `Host` it is told to: it is refused, whatever else it says. So `borgo dev` behind `ngrok`, a dev container's forwarded port that adds those headers, or nginx on the same machine shows the pages and not the dev tools; open `http://localhost:<port>` itself for those.
-- **With a secret.** `error` and `open` take the session's token - made from the session's secret, one way, so it is the same after every save and says nothing of the secret - which borgo writes into the developer's own pages and into the overlay's page - in the document, where only a page of that origin reads it - and which no address ever answers with. `compare.json` takes it too. `errors.json` takes that token, or the `secret` of `.borgo/dev.json`, which is how a tool that is not a browser reads it: `borgo mcp` does. The secret of the file reads the errors and does nothing else: it reports none and opens no editor.
+- **With a secret.** `error` and `open` take the session's token - made from the session's secret, one way, so it is the same after every save and says nothing of the secret - which borgo writes into the developer's own pages and into the overlay's page - in the document, where only a page of that origin reads it - and which no address ever answers with. `compare.json` and `unsent.json` take it too. `errors.json` takes that token, or the `secret` of `.borgo/dev.json`, which is how a tool that is not a browser reads it: `borgo mcp` does. The secret of the file reads the errors and does nothing else: it reports none and opens no editor.
 
 A phone on the network, a page of another site open in the same browser, a public name pointed at `127.0.0.1`, a program on the machine with no secret and anything behind a tunnel are all answered `403` - whatever `BORGO_HOST` the session listens on.
 

@@ -388,6 +388,17 @@ The app asks for [React Compiler](react-compiler.md) and does not have it: the p
 
 A warning of the build. [`react-compiler.json`](react-compiler.md) names a file that no page, island or client component brings to a browser: what is named in it is compiled for nobody. The page that used it exports `hydrate = false` now, the import is gone, or the component is drawn by the server alone. Take the file out of `react-compiler.json`.
 
+## BORGO_E4180
+
+A warning of `borgo dev` and `borgo build`, with either engine. A page that says `hydrate = false`, or `pages/_500.tsx`, draws a component that needs the browser: it calls `useState`, `useReducer`, `useEffect`, `useMutation` or another hook of state or effects, or it puts a function on an element, as in `<button onClick={...}>`. React draws the component on the server and the browser is sent no code of it, so the page looks right and the button does nothing. The line gives the file, the place, the component and the pages that draw it. In `borgo dev` the page itself says it too, once in a tab.
+
+- **With [Intarsio](intarsio.md)**, move the part that needs the browser to a file that begins with `"use client"`, and render it from the page.
+- **With the default engine**, make it an [island](client-navigation.md#islands). There `"use client"` does nothing by itself.
+- **Or let the page hydrate**: delete `export const hydrate = false`.
+- **In `_500.tsx`**, which is never hydrated, use a link or a form.
+
+It is a warning and not an error because the page is right as far as it goes: a component written for a page that hydrates may be shown on this one as a picture of itself. Nothing is said of a component that also reaches the browser by a page that hydrates, an island or a client component, of the hooks that work on a server (`useId`, `useMemo`, `useContext`, `use`, ...), of a state whose setter is not taken, of a handler that is only passed on (`onClick={props.onClick}`), or of the components of a package. A function given to a client component is [another mistake](#borgo_e4151).
+
 ## BORGO_E4201
 
 The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2` for its server pages) and is off for this process: every page renders with `react-dom/server`, as in 1.x and as without the variable. Printed once at boot with the reason: a React the renderer was not compared on, a React whose internals are not shaped as it expects, or a test page it did not render byte for byte like `react-dom/server`. Pages are correct and merely not faster. Install a React the release names, or take `BORGO_SSR=borgo` away (`BORGO_SSR=react` beside `BORGO_ENGINE=2`) to stop the line. [The page renderer](performance.md#the-page-renderer).

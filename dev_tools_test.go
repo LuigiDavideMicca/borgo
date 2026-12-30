@@ -43,7 +43,7 @@ func TestDevToolCaller(t *testing.T) {
 }
 
 func TestDevToolPaths(t *testing.T) {
-	for _, p := range []string{"/__borgo/dev/errors.json", "/__borgo/dev/error", "/__borgo/dev/open", "/__borgo/dev/panels.js", "/__borgo/dev/panels.json", "/__borgo/dev/panels/stats-views.js", "/__borgo/dev/inspect.json", "/__borgo/dev/compare.json"} {
+	for _, p := range []string{"/__borgo/dev/errors.json", "/__borgo/dev/error", "/__borgo/dev/open", "/__borgo/dev/panels.js", "/__borgo/dev/panels.json", "/__borgo/dev/panels/stats-views.js", "/__borgo/dev/inspect.json", "/__borgo/dev/compare.json", "/__borgo/dev/unsent.json"} {
 		if !devToolPath(p) {
 			t.Errorf("%s is one", p)
 		}

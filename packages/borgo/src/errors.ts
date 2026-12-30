@@ -115,6 +115,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4172: { where: "build", meaning: "React Compiler does not take a function it was asked for, which stays as it is written." },
   BORGO_E4173: { where: "build", meaning: "The app has no oxc-transform-react, which React Compiler is, or not the version borgo is tested with." },
   BORGO_E4174: { where: "build", meaning: "react-compiler.json names a file that no browser is sent." },
+  BORGO_E4180: { where: "build", meaning: "A page that is never hydrated calls a state or effect hook, or has a handler on an element: no browser is sent the code that would run it." },
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
   BORGO_E4203: { where: "render", meaning: "The page renderer met something it does not take after the first bytes of a page were sent." },

@@ -167,6 +167,9 @@ export function createInspector({ api, routes = apiPatterns(), policyFor }: Insp
       if (record) record.route = route;
     },
 
+    // the file of the page last drawn at an address
+    fileAt: (address: string): string | null => pages.get(address)?.route?.file ?? null,
+
     // the door. null: another address
     answer(req: Request, url: URL, options: { behindFront?: boolean; token?: string } = {}): Response | null {
       if (url.pathname !== DEV_INSPECT_PATH) return null;

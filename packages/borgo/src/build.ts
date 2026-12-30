@@ -62,6 +62,7 @@ import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
 import { bridgeDefine, sourceBridge } from "./bridge";
 import { generationsToKeep, recordedFiles, type Generations } from "./generations";
+import { notInBrowser, warnNotRun, type NotRun } from "./not-in-browser";
 import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, readBoundaryIndex, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
 import { writeModules } from "./navigation-modules";
@@ -1979,7 +1980,15 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     }
   }
 
-  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, runtimeImages: !!imagesForPages, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
+  // what is drawn on the server alone, and what the browser is sent beside it: not-in-browser.ts
+  const rootsOf = (file: string) => [file, ...layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`), ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))].map((f) => `pages/${f}`);
+  const all = [...hydrateOf];
+  const still = {
+    drawn: [...all.filter(([, hydrate]) => hydrate === "false").map(([file]) => ({ file, roots: rootsOf(file) })), ...(files.includes("_500.tsx") ? [{ file: "_500.tsx", roots: ["pages/_500.tsx"] }] : [])],
+    sent: [...new Set([...all.filter(([, hydrate]) => hydrate !== "false").flatMap(([file]) => rootsOf(file)), ...islandFiles.map((file) => `islands/${file}`)])],
+  };
+
+  return { still, hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, runtimeImages: !!imagesForPages, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
 }
 
 // packages.ts as the last generateManifest of this process read it: what the
@@ -2013,6 +2022,8 @@ export type BuildResult = {
   preloaded: string[];
   // what client/'s entries were bundled into: entries, their chunks and stylesheets
   clientAssets: Asset[];
+  // what a page that is never hydrated asks of a browser, which borgo dev shows on the page as well
+  notRun?: NotRun[];
   // in an app with a react-compiler.json: how many functions it compiled, wrapped in memo, left
   reactCompiler?: import("./react-compiler").CompilerReport;
 };
@@ -2986,7 +2997,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const clientConfig = await readClientConfig();
   // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)
   const compiler = existsSync("react-compiler.json") ? await (await import("./react-compiler")).openReactCompiler({ dev, warn: (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`) }) : null;
-  const { hasIslands, hydratedPages, pwa, theme, slots, runtimeImages, remoteImages, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
+  const { still, hasIslands, hydratedPages, pwa, theme, slots, runtimeImages, remoteImages, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
@@ -2999,6 +3010,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry(hasIslands && boundaries.entries.size > 0));
   }
   else forgetBoundaries(genDir);
+  // a hook or a handler that no browser is sent: said beside the build, never in its way
+  const notRun = ahead(notInBrowser(process.cwd(), still.drawn, () => [...still.sent, ...listClientEntries().map((one) => one.file)], islandScopeBuild()));
+  running.push(notRun);
   forgetNavigation(genDir);
   let navigation: NavigationPlan | null = null;
   if (navigationBuild(dev)) navigation = await planNavigation(process.cwd(), drawnAlone, boundaries!.classified.server);
@@ -3459,9 +3473,12 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       css: stylesheet,
     });
   }
+  const stillAsked = await notRun;
+  warnNotRun(stillAsked, islandScopeBuild());
   return {
     assets,
     chunkMap,
+    ...(stillAsked.length ? { notRun: stillAsked } : {}),
     ...(graph ? { graph } : {}),
     names,
     fonts: fontFiles,

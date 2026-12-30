@@ -34,7 +34,7 @@ const KEPT = 20;
 const AROUND = 5;
 
 export type DevFrame = { file: string; line: number; column: number; fn?: string; app: boolean };
-export type DevErrorKind = "render" | "client" | "rejection" | "hydration" | "build" | "difference";
+export type DevErrorKind = "render" | "client" | "rejection" | "hydration" | "build" | "difference" | "unsent";
 export type DevErrorOrigin = "server" | "browser";
 export type DevError = {
   id: number;
@@ -101,6 +101,7 @@ const DOCS_BY_KIND: Record<DevErrorKind, string> = {
   hydration: "faq-and-troubleshooting.md",
   build: "dev-experience.md#the-error-overlay",
   difference: "intarsio.md#the-second-drawing",
+  unsent: "errors.md#borgo_e4180",
 };
 // what the two signs of a diff stand for
 export const DIFF_SIGNS = (kind: DevErrorKind): { plus: string; minus: string } => (kind === "difference" ? { plus: "Intarsio", minus: "react-dom" } : { plus: "the browser", minus: "the server" });

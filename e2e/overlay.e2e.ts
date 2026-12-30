@@ -23,7 +23,7 @@ const freePort = () =>
     });
   });
 
-type Session = { dir: string; base: string; server: ChildProcess; broken: string; original: string };
+type Session = { said: () => string; dir: string; base: string; server: ChildProcess; broken: string; original: string };
 
 async function start(env: Record<string, string>): Promise<Session> {
   // under examples/tasks, as the other fixtures are run: its node_modules is the nearest
@@ -37,22 +37,26 @@ async function start(env: Record<string, string>): Promise<Session> {
   const server = spawn("bun", [cli, "dev"], {
     cwd: dir,
     shell: process.platform === "win32",
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
     env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort), BORGO_RENDER_PORT: String(renderPort), ...env },
   });
+  let heard = "";
+  for (const stream of [server.stdout!, server.stderr!]) stream.setEncoding("utf8").on("data", (some: string) => (heard += some));
+  const said = () => heard.replace(/\x1b\[[0-9;]*m/g, "");
   const deadline = Date.now() + 180_000;
   for (;;) {
     try {
       if ((await fetch(base + "/", { signal: AbortSignal.timeout(2_000) })).ok) break;
     } catch {}
     if (Date.now() > deadline) {
-      stop({ dir, base, server, broken: "", original: "" });
+      stop({ said, dir, base, server, broken: "", original: "" });
       throw new Error("borgo dev never answered on the overlay fixture");
     }
     await new Promise((r) => setTimeout(r, 500));
   }
   const broken = join(dir, "pages", "broken.tsx");
-  return { dir, base, server, broken, original: readFileSync(broken, "utf8") };
+  return { said, dir, base, server, broken, original: readFileSync(broken, "utf8") };
 }
 
 // the process first, its files after: a watcher still alive would rebuild what is being removed
@@ -211,6 +215,42 @@ test.describe("under borgo dev's own policy", () => {
     await panel.locator("[data-borgo-dismiss]").click();
     await expect(page.locator("#borgo-overlay")).toHaveCount(0);
     await expect(page.locator("h1")).toHaveText("click");
+    expect(session!.said()).toContain("in the browser: Error: the click broke (pages/click.tsx:13) GET /click");
+  });
+
+  test("a page that works on the server and breaks in the browser says so over the page and in the terminal", async ({ page }) => {
+    await page.goto(`${session!.base}/browser-only`);
+    const panel = page.locator("#borgo-overlay .borgo-ov");
+    await expect(panel.locator("h1")).toContainText("only the browser broke");
+    await expect(panel.locator(".where").first()).toContainText("pages/browser-only.tsx:3:");
+    await expect.poll(() => session!.said()).toContain("in the browser: Error: only the browser broke (pages/browser-only.tsx:3) GET /browser-only");
+    await panel.locator("[data-borgo-dismiss]").click();
+    await expect(page.getByRole("alert")).toContainText("This page stopped working");
+  });
+
+  test("a hook and a handler no browser is sent are named in the terminal, and once in a tab over the page", async ({ page }) => {
+    const { base, said } = session!;
+    expect(said()).toMatch(/pages\/still\.tsx:6:21 Still calls useState\(\), and it never runs: this page says hydrate = false.*\[BORGO_E4180\]/);
+    expect(said()).toContain("pages/still.tsx:10:15 Still has onClick on <button>");
+    const answered = () => page.waitForResponse((res) => res.url().includes("/__borgo/dev/unsent.json"));
+    let answer = answered();
+    await page.goto(`${base}/still`);
+    expect((await answer).status()).toBe(200);
+    const panel = page.locator("#borgo-overlay");
+    await expect(panel.locator("h1")).toContainText("islands/");
+    await expect(panel.locator(".where").first()).toContainText("pages/still.tsx:6:21");
+    await panel.locator("[data-borgo-dismiss]").click();
+    await expect(panel).toHaveCount(0);
+    answer = answered();
+    await page.reload();
+    await answer;
+    // a page beside it is asked nothing of
+    answer = answered();
+    await page.goto(`${base}/click`);
+    expect((await answer).status()).toBe(204);
+    await expect(panel).toHaveCount(0);
+    // and it is the developer's alone
+    for (const headers of [{}, { "X-Borgo-Dev": "1" }] as Record<string, string>[]) expect((await fetch(`${base}/__borgo/dev/unsent.json?page=/still`, { headers })).status).toBe(403);
   });
 });
 

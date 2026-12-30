@@ -420,12 +420,17 @@ export async function compareAnswer(req: Request, url: URL, second: Pick<PageDra
 }
 
 // Runs in the browser, written out as text: nothing outside of it is there
-async function showCompared(wire: typeof wireOverlay, path: string): Promise<void> {
+async function showOnPage(wire: typeof wireOverlay, path: string): Promise<void> {
   const token = (window as { __BORGO_DEV__?: unknown }).__BORGO_DEV__;
   if (typeof token !== "string") return;
   const answer = await fetch(`${path}?page=${encodeURIComponent(location.pathname + location.search)}`, { headers: { "X-Borgo-Dev": token } }).catch(() => null);
   if (answer?.status !== 200 || document.getElementById("borgo-overlay")) return;
-  const { html, text } = (await answer.json()) as { html: string; text: string };
+  const { html, text, once } = (await answer.json()) as { html: string; text: string; once?: string };
+  // (what is said once in a tab: it is there again at every load, and the page works)
+  try {
+    if (once && sessionStorage.getItem("borgo:said") === once) return;
+    if (once) sessionStorage.setItem("borgo:said", once);
+  } catch {}
   const host = document.createElement("div");
   host.id = "borgo-overlay";
   host.style.cssText = "position:fixed;inset:0;z-index:99999;overflow:auto;background:#221b16";
@@ -440,4 +445,5 @@ async function showCompared(wire: typeof wireOverlay, path: string): Promise<voi
   document.documentElement.append(host);
   wire(root, token, text, () => host.remove());
 }
-export const COMPARE_CLIENT = `(${showCompared.toString()})(${wireOverlay.toString()}, ${JSON.stringify(COMPARE_PATH)});\n`;
+export const panelClient = (path: string) => `(${showOnPage.toString()})(${wireOverlay.toString()}, ${JSON.stringify(path)});\n`;
+export const COMPARE_CLIENT = panelClient(COMPARE_PATH);
