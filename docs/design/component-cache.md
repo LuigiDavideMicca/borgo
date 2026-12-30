@@ -1,6 +1,6 @@
 # Design note: a component that is kept, and a kept page with live parts
 
-Status: **approved; steps 1 to 6 of [nine](#how-it-would-be-built) are built**: `keep`, its rule, its store and its purge, with client components and islands in it; `live`, and the kept page with live parts, behind a guard too. Answers to a navigation with live parts, client components in a live part, and prerendering are not: what this page says of them is a plan. [For who writes an app](../kept-components.md). It covers row G6 of the 2.0 gap list: a component whose output is reused, and a page kept for everybody with parts drawn for one visitor. Both are for server pages (`hydrate = false`) with `BORGO_ENGINE=2`. The decisions are [at the end](#decisions).
+Status: **approved; steps 1 to 8 of [nine](#how-it-would-be-built) are built, but for what they left out**: `keep`, its rule, its store and its purge, with client components and islands in it; `live`, and the kept page with live parts, behind a guard too. Answers to a navigation have their live parts too. Client components in a live part and [prerendering at the build](#made-at-build) are left out, with the reason; the image without a renderer is a plan. [For who writes an app](../kept-components.md). It covers row G6 of the 2.0 gap list: a component whose output is reused, and a page kept for everybody with parts drawn for one visitor. Both are for server pages (`hydrate = false`) with `BORGO_ENGINE=2`. The decisions are [at the end](#decisions).
 
 The numbers were measured for this note on 29 December 2026 with Bun 1.5.0, Go 1.27.5 and React 19.3.1, on loopback, on a four-core i7-1165G7 with Windows **busy with other test runs**. Read the ratios, not the microseconds. The probes were small throwaway programs, not borgo.
 
@@ -268,14 +268,32 @@ The status is sent. These are the consequences, not defects to hide:
 
 ### Navigation by data
 
-The format on `2.0/navigation` fits: a live part is its waiting part. The kept answer holds the lines up to the header, template and page; each part arrives as `["w", token, number, node]` or `["x", ...]` if it failed; the front writes the closing `["z", ...]`, because only it knows how many lines went. Two things must be agreed with that branch: the header's `code` must list the client components of *every* part the page can draw, since it leaves first; and the kept answer stays under its own key (`navigationKey`). `X-Borgo-Who` is said per request and is in no copy, as there.
+The [format](navigation-format.md) needed nothing new: a live part is its waiting part. The kept answer holds the lines up to the page's, under its own key (`navigationKey`); each part arrives as `["w", token, number, node]`, after the templates it brings, or as `["x", ...]` if it failed; the front writes the closing `["z", ...]`, because only it knows how many lines went. `X-Borgo-Who` is said per request and is in no copy.
 
-**Now, with steps 1 to 3 and the navigation together**: in an answer to a navigation a kept component is drawn in its place, for whoever asks, and the log says nothing of it, since nothing is wrong with the component. The shared render of an answer says so to the front (`X-Borgo-Unkept`), so that answer is not kept, while the document is: the copy would have neither the component's time nor its tags. To keep nodes beside the HTML belongs with step 7. **A page with a `live` too**: its answer is drawn whole, for who asks, and is not kept; the document is.
+- **The shared render** writes each live component as a part that waits and that it does not draw (`Left`, in `engine.js`), and learns its number. In front of the lines goes the frame of a document's copy, with the token, the count, and the templates the copy brought. The fallback is looked at as in a document. One that stands where nothing can follow - in the fallback of another part - has no number, and the answer is not kept.
+- **The parts** are asked with the same question, behind the same guards, whose answer goes through `navigation.respond`. Each is drawn as an answer of its own under the copy's token, with ids of its own (`<token>l<number>`), whole, and its lines are taken from it. A template goes once.
+- **The front** sends the header and the templates at once, and the page with the parts that are ready within 100 ms: the browser applies what came together before it paints, so a quick part never shows its fallback. A part that cannot be drawn apart (`["b", n]`), or a copy of another build, ends in `["load", ...]`: the document is right where the line could not be.
+- **A kept component** in the shared render of an answer is asked of its store first, for the rule, the time and the tags, and then drawn in its place, since the store has HTML. So it is drawn once more for each copy of an answer. Nodes beside the HTML would save that one draw, and cost a second form of every copy: left out.
+
+Measured on 30 December 2026, a page of 300 rows on loopback, medians of 30, in ms, on the same busy machine:
+
+| Loader, live part | Before: kept part / live part | Now: kept part / live part | The document's |
+| --- | --- | --- | --- |
+| 0 ms, 0 ms | 3.0 / 3.0 | 1.4 / 1.4 | 1.5 / 1.5 |
+| 20 ms, 0 ms | 23.5 / 23.4 | 1.2 / 1.2 | 1.4 / 1.4 |
+| 200 ms, 0 ms | 203.5 / 203.5 | 1.4 / 1.4 | 1.5 / 1.5 |
+| 200 ms, 300 ms | 503.4 / 503.4 | 101.4 / 302.5 | 101.6 / 302.7 |
 
 ## Made at build
 
-- **`revalidate` with `prerender = true`**, or a page that needs no api: `borgo build` draws the shared copy and writes it in the format the page cache already saves on disk, for each language, theme and site, with `prerenderPaths` for a dynamic route. `borgo start` finds it as a saved copy: the first visitor after a deploy waits for nothing. A page that fails there fails the build, by name. Only with `BORGO_ENGINE=2`: in 1.x the pair means something else to `borgo export` and must not begin to need an api at build. Not for tenants: the build does not know them.
-- **`borgo export`** draws a `keep` in place, and without the rule: its api is no front's and marks nothing. A page that draws a `live` is refused by name, like a `revalidate` page now: a static host has nobody to ask.
+- **Left out: the copy drawn at the build.** It would give one thing, that the first visitor of each page after a deploy does not wait for its loader; everybody after that has the copy as it is. It costs more than that is worth, and one of its costs is not a matter of lines:
+  - *The build does not know the page's address.* The scheme and the host are in the key of a copy because they are in the page (`cacheKeyWith`), and a copy under a guessed host is either never found or, asked under another name, the canonical links of somebody else's site. Only an app with `sites.ts` says its origins.
+  - *Its data is the build machine's.* A build in CI or in an image has no database, or another one, and the copy would be served as if it were the site's until its time is over; with `"manual"`, until somebody purges it.
+  - The disk format is stamped with the headers the running front is configured with, which a build does not know either.
+
+  In its place: the first visit draws the page, once for all who ask meanwhile, and the copies are on disk for the next start of the same build. If the first visit ever matters, the front asking itself for its pages when it starts has the address, the data and the headers, and needs no format: that is the way to try first.
+- The plan was: **`revalidate` with `prerender = true`**, or a page that needs no api: `borgo build` draws the shared copy and writes it in the format the page cache already saves on disk, for each language, theme and site, with `prerenderPaths` for a dynamic route. `borgo start` finds it as a saved copy: the first visitor after a deploy waits for nothing. A page that fails there fails the build, by name. Only with `BORGO_ENGINE=2`: in 1.x the pair means something else to `borgo export` and must not begin to need an api at build. Not for tenants: the build does not know them.
+- **`borgo export`** draws a `keep` in place, and without the rule: its api is no front's and marks nothing. A page that draws a `live` is refused by name, and the export fails: a static host has nobody to ask. Inside a `<Suspense>` too, whose fallback would otherwise be written in the file without a word.
 - **An image without a renderer** does not exist yet; [the split](front-http2-tls-split.md) lists it as not built. The front could serve an app whose **every** page is prerendered with `"manual"`, with no live part, guard, `middleware.ts` or action. The build would say which page prevents it, and the start would refuse, not improvise. A purge there can only drop a copy nobody can draw again, so it must answer with an error. Last step, and the first to cut.
 
 ## Off unless used
@@ -290,7 +308,7 @@ The format on `2.0/navigation` fits: a live part is its waiting part. The kept a
 - **A store of components shared among processes or instances**, or on disk. The numbers say no on one machine; between machines it is a cache server, which borgo does not have.
 - **A kept part at a CDN or a mirror.** The page is private as a whole. A mirror could keep the pieces later, with the same frame.
 - **A browser refreshing one live part**, and a client-side redirect from one.
-- **Client components (`"use client"`) inside a live part**, until step 7. Islands work from the start.
+- **Client components (`"use client"`) inside a live part.** An answer to a navigation could bring them, since its header names every client component of the page. A document could not without its table of boundaries, which has left when the part is drawn; and a page whose answer is kept and whose document is not would be a rule nobody can guess. The page is drawn whole for each request meanwhile, and the log says to use an island, which works in both.
 - **A live part in the head, or inside `svg`, `math`, `select`, `textarea`, `title`**: refused, because a fallback there cannot be replaced.
 
 ## How it would be built
@@ -305,8 +323,8 @@ Each step can be merged alone, and does nothing for an app that does not use it.
 | 4, built | Stored pieces in the engine; ids; islands and client components in `keep` | 250 | two uses on one page; the comparison with react-dom |
 | 5, built | Live parts: the frame, the pieces in Go, one gzip, in place and late | 800 | kept part plus parts equals the whole render, over a corpus; cuts at every byte |
 | 6, built | Guards with the verdict first | 200 | nothing leaves before the verdict, looked at on the socket |
-| 7 | Navigation answers; client components in live parts | 350 | the navigation branch's vectors, with parts |
-| 8 | Prerendering at build; `borgo export`; the comparison in dev; docs | 350 | a deploy whose first request is a hit |
+| 7, built | Navigation answers, without client components in live parts | 350 | each answer read by the format's reference reader, and equal to its document |
+| 8, built | `borgo export`; the comparison in dev; docs. Without prerendering at build | 350 | a live part inside a `<Suspense>` fails the export |
 | 9 | The image without a renderer | 200 | every kind of page that must prevent it |
 
 About **3,200 lines** without step 9, and as many of tests. Steps 1 to 4 are useful alone. Step 5 is the largest and the riskiest.

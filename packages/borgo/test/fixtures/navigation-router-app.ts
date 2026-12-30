@@ -9,7 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/stay/a", "/stay/b", "/stay/slow", "/stay/both", "/isles", "/drawn", "/long", "/clash", "/clash/raw", "/clash/ids", "/clash/names", "/clash/seen", "/clash/seen#far", "/clash/low",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/stay/a", "/stay/b", "/stay/slow", "/stay/both", "/isles", "/drawn", "/long", "/clash", "/clash/raw", "/clash/ids", "/clash/names", "/clash/seen", "/clash/seen#far", "/clash/low", "/shop/a", "/shop/b",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -235,6 +235,18 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
     "pages/clash/seen.tsx": page("clash-seen", '{[0, 1, 2].map((i) => <section key={i} data-own={i} style={{ contentVisibility: "auto", containIntrinsicHeight: "900px", color: "red" }}>{"words ".repeat(200)}</section>)}<section data-size="" style={{ containIntrinsicSize: "auto 700px" }}>{"words ".repeat(200)}</section>{Array.from({ length: 40 }, (_, i) => <section key={i} data-p={i}><p>{"words ".repeat(120)}</p><h2 id={i === 30 ? "far" : undefined}>x</h2></section>)}') + data,
     "pages/clash/low.tsx": 'export default () => <main data-page="clash-low"><div style={{ height: 3000 }}>tall</div>{Array.from({ length: 9 }, (_, i) => <p key={i} data-p={i}>{"words ".repeat(120)}</p>)}<header><h1>low</h1><p>about it</p></header></main>;\n' + data,
     "pages/clash/names.tsx": page("clash-names", "{props.name && <img name={props.name} alt={props.name} />}<Counter name=\"names\" />", live.replace("../", "../../") + "export const loader = ({ request }: any) => ({ name: new URL(request.url).searchParams.get(\"name\") });\n") + data,
+    // kept for everybody, with parts of whoever asks: one in the layout they share, one with an island, and one that is late
+    "components/parts.tsx": `import { Island } from "borgo-framework";
+import { live } from "borgo-framework/keep";
+import Bell from "../islands/Bell";
+${after}const who = (session: unknown) => (session as { name: string } | null)?.name ?? "nobody";
+export const Hello = live("hello", { fallback: <b id="hello">hello</b> }, (_: object, { session }) => <b id="hello">hello {who(session)}</b>);
+export const Basket = live("basket", { fallback: <i id="basket">basket</i> }, ({ of }: { of: string }, { session }) => <i id="basket">basket of {who(session)}<Island name="Bell" component={Bell} props={{ name: of }} /></i>);
+export const Tardy = live("tardy", { fallback: <i id="tardy">wait</i> }, async (_: object, { session }) => (await after(500), <i id="tardy">late for {who(session)}</i>));
+`,
+    "pages/shop/_layout.tsx": 'import { As, Side } from "../../components/Side";\nimport { Hello } from "../../components/parts";\nexport default function Layout({ children }: any) {\n  return <section id="shop"><Side /><Hello /><As user="ada" />{children}</section>;\n}\n',
+    "pages/shop/a.tsx": after + live.replace("../", "../../") + 'import { Basket } from "../../components/parts";\n' + page("shop-a", '<Counter name="shop-a" /><Basket of="shop-a" />', 'export const revalidate = "manual";\nexport const loader = async () => { await after(400); return {}; };\n') + data,
+    "pages/shop/b.tsx": after + live.replace("../", "../../") + 'import { Basket, Tardy } from "../../components/parts";\n' + page("shop-b", '<Counter name="shop-b" /><Basket of="shop-b" /><Tardy />', 'export const revalidate = "manual";\nexport const loader = async () => { await after(400); return {}; };\n') + data,
     "pages/csp.tsx": page("csp", "", 'export const csp = { "img-src": ["https://img.test"] };\n') + data,
     "pages/slow.tsx": after + live + page("slow", '<Counter name="slow" />', "export const loader = async () => { await after(700); return {}; };\n") + data,
     "pages/slow2.tsx": after + live + page("slow2", '<Counter name="slow2" />', "export const loader = async () => { await after(700); return {}; };\n") + data,

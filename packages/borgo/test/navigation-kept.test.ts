@@ -7,8 +7,8 @@ import { buildApp, canServe, removeApp, startApp, type ServedApp } from "./serve
 
 // A page answered as data beside what else 2.0 does with one: components that are kept (borgo-framework/keep), a loader
 // that is handed can, usePermissions(), and the sites of sites.ts. What is kept is HTML, and an answer holds none: there
-// the component is drawn for whoever asks, and the front's copy of the answer is not made. Whatever the document shows
-// of a visitor the answer shows of the same one, and of no other.
+// the component is drawn for whoever asks - or once, for the front's copy of a page that is kept. Whatever the document
+// shows of a visitor the answer shows of the same one, and of no other.
 
 const page = (body: string, head = "") => `import { Suspense } from "react";
 import { usePermissions } from "borgo-framework/permissions";
@@ -116,15 +116,14 @@ describe.skipIf(!canServe)("a page by data, and what is kept or asked in it", ()
     expect([last(late)[0], /^\["w"/m.test(late.text), drawn(late).length]).toEqual(["z", true, 1]);
   }, 60_000);
 
-  test("a page kept for everybody with one in it is kept as a document, and its answer is drawn for each", async () => {
+  test("a page kept for everybody with one in it is kept as a document and as an answer, and not where it is one visitor's", async () => {
     const [one, two] = [await ask("/all"), await ask("/all")];
     expect([two.headers["x-borgo-cache"], drawn(two)]).toEqual(["hit", drawn(one)]);
     const answers = [await nav("/all"), await nav("/all", "ada"), await nav("/all")];
-    for (const said of answers) expect([said.status, last(said)[0], said.headers["x-borgo-cache"] === "hit", drawn(said).length, Object.keys(said.headers).filter((name) => /unkept|kept|nav-private/.test(name))]).toEqual([200, "z", false, 1, []]);
-    expect(new Set(answers.flatMap(drawn)).size).toBe(3);
+    for (const said of answers) expect([said.status, last(said)[0], drawn(said).length, Object.keys(said.headers).filter((name) => /unkept|kept|nav-private/.test(name))]).toEqual([200, "z", 1, []]);
+    expect([answers.at(-1)!.headers["x-borgo-cache"], drawn(answers[2]!)]).toEqual(["hit", drawn(answers[0]!)]);
     // (and the document's copy stands)
     expect([(await ask("/all")).headers["x-borgo-cache"], drawn(await ask("/all"))]).toEqual(["hit", drawn(one)]);
-    expect(app.said()).toContain("is not kept in an answer to a navigation");
     for (const who of ["ada", "bob", "", "ada"]) for (const said of [await ask("/all-mine", who), await nav("/all-mine", who)]) expect([who, new RegExp(`\\b${who || "nobody"}\\b`).test(said.text), said.headers["x-borgo-cache"] === "hit"]).toEqual([who, true, false]);
   }, 60_000);
 

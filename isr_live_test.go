@@ -93,6 +93,11 @@ func liveFront(t *testing.T, s *liveService) (*isr, *httptest.Server, func()) {
 	t.Helper()
 	renderer := httptest.NewServer(s)
 	t.Cleanup(renderer.Close)
+	return frontOf(t, renderer)
+}
+
+func frontOf(t *testing.T, renderer *httptest.Server) (*isr, *httptest.Server, func()) {
+	t.Helper()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
 	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, 3*time.Second))
@@ -102,7 +107,12 @@ func liveFront(t *testing.T, s *liveService) (*isr, *httptest.Server, func()) {
 
 func fetchLive(t *testing.T, base string, headers ...string) (*http.Response, string) {
 	t.Helper()
-	req, _ := http.NewRequest("GET", base+"/", nil)
+	return fetchLiveAt(t, base+"/", headers...)
+}
+
+func fetchLiveAt(t *testing.T, address string, headers ...string) (*http.Response, string) {
+	t.Helper()
+	req, _ := http.NewRequest("GET", address, nil)
 	req.Header.Set("Accept-Encoding", "identity")
 	for n := 0; n+1 < len(headers); n += 2 {
 		req.Header.Set(headers[n], headers[n+1])

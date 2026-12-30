@@ -107,6 +107,7 @@ import {
   BOOT_HEADER,
   ROUTES_PATH,
   pageAddress,
+  pageAround,
   pageParts,
   readBodyWithin,
   withCookies,
@@ -1444,6 +1445,8 @@ export async function serve({
         ...(keeping ? { keeping } : {}),
         ...(answerIslands ? { adapterIslands: answerIslands } : {}),
         parts: (req, route, props, params, status, held) => pageParts(req, route, params, status, props, renderOptions, held),
+        around: (req, route, params) => pageAround(req, route, params, renderOptions).around,
+        verdictFirst: (req, route) => verdictFirst(req, route),
         layoutsOf: (route) => layoutFiles?.[route.file] ?? [],
         slotsOf: (route) => slotFiles?.[route.file] ?? [],
         components: boundaryPages,
@@ -1512,7 +1515,7 @@ export async function serve({
   // kept: that copy is drawn without them, for whoever they let in
   const keptBehind = new Set(policyTable.filter((entry) => entry.guarded).map((entry) => entry.pattern));
   const verdictFirst = (req: Request, route: Route): boolean =>
-    keptBehind.size > 0 && Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1" && keptBehind.has(route.pattern) && !new URL(req.url).searchParams.has("__borgo");
+    keptBehind.size > 0 && Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1" && keptBehind.has(route.pattern) && [null, navigation ? "nav" : null].includes(new URL(req.url).searchParams.get("__borgo"));
   // (middleware.ts would decide of nobody: it is asked with the parts, for who asks)
   const copyBehind = (req: Request, url: URL): boolean => {
     const page = keptBehind.size > 0 ? matchPage(url.pathname) : null;
@@ -1734,9 +1737,9 @@ export async function serve({
         }
       }
       if (wantsProps) return sendJson(req, { notFound: true }, { status: 404 });
-      if (nav) return navigationNotFound(nav, req, url, []);
       const parts = partsAsked.get(req);
       if (parts) return notFound ? answerParts(req, notFound, {}, parts) : notThisPage();
+      if (nav) return navigationNotFound(nav, req, url, []);
       if (notFound && req.headers.get(STRICT_RENDER_HEADER) === "1") return keptRender(req, notFound, {}, 404, false);
       if (notFound) return renderPage(req, notFound, {}, 404);
       return new Response("not found", { status: 404 });
@@ -1767,6 +1770,8 @@ export async function serve({
       }
       return hit && { hit, route: interceptedRoute(matched.route, hit, left!.route, left!.params), origin: left!.route };
     };
+    const parts = partsAsked.get(req);
+    if (parts) return answerParts(req, matched.route, matched.params, parts);
     if (nav) {
       asker()?.late();
       const over = await interceptor();
@@ -1787,8 +1792,6 @@ export async function serve({
     // (2.0) and a slot whose loader failed is a 200 as well, with the slot's
     // error state in it: marked the same way. borgo export asks the same of
     // its own renders, which are nobody's shared copy
-    const parts = partsAsked.get(req);
-    if (parts) return answerParts(req, matched.route, matched.params, parts);
     const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
     const keeps = shared || req.headers.get(STRICT_RENDER_HEADER) === "1";
     if (keeps) return keptRender(req, matched.route, matched.params, 200, shared);
@@ -1862,14 +1865,17 @@ export async function serve({
     // they answer is the answer, and the front has sent nothing yet
     const cookies: string[] = [];
     const refused = await loaders.askGuards(req, route, params, (more) => cookies.push(...more));
-    if (refused) return withCookies(refused, cookies);
+    if (refused) return withCookies(ask.page.lines && navigation ? navigation.respond(req, refused) : refused, cookies);
     // (what is asked of the visitor from here on is asked after the headers, by parts that have a fallback)
     asker()?.late(true);
     const table = await boundaryPages.get(route.file)?.table();
     keeping.page(route, table);
+    // (with what usePermissions() reads, as around a page)
+    const part: typeof keeping.part = (one, n, around, nonce, lines) => keeping!.part(one, n, (element) => withPermissions(around(element), permissionsFor(req)), nonce, lines);
+    if (ask.page.lines) return navigation ? withCookies(navigation.parts(req, route, params, ask, part), cookies) : notThisBuild();
     const nav = navigation && entriesStay(routeScripts(route), clientEntries) ? { nav: () => navigation.forTab(req, route), ...(navigation.runtime ? { navEntry: `${switches.assetOrigin}/assets/${navigation.runtime}` } : {}) } : {};
     const options = { ...renderOptions, ...nav, redactText: (text: string) => redactLocalPathText(text, pathNeedles, rendered(route.file)) };
-    return withCookies(renderLive(req, route, params, options, ask, keeping.part), cookies);
+    return withCookies(renderLive(req, route, params, options, ask, part), cookies);
   }
 
   // the go front asks this to report the render service as reachable; it

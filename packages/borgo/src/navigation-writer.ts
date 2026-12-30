@@ -162,3 +162,38 @@ export function navigationAnswer(engine: Engine, React: DescriberReact, element:
   return { lines, facts };
 }
 const NOTHING: ReadonlySet<unknown> = new Set();
+
+// One part of an answer that is kept (keep-server.ts, live), for the visitor who asks: the lines that bring it, under the
+// token of the answer it comes after. `sent`: the templates that answer has brought, and those of the parts before this one
+export type AnswerPart = { token: string; number: number; file: ReadonlySet<string>; sent: Set<string> };
+export async function navigationPart(engine: Engine, React: DescriberReact, element: unknown, { token, number, file, sent }: AnswerPart, options: NavigationOptions & { at: object; bare: (context: object) => void; client: (type: unknown) => void }): Promise<string> {
+  const none = navigationLayers(NONE.table, React, NONE.numbers);
+  const made = await engine.renderToHtml(element, {
+    identifierPrefix: `${token}l${number}`,
+    at: options.at,
+    onError: options.onError,
+    owner: options.owner,
+    bare: options.bare,
+    wire: {
+      token, build: "", route: "", header: {}, find, file, facts: {},
+      bound: { ...none, bound: (type: unknown, ...more: [unknown, never]) => (options.client(type), none.bound(type, ...more)) },
+      guard: () => false,
+      segment: Segment,
+      own: options.own ?? NOTHING,
+      rows: options.rows,
+      complete: true,
+      needed: () => {},
+    },
+  });
+  const lines = (typeof made === "string" ? made : made.shell).split("\n").slice(1, -2);
+  const begins = `["n","${token}",`;
+  if (!lines.at(-1)?.startsWith(begins)) throw new Error("its answer is not whole");
+  lines.push(`["w","${token}",${number},${lines.pop()!.slice(begins.length)}`);
+  return lines
+    .filter((one) => {
+      const id = one.startsWith('["d",') ? (JSON.parse(one) as string[])[2]! : null;
+      return id === null || (!sent.has(id) && sent.add(id));
+    })
+    .map((one) => `${one}\n`)
+    .join("");
+}

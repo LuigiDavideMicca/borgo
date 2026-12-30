@@ -49,6 +49,12 @@ type livePage struct {
 	// where the scripts at its end begin, which the parts may add to
 	Tail int             `json:"tail"`
 	Page json.RawMessage `json:"page"`
+	// of the answer to a navigation, whose parts are lines at its end: the word
+	// each line begins with, and how many the copy has
+	Lines *struct {
+		Token string `json:"token"`
+		Count int    `json:"count"`
+	} `json:"lines"`
 
 	raw []byte
 	// what is before the first part, its fallback, what is before the next
@@ -61,6 +67,8 @@ type livePart struct {
 	At  int             `json:"at"`
 	To  int             `json:"to"`
 	Ask json.RawMessage `json:"ask"`
+	// what waits for it, in an answer to a navigation
+	Number int `json:"number"`
 }
 
 // livePiece is a stretch of the page, and the same as whole deflate blocks
@@ -91,7 +99,7 @@ func readLive(raw []byte, size int) (*livePage, error) {
 	}
 	at := 0
 	for _, p := range l.Parts {
-		if p.At < at || p.To < p.At || len(p.Ask) == 0 {
+		if p.At < at || p.To < p.At || len(p.Ask) == 0 || l.Lines != nil && p.Number < 1 {
 			return nil, fmt.Errorf("its frame does not fit it")
 		}
 		at = p.To
@@ -710,6 +718,10 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 	}
 	liveCounts.pages.Add(1)
 
+	if live.Lines != nil {
+		i.liveLines(ctx, out, key, entry, ask, budget.C, deadline.C)
+		return true
+	}
 	came := make([]*liveEvent, len(parts))
 	var tail *liveEvent
 	ended, cookie := false, ""
@@ -818,6 +830,105 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 	}
 	out.end()
 	return true
+}
+
+// liveLines is the rest of respondLive for the answer to a navigation
+// (docs/design/navigation-format.md). What the page is drawn with leaves at
+// once; the page waits for its parts as a document does, for the browser draws
+// what comes together before it shows anything, and a late part is a line of its
+// own. The last line counts them all, and only who sends them knows how many.
+func (i *isr) liveLines(ctx context.Context, out *liveOut, key string, entry *cachedPage, ask *liveAsk, budget, deadline <-chan time.Time) {
+	live := entry.live
+	came, count, left := make([]bool, len(live.Parts)), live.Lines.Count, len(live.Parts)
+	// why the browser is to load the document instead: what the copy waits for
+	// cannot be drawn apart from it, or is of another build
+	instead, ended, sent := "", false, false
+	var ready strings.Builder
+	line := func(kind string, more ...any) {
+		said, _ := json.Marshal(append([]any{kind, live.Lines.Token}, more...))
+		ready.Write(append(said, '\n'))
+		count++
+	}
+	take := func(e liveEvent, ok bool) {
+		switch {
+		case !ok:
+			ended = true
+		case e.part < 0:
+		case e.kind == "b":
+			came[e.part] = true
+			liveCounts.failed.Add(1)
+			i.dropCopy(key, entry, renderFailureCool)
+			instead = "error"
+		case e.kind == "p" && strings.HasSuffix(e.html, "\n"):
+			came[e.part] = true
+			left--
+			if sent {
+				liveCounts.late.Add(1)
+			} else {
+				liveCounts.inPlace.Add(1)
+			}
+			ready.WriteString(e.html)
+			count += strings.Count(e.html, "\n")
+		default:
+			came[e.part] = true
+			left--
+			liveCounts.failed.Add(1)
+			line("x", live.Parts[e.part].Number, "")
+		}
+	}
+	out.begin()
+	out.piece(live.pieces[0])
+	out.flush()
+	for spent := false; left > 0 && !ended && !spent && instead == ""; {
+		select {
+		case e, ok := <-ask.events:
+			take(e, ok)
+		case <-budget:
+			spent = true
+		case <-ctx.Done():
+			return
+		}
+	}
+	for instead == "" {
+		if !sent {
+			for _, p := range live.pieces[1:] {
+				out.piece(p)
+			}
+			sent = true
+		}
+		out.made.WriteString(ready.String())
+		ready.Reset()
+		if left == 0 || ended {
+			break
+		}
+		out.flush()
+		select {
+		case e, ok := <-ask.events:
+			take(e, ok)
+		case <-deadline:
+			ended = true
+		case <-ctx.Done():
+			return
+		}
+	}
+	if ask.said() == liveOld {
+		i.dropCopy(key, entry, 0)
+		instead = "build"
+	}
+	ready.Reset()
+	if instead != "" {
+		line("load", instead)
+	} else {
+		for n, one := range came {
+			if !one {
+				liveCounts.failed.Add(1)
+				line("x", live.Parts[n].Number, "")
+			}
+		}
+		line("z", count)
+	}
+	out.made.WriteString(ready.String())
+	out.end()
 }
 
 func (i *isr) liveWait() time.Duration {

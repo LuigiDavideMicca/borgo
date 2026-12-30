@@ -1609,15 +1609,21 @@ export const fulfilledNow = async (promise: Promise<unknown> | undefined): Promi
 // the page and its cards say it, and the contexts a component reads
 export type PageParts = Pick<RenderPageOptions, "site" | "i18n" | "origin" | "cardHead" | "theme" | "axes">;
 export function pageParts(req: Request, route: Route, params: RouteParamValues, status: number, props: Record<string, unknown>, options: PageParts, held?: string | null) {
-  const site = options.site?.(req) ?? null;
   // (the page is drawn here with its messages; what is said to a tab that holds them goes without)
-  const language = options.i18n?.(req, route, params) ?? null;
+  const dressed = pageAround(req, route, params, options);
+  const { site, language } = dressed;
   const told = held ? (options.i18n?.(req, route, params, held) ?? null) : language;
   const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
   const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
+  return { ...dressed, told, head };
+}
+// (what of it a part of a page has too, which is drawn without its page)
+export function pageAround(req: Request, route: Route, params: RouteParamValues, options: Pick<PageParts, "site" | "i18n" | "theme" | "axes">) {
+  const site = options.site?.(req) ?? null;
+  const language = options.i18n?.(req, route, params) ?? null;
   const theme = options.theme?.(req) ?? null;
   const axes = options.axes?.(req);
-  return { site, language, told, head, theme, axes, around: (element: import("react").ReactNode) => withTheme(withSite(withI18n(element, language), site), theme, axes) };
+  return { site, language, theme, axes, around: (element: import("react").ReactNode) => withTheme(withSite(withI18n(element, language), site), theme, axes) };
 }
 
 const gatherBody = async (chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array> => {
@@ -1679,15 +1685,13 @@ export function renderLive(
   const csrfToken = cookieToken || randomToken();
   let formed = false;
   let cookied = Boolean(cookieToken);
-  const site = options.site?.(req) ?? null;
-  const language = options.i18n?.(req, route, params) ?? null;
-  const [theme, axes] = [options.theme?.(req) ?? null, options.axes?.(req)];
+  const { site, language, around: dressed } = pageAround(req, route, params, options);
   const adapters = options.adapterIslands?.((page.adapters as { key?: string } | null)?.key ?? randomToken());
   if (adapters) adapters.resume(page.adapters);
   const islands = { rendered: 0 };
   const watch: import("./adapter-islands").IslandWatch = () => void islands.rendered++;
   if (adapters) watch.adapter = adapters;
-  const around = (element: import("react").ReactNode) => withCsrf(withTheme(withSite(withI18n(withIslandWatch(element, watch), language), site), theme, axes), csrfToken, () => (formed = true));
+  const around = (element: import("react").ReactNode) => withCsrf(dressed(withIslandWatch(element, watch)), csrfToken, () => (formed = true));
   const shell = options.shellFor?.(req) ?? options.shell;
   const ending = (): string => {
     const reacts = islands.rendered > (adapters?.count ?? 0);
@@ -1698,6 +1702,18 @@ export function renderLive(
       (reacts || page.reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain).replaceAll(NONCE_SLOT, nonceAttr)
     );
   };
+  return partsAnswer(ask.parts, async (part, n, say) => {
+    const drawn = await draw(part, n, around, nonce);
+    if (formed && !cookied) {
+      cookied = true;
+      say("c", cookieScript(csrfCookie, csrfToken, csrfCookieAttrs, nonceAttr));
+    }
+    return "html" in drawn ? { html: redactText(drawn.html) } : drawn;
+  }, ending, options.onError ?? console.error);
+}
+
+// The parts of a page as the front reads them (isr_live.go), each when it is there
+export function partsAnswer(parts: LivePart[], draw: (part: LivePart, n: number, say: (...line: unknown[]) => void) => Promise<DrawnPart>, ending: () => string, onError: (error: unknown) => unknown): Response {
   let gone = false;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -1706,18 +1722,14 @@ export function renderLive(
       };
       say("v");
       void Promise.all(
-        ask.parts.map(async (part, n) => {
-          const drawn = await draw(part, n, around, nonce);
-          if (formed && !cookied) {
-            cookied = true;
-            say("c", cookieScript(csrfCookie, csrfToken, csrfCookieAttrs, nonceAttr));
-          }
-          if ("html" in drawn) say("p", n, redactText(drawn.html));
+        parts.map(async (part, n) => {
+          const drawn = await draw(part, n, say);
+          if ("html" in drawn) say("p", n, drawn.html);
           else say("bar" in drawn ? "b" : "x", n);
         }),
       )
         .then(() => say("z", ending()))
-        .catch((error) => (options.onError ?? console.error)(error))
+        .catch(onError)
         .finally(() => {
           if (!gone) controller.close();
         });

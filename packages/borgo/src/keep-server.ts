@@ -14,7 +14,7 @@ import { carryProps, decodeProps, encodeProps, keepKey, KeepRefusal } from "./ke
 import { KEEP_COPY_BYTES, KeepStore, purgedBy, PurgeCount, type Copy, type Hole, type Purge } from "./keep-store";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
 import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, outOfFill, type Watching } from "./keep-watch";
-import { cookieLost, drawLive, liveParts, liveProps, namesAbove, readLiveAsk, type DrawnPart, type LiveAsk, type LivePart, type LivePlaces, type LiveRefusal, type PageEnd } from "./live-server";
+import { cookieLost, drawLive, liveParts, liveProps, namesAbove, readLiveAsk, type DrawnPart, type LiveAsk, type LivePart, type LivePlaces, type LiveRefusal, type PageEnd, type PartLines } from "./live-server";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import { nobodysPermissions, permissionsOf } from "./given-permissions";
@@ -27,6 +27,7 @@ import type { LoaderContext, Route } from "./router";
 import { placeFact } from "./tenants";
 import { SITE_HEADER, type Site } from "./sites";
 import { TENANT_HEADER, tenantName } from "./tenants-server";
+import { RENDER_ERRORED_HEADER } from "./isr";
 import { countryFrom, envInt, localsFrom, onceFor, pageAddress, requestApiClient, sessionFrom, SESSION_HEADER, LOCALS_HEADER, NO_LIVE_HEADER, SHARED_RENDER_HEADER, STRICT_RENDER_HEADER, UNKEPT_HEADER } from "./util";
 
 /** On a shared render: for how many milliseconds what is in it is good, and its tags. */
@@ -50,6 +51,7 @@ type Node = import("react").ReactNode;
 type Around = { ctx: { context: object; parent: Around["ctx"] } | null; fmt: { mode: number; scope: number }; plain: boolean; wire?: boolean };
 type Engine = {
   RawHtml: unknown;
+  Left: unknown;
   Placed: unknown;
   Unsupported: new () => Error & { reason: string };
   renderToHtml(element: unknown, options: object): string | Promise<{ shell: string; rest: AsyncIterable<string> }>;
@@ -129,6 +131,8 @@ type Asking = {
   // a live component was met, wherever it was drawn; and none was, on a page that needs one
   live?: boolean;
   noLive?: boolean;
+  // why a page is no file of borgo export's
+  unexported?: string;
 };
 type Owner = Asking | Watching;
 // one fill, and everybody who waits for it
@@ -190,11 +194,11 @@ export type KeepServer = {
   /** Written in front of the scripts at the end of a page the front may keep with live parts. */
   ending(end: PageEnd): string;
   /** The page as the front keeps it with its live parts; null where it has none, or is not to be kept. */
-  frame(html: string, guarded: boolean): { head: string; html: string } | null;
+  frame(html: string, guarded: boolean, lines?: boolean): { head: string; html: string } | null;
   /** What the front asks for, or null for what is no question of its. */
   asked(text: string): (LiveAsk & { build: string }) | null;
   /** One part of a kept page, for the visitor of the request in hand. */
-  part(part: LivePart, n: number, around: (element: Element) => Node, nonce: string): Promise<DrawnPart>;
+  part(part: LivePart, n: number, around: (element: Element) => Node, nonce: string, lines?: PartLines): Promise<DrawnPart>;
 };
 // what an api route may read for a page whose copy is one for each language and theme
 const PAGES_OWN = new Set(["-", "language", "theme"]);
@@ -935,6 +939,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     const Place = async () => {
       try {
         const html = await fallbackOf(one, n, at, engine, around, outside);
+        // (looked at as in a document, and written as the answer writes it)
+        if (around.wire) return h(engine.Left, { fallback: one.fallback, told: (number: number) => void (places.parts[n]!.number = number) }) as Awaited<Node>;
         return h(engine.RawHtml, { html: `<!--${places.token}s${n}-->${html}<!--${places.token}e${n}-->` }) as Awaited<Node>;
       } catch (error) {
         const why = `the fallback of ${where(one)} ${error instanceof Error ? error.message : error}`;
@@ -967,21 +973,22 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       at.live = true;
       const props = liveProps(given);
       if (props instanceof KeepRefusal && dev) throw new Error(`${where(one)}: ${props.message}. Fix: ${props.fix} [BORGO_E4215]`);
-      if (!render && at.req.headers.get(STRICT_RENDER_HEADER) === "1") {
-        throw new Error(`${where(one)} is drawn for each visitor, and an exported page has nobody to ask: leave it out of the pages of borgo export [BORGO_E4215]`);
+      if (!at.shared && at.req.headers.get(STRICT_RENDER_HEADER) === "1") {
+        // (not thrown: a <Suspense> would take it for a part of the browser's, and the file would have its fallback)
+        at.unexported ??= `${where(one)} is live, which is drawn for each visitor, and a file has nobody to ask: serve the page with borgo start [BORGO_E4215]`;
+        return null;
       }
       const fine = typeof props === "string" ? decodeProps(props) : given;
       if (!at.shared || at.parts) return liveInPlace(one, fine, at);
       const why =
         props instanceof KeepRefusal ? props.message
         : !around || !engine ? "was drawn by react-dom/server"
-        : around.wire ? "is drawn whole in an answer to a navigation"
         : lives.barred(one.name) ?? (!around.plain || around.fmt.mode === 4 || around.fmt.mode === 5 || around.fmt.scope & 1
           ? "stands inside a client component, the head, or an <svg>, <math>, <select> or <noscript>, where its fallback could not be replaced"
           : null);
       if (why === null) return livePlace(one, fine, props as string, at, engine!, around!, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R);
       at.unkept ??= `${one.name}, which is live, ${why}`;
-      if (!around?.wire && around && !lives.barred(one.name)) once(`live\n${one.name}\n${why}`, `borgo: ${where(one)} ${why}. The page it stands on is drawn for each request, and not kept [BORGO_E4215]`);
+      if (around && !lives.barred(one.name)) once(`live\n${one.name}\n${why}`, `borgo: ${where(one)} ${why}. The page it stands on is drawn for each request, and not kept [BORGO_E4215]`);
       return liveInPlace(one, fine, at);
     },
     draw(kept, given) {
@@ -1014,11 +1021,10 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (dev) return start(kept, given, at, null, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R, id);
       // react-dom draws this page: the renderer is loading, off, or handed it back
       if (!around) return notKept(kept, given, at, null);
-      // (what is kept is HTML, and an answer to a navigation holds none: the component is drawn into it as any other)
-      if (around?.wire) {
-        at.unkept ??= `${kept.name} is not kept in an answer to a navigation`;
-        return inPlace(kept, given, at);
-      }
+      // What is kept is HTML, and an answer to a navigation holds none: the component is drawn into it as any other. An
+      // answer that is kept asks for the copy first, for what it is made from and how long it is good - and whether it is
+      if (around.wire && !at.shared) return inPlace(kept, given, at);
+      if (around.wire && around.plain) return start(kept, given, at, around, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R, id).then(() => inPlace(kept, given, at)) as unknown as Element;
       if (around && !around.plain) return notKept(kept, given, at, "it stands inside a client component, a <select> or the head");
       return (around && hit(engine!, kept, given, at, around, id)) ?? start(kept, given, at, around, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R, id);
     },
@@ -1070,7 +1076,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       at.places.end = end;
       return `<!--${at.places.token}z-->`;
     },
-    frame(html, guarded) {
+    frame(html, guarded, lines) {
       const at = asking.here();
       if (!at) return null;
       if (!at.places) {
@@ -1087,18 +1093,18 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         once(`live\n${at.route?.file}\n${at.read}`, `borgo: pages/${at.route?.file} is not kept: <${name}> on it is live, so the rest of it is everybody's, and that read ${at.read}. Fix: read it in a live component [BORGO_E4215]`);
       }
       if (at.unkept) return null;
-      const framed = lives.frame(html, at.places, wiring.build ?? "", guarded);
+      const framed = lives[lines ? "lines" : "frame"](html, at.places, wiring.build ?? "", guarded);
       if (typeof framed !== "string") return framed;
       at.unkept = framed;
       return null;
     },
     asked: readLiveAsk,
-    async part(part, n, around, nonce) {
+    async part(part, n, around, nonce, lines) {
       const at = asking.here();
       if (!at) return { failed: true };
       at.parts = true;
       await ready();
-      return lives.draw(part, n, { owner: at, req: at.req, client: at.client }, forLive(at), around, nonce, h);
+      return lives.draw(part, n, { owner: at, req: at.req, client: at.client }, forLive(at), around, nonce, h, lines);
     },
     seal(headers) {
       const at = asking.here();
@@ -1107,6 +1113,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       const tags = encodeURIComponent(JSON.stringify([...(at.tags ?? [])]));
       if (tags.length > TAGS_BYTES) at.unkept ??= `its components have more than ${TAGS_BYTES} bytes of tags`;
       if (at.noLive) headers.set(NO_LIVE_HEADER, "1");
+      if (at.unexported) headers.set(RENDER_ERRORED_HEADER, at.unexported.replace(/[^\x20-\x7e]/g, "?"));
       // a header's value is of visible characters
       if (at.unkept) headers.set(UNKEPT_HEADER, at.unkept.replace(/[^\x20-\x7e]/g, "?").slice(0, 300));
       else if (at.until !== undefined) headers.set(KEPT_HEADER, `${at.until === Infinity ? "-" : Math.max(0, Math.floor(at.until - Date.now()))};${tags}`);

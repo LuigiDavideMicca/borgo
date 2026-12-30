@@ -1797,6 +1797,20 @@ function renderSuspense(props) {
   lastText = false;
 }
 
+// A part of an answer that somebody else draws, and sends later (keep-server.ts, live): what stands in for it is written
+// here as a Suspense's is, and `told` hears its number, or 0 where nothing can come after it
+function Left() { return null; }
+function renderLeft(props) {
+  const pSeg = seg, pFmt = fmt, pLevel = level, stands = newSeg(false, false);
+  wireOpen(1);
+  pSeg.chunks.push(out, { b: true, status: B_PENDING, content: null, fallback: stands, told: props.told, among: (pFmt.scope & 4) !== 0 });
+  seg = stands; fmt = scoped(pFmt, pFmt.scope | 12); out = ""; lastText = false; row = 0;
+  renderNode(props.fallback);
+  stands.chunks.push(out);
+  seg = pSeg; fmt = pFmt; out = ""; lastText = false; level = pLevel;
+  return true;
+}
+
 // ---------------------------------------------------------------- host elements
 function innerHTMLOf(inner, children) {
   if (children != null) throw Error("Can only set one of `children` or `props.dangerouslySetInnerHTML`.");
@@ -2350,6 +2364,7 @@ function renderSpecial(info, type, props) {
 //   needed()           told that they must be
 //   rendered           the client components are rendered here too: see wireComponent
 //   facts              told of what the caller must know: { csrf }
+//   complete           the answer is one text, and holds nothing that is still to come: a part of a kept one
 //   rows(line)         where the app has islands of other frameworks: what the line that draws them says of them, or ""
 function wireAnswer(o) {
   return { ...o, stop: noop, again: false, nodes: 0, waits: 0, lines: 0, sent: new Set(), failed: [] };
@@ -2604,6 +2619,7 @@ function wireList(children) {
 // away, and a server child is drawn when the component draws it, in the contexts around it there (wireDrawn). What it
 // did not draw is drawn at the end, guards left out (wireWaits), and nothing is sent before that is known
 function wireComponent(node, type, props) {
+  if (type === Left) return renderLeft(props);
   if (type === wire.segment) {
     wireOpen(1);
     wirePut('["g",' + JSON.stringify(props.name) + "," + JSON.stringify(props.address) + ",");
@@ -2819,11 +2835,15 @@ function wireFlush(r, s, used) {
     if (typeof c === "string") text += c;
     else if (!c.b) text += wireFlush(r, c, used);
     else if (c.status === B_COMPLETED) text += '["w",0,' + wireFlush(r, c.content, used) + "]";
-    else if (c.among) text += '["w",0,' + wireFlush(r, c.fallback, used) + "]";
+    else if (c.among || (r.wire.complete && c.status === B_ERRORED)) {
+      c.told?.(0);
+      text += '["w",0,' + wireFlush(r, c.fallback, used) + "]";
+    }
     else {
       if (++r.wire.waits > LIMITS.waits) unsupported("limit");
       c.id = r.wire.waits;
-      if (c.status === B_ERRORED) r.wire.failed.push(c);
+      if (c.told !== undefined) c.told(c.id);
+      else if (c.status === B_ERRORED) r.wire.failed.push(c);
       else { c.flushed = true; r.flushedPending++; }
       text += '["w",' + c.id + "," + wireFlush(r, c.fallback, used) + "]";
     }
@@ -3382,7 +3402,7 @@ function renderToHtml(element, options) {
         if (r.pendingRoot > 0 || r.blockers > 0) return;
         if (r.wire !== null) {
           // (whether a client component draws what it was given is known when all of it was rendered, not before)
-          if (r.wire.rendered && r.pendingAll > 0) return;
+          if ((r.wire.rendered || r.wire.complete) && r.pendingAll > 0) return;
           let first;
           try {
             first = withState(r, () => flushShell(r));
@@ -3456,5 +3476,5 @@ function internalsShapeOk() {
 
 // what the renderer keeps between requests, for the tests that hold it bounded
 const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, Placed, scoping, renderToHtml, wireWord, around, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, Left, ServerRegion, ClientBound, Placed, scoping, renderToHtml, wireWord, around, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
 }

@@ -442,10 +442,10 @@ A component made with `live()` answered with a `Response`, a redirect most of th
 A page that exports `revalidate` and shows a component made with `live()` is drawn for each request and not kept. Nobody is shown anything wrong; the page costs a whole render each time. The message says why:
 
 - **The rest of the page read its visitor**: the session, a cookie, the country, or a route of the api that read the session. That part is everybody's. Read it in a live component.
-- **The live component needs its page**: it holds a client component or an `<OnlyIfDrawn>`, or it reads a React context that something on the page may provide. The first visitor who meets it is shown the fallback, and for the next minute the page is drawn whole for each request. Then it is kept again, since it may have been one visitor's branch that needed it. Use an `<Island>` for what runs in the browser, and pass the value of a context as a prop.
+- **The live component needs its page**: it holds a client component or an `<OnlyIfDrawn>`, or it reads a React context that something on the page may provide. The first visitor who meets it is shown the fallback, or by a [navigation by data](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1) has the document loaded, and for the next minute the page is drawn whole for each request. Then it is kept again, since it may have been one visitor's branch that needed it. Use an `<Island>` for what runs in the browser, and pass the value of a context as a prop.
 - **Its fallback could not be replaced**: it stands inside a client component, the `<head>`, an `<svg>`, a `<select>`, or the fallback holds an island.
 - **Its props cannot be kept with the page**: they are what a kept component's may be - text, numbers, booleans, null, arrays and plain objects.
-- **`borgo export`** refuses the page, since a file has nobody to ask.
+- **`borgo export`** refuses the page, since a file has nobody to ask, and publishes nothing. Take the component out of that page, or give the page `revalidate`: it is then left out of the export, and served by `borgo start`.
 
 ## BORGO_E4216
 

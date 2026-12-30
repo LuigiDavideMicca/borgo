@@ -14,9 +14,11 @@ import { isUndecided } from "./undecided";
 export type Ctx = { context: object; parent: Ctx } | null;
 type Fmt = { mode: number; scope: number };
 /** One live component where the shared render met it, as the front hands it back. */
-export type LivePart = { name: string; props: string; mode: number; scope: number; above: string[] };
+export type LivePart = { name: string; props: string; mode: number; scope: number; above: string[]; number?: number };
 /** What the end of a kept page holds already, for who writes it again with the parts' own (util.ts). */
-export type PageEnd = { bound: boolean; reacts: boolean; adapters: unknown };
+export type PageEnd = { bound: boolean; reacts: boolean; adapters: unknown; lines?: LineEnd };
+/** The same of an answer to a navigation: whose lines the parts go on with, and the templates it brought. */
+export type LineEnd = { token: string; tpl: string; sent: string[] };
 /** What the front asks: the parts of a kept page, for the visitor of this request. */
 export type LiveAsk = { nonce: string; parts: LivePart[]; page: PageEnd };
 /** A part as it was drawn; `bar`: it can be drawn with its page alone, which is not to be kept then. */
@@ -24,6 +26,8 @@ export type DrawnPart = { html: string } | { failed: true } | { bar: string };
 
 // of one request that draws the shared copy
 export type LivePlaces = { token: string; parts: LivePart[]; end: PageEnd | null };
+// what writes a part as the lines of an answer (navigation-server.ts)
+export type PartLines = (element: ReactElement | ReactNode, part: LivePart, options: { owner: object; at: object; bare: (context: object) => void; client: (type: unknown) => void; onError: (error: unknown) => void }) => Promise<string>;
 
 type Engine = {
   Unsupported: new () => Error & { reason: string };
@@ -134,7 +138,27 @@ export function liveParts(deps: {
       return { head: JSON.stringify({ build, guarded, parts: placed, tail, page: end }), html };
     },
 
-    async draw(part: LivePart, n: number, at: { owner: object; req: Request; client: ((type: unknown) => boolean) | null }, context: (one: Live, refused: (error: LiveRefusal) => LiveRefusal) => object, around: (element: ReactElement) => ReactNode, nonce: string, h: (type: unknown, props: unknown) => ReactElement): Promise<DrawnPart> {
+    // The same of an answer to a navigation, whose lines are its places: a part comes after them, under the number of
+    // what waits for it. One whose line cannot come has the number 0, and the front keeps no such answer. `lines` is
+    // what is sent, so the last one, which counts them, is the front's to write
+    lines(text: string, places: LivePlaces, build: string, guarded: boolean): { head: string; html: string } | string {
+      const lines = text.split("\n");
+      const [first, last] = [lines[0]!, lines.at(-2)!].map((one) => JSON.parse(one) as unknown[]) as [unknown[], unknown[]];
+      const parts = places.parts.filter((one) => one.number !== undefined);
+      if (!parts.length || last[0] !== "z") return "a live component of it stands where nothing can come after it";
+      const html = `${lines.slice(0, -2).join("\n")}\n`;
+      const size = Buffer.byteLength(html);
+      const token = first[2] as string;
+      // the page itself waits a moment for the parts, and what it is drawn with is on its way
+      const page = lines.findIndex((one) => one.startsWith('["n",'));
+      const at = Buffer.byteLength(lines.slice(0, page).map((one) => `${one}\n`).join(""));
+      const sent = lines.filter((one) => one.startsWith('["d",')).map((one) => (JSON.parse(one) as string[])[2]!);
+      const lined: LineEnd = { token, tpl: (first[5] as { tpl: string }).tpl, sent };
+      const placed = parts.map((ask, n) => ({ at: n ? size : at, to: n ? size : at, number: ask.number, ask }));
+      return { head: JSON.stringify({ build, guarded, parts: placed, tail: size, page: { bound: false, reacts: false, adapters: null, lines: lined }, lines: { token, count: last[2] } }), html };
+    },
+
+    async draw(part: LivePart, n: number, at: { owner: object; req: Request; client: ((type: unknown) => boolean) | null }, context: (one: Live, refused: (error: LiveRefusal) => LiveRefusal) => object, around: (element: ReactElement) => ReactNode, nonce: string, h: (type: unknown, props: unknown) => ReactElement, lines?: PartLines): Promise<DrawnPart> {
       const one = deps.lives.get(part.name);
       const engine = deps.engine();
       let bar: string | null = null;
@@ -150,30 +174,39 @@ export function liveParts(deps: {
         const props = decodeProps(part.props);
         const ours = borgosContexts();
         const element = around(h(Object.defineProperty(() => drawLive(one, props, given, refused), "name", { value: `live(${one.name})` }), null));
+        const place = { mode: part.mode, scope: part.scope, sel: null, un: null };
+        const bare = (context: object) => {
+          const name = contextName(context);
+          if (!ours.has(context) && part.above.includes(name)) throw barring(`reads ${name ? `the React context ${name}` : "a React context with no displayName"}, which the page may provide above it: the part is drawn without its page. Pass what it needs as a prop, or put the provider inside it`);
+        };
+        const client = (type: unknown) => {
+          if (type === OnlyIfDrawn) throw barring("holds an <OnlyIfDrawn>");
+          if (type !== null && (typeof type === "function" || typeof type === "object") && at.client?.(type)) {
+            const { displayName, name } = type as { displayName?: unknown; name?: unknown };
+            throw barring(`holds the client component ${[displayName, name].find((said) => typeof said === "string" && said) ?? "of a file"}: use an <Island>`);
+          }
+          return null;
+        };
+        const onError = (error: unknown) => deps.report(error, at.req);
+        if (lines) {
+          const html = await lines(element, part, { owner: at.owner, at: place, bare, client, onError });
+          if (!bar && !refusal) return { html };
+          throw refusal ?? new Error(bar!);
+        }
         const out = await engine.renderToHtml(element, {
           noClient: true,
           // it is sent when all of it is there
           complete: true,
           owner: at.owner,
-          at: { mode: part.mode, scope: part.scope, sel: null, un: null },
+          at: place,
           identifierPrefix: `live${n}`,
           nonce: nonce || undefined,
-          onError: (error: unknown) => deps.report(error, at.req),
-          bare: (context: object) => {
-            const name = contextName(context);
-            if (!ours.has(context) && part.above.includes(name)) throw barring(`reads ${name ? `the React context ${name}` : "a React context with no displayName"}, which the page may provide above it: the part is drawn without its page. Pass what it needs as a prop, or put the provider inside it`);
-          },
+          onError,
+          bare,
           layers: {
             ...deps.layers(),
             plain: true,
-            hole: (type: unknown) => {
-              if (type === OnlyIfDrawn) throw barring("holds an <OnlyIfDrawn>");
-              if (type !== null && (typeof type === "function" || typeof type === "object") && at.client?.(type)) {
-                const { displayName, name } = type as { displayName?: unknown; name?: unknown };
-                throw barring(`holds the client component ${[displayName, name].find((said) => typeof said === "string" && said) ?? "of a file"}: use an <Island>`);
-              }
-              return null;
-            },
+            hole: client,
           },
         });
         let html = typeof out === "string" ? out : out.shell;
