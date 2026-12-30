@@ -1,202 +1,238 @@
-// The village of the crest, opened out into a panorama. It is one inline svg
-// and no script: public/phase.js sets the hour on <html>, and the stylesheet
-// turns that into a sky, a sun or a moon on its arc, lit windows and the
-// hands of the clock.
+import { cypress, disc, facets, footprint, grain, hill, house, piece, seeded, type House, type Kind, type Point } from "@/lib/inlay";
 
-type House = {
-  x: number;
-  w: number;
-  h: number;
-  wall: string;
-  roof: string;
-  // windows as [dx, dy] from the top-left corner of the wall
-  win?: Array<[number, number]>;
-  door?: number;
-  chimney?: number;
-  far?: boolean;
+// The pictures of the site, cut by lib/inlay.ts: the village of the home page
+// and of the 404, the plan a request is followed on, the eight buildings of
+// "inside the walls", the hill the home ends on. Each is made once, when this
+// module loads on the server, and is text from then on.
+
+const Cut = ({ html, box, className, label, fit }: { html: string; box: string; className: string; label?: string; fit?: string }) => (
+  <svg
+    className={`cut ${className}`}
+    viewBox={box}
+    preserveAspectRatio={fit}
+    role={label ? "img" : undefined}
+    aria-label={label}
+    aria-hidden={label ? undefined : true}
+    focusable="false"
+    dangerouslySetInnerHTML={{ __html: html }}
+  />
+);
+
+// the street all eight buildings stand on, cut once: it runs past the edges of
+// every picture, so that eight pictures side by side stand on one street
+const STREET = (() => {
+  let o = "";
+  for (let i = 0, x = -760; x < 1000; i++, x += 94) o += piece(i % 3 === 1 ? "n" : "k", i * 5 + 2, [[x, 168], [x + 94, 168], [x + 70, 200], [x - 24, 200]]);
+  return `<g id="street" class="cut">${o}</g>`;
+})();
+
+const GRAIN = `<defs>${grain()}${STREET}</defs>`;
+
+/** the grain every picture of a page is filled with: once, before the first of them */
+export const Grain = () => <Cut html={GRAIN} box="0 0 1 1" className="grain" />;
+
+// ----------------------------------------------------------- the village
+
+// the pieces of the home page that send code to the browser: one yellow house
+// each, and the one place their number is written
+export const LIVE = ["Search", "Figures", "Form", "Colours"] as const;
+
+const CX = 1030; // the middle of the village
+const BASE = 560;
+
+type Row = Array<[x: number, w: number, h: number, kind: Kind, roof?: "point"]>;
+const ROWS: Row[] = [
+  [[-140, 54, 96, "plain"], [-60, 44, 250, "plain", "point"], [30, 56, 120, "plain"], [100, 34, 190, "kept", "point"]],
+  [[-215, 62, 86, "plain"], [-128, 58, 120, "code"], [-34, 66, 104, "plain"], [62, 60, 92, "plain"], [150, 56, 110, "plain"]],
+  [[-285, 60, 72, "plain"], [-196, 70, 84, "kept"], [-92, 66, 96, "plain"], [8, 72, 84, "plain"], [112, 62, 100, "code"], [204, 58, 80, "plain"]],
+  [[-240, 64, 58, "code"], [-142, 72, 70, "plain"], [-34, 64, 62, "code"], [62, 74, 72, "plain"], [170, 64, 60, "plain"]],
+];
+
+const tag = (x: number, y: number, words: string, kind: Kind) => {
+  const w = words.length * 8.6 + 22;
+  return `<g class="tag ${kind}"><rect x="${Math.round(x - w / 2)}" y="${Math.round(y - 28)}" width="${Math.round(w)}" height="26" rx="13"/><text x="${Math.round(x)}" y="${Math.round(y - 10)}">${words}</text></g>`;
 };
 
-const GROUND = 438;
+const count = { all: 0, code: 0, kept: 0 };
 
-const WALLS = ["#F1E4CC", "#EFDFC5", "#F5EBD8", "#EAD8BA", "#F3DEC4"];
-const ROOFS = ["#C06B45", "#B4603C", "#CB7850", "#A9583A"];
+const LAND = (() => {
+  const rnd = seeded(977);
+  let o = hill("m", (x) => BASE + 70 - 60 * Math.sin((x / 1440) * 5 + 0.6), -1500, 2300, 160, 900, 187);
+  o += hill("n", (x) => Math.min(940, BASE + 24 + (Math.abs(x - CX) / 330) ** 1.7 * 120), CX - 800, CX + 760, 103, 900, 150);
+  const houses: string[] = [];
+  let tags = "";
+  let live = 0;
+  ROWS.forEach((row, j) => {
+    for (const [x, w, h, kind, roof] of row) {
+      const at: House = { x: CX + x - 20, y: BASE + 44 + j * 50 + (Math.abs(x + 20) / 300) ** 2 * 46, w, h, kind, roof, door: j === 3 };
+      count.all++;
+      if (kind === "plain") {
+        houses.push(`<g class="pc k0">${house(rnd, at)}</g>`);
+        continue;
+      }
+      count[kind]++;
+      houses.push(`${footprint(at)}<g class="pc up">${house(rnd, at)}</g>`);
+      const top = at.y - h - (roof ? w * 0.95 : w * 0.55) - 34;
+      tags += tag(at.x + w * 0.7, top, kind === "code" ? LIVE[live++]! : "kept", kind);
+    }
+  });
+  o += houses.join("");
+  if (live !== LIVE.length) throw new Error("the village has a yellow house for each live piece of the home page, and no other");
+  for (const [x, y, h] of [[-345, 290, 150], [-318, 300, 104], [290, 275, 170], [322, 290, 120], [352, 312, 86], [-385, 322, 90]] as const) o += cypress(CX + x, BASE + y - 20, h);
+  o += hill("k", (x) => BASE + 222 + 34 * Math.sin((x / 1440) * 6 + 2.6), -1500, 2300, 131, 905, 187);
+  return `${o}<g class="tags">${tags}</g>`;
+})();
 
-// back row first: smaller, paler, higher on the hill
-const HOUSES: House[] = [
-  { x: 392, w: 74, h: 62, wall: WALLS[3], roof: ROOFS[1], win: [[14, 18], [44, 18]], far: true },
-  { x: 498, w: 62, h: 78, wall: WALLS[2], roof: ROOFS[3], win: [[12, 20], [36, 20], [24, 48]], far: true },
-  { x: 596, w: 70, h: 58, wall: WALLS[0], roof: ROOFS[0], win: [[14, 18], [42, 18]], far: true },
-  { x: 792, w: 76, h: 70, wall: WALLS[4], roof: ROOFS[1], win: [[14, 20], [46, 20]], far: true },
-  { x: 902, w: 60, h: 84, wall: WALLS[2], roof: ROOFS[2], win: [[11, 22], [35, 22], [23, 52]], far: true },
-  { x: 990, w: 72, h: 56, wall: WALLS[3], roof: ROOFS[3], win: [[14, 18], [44, 18]], far: true },
+const SKY = facets(seeded(4211), [0, 0, 1440, 900], 6, 5, 105, () => "s");
+const SUN = disc("u", 92);
 
-  { x: 300, w: 96, h: 84, wall: WALLS[0], roof: ROOFS[0], win: [[16, 22], [62, 22]], door: 40, chimney: 70 },
-  { x: 426, w: 84, h: 104, wall: WALLS[1], roof: ROOFS[1], win: [[14, 24], [52, 24], [14, 62]], door: 50 },
-  { x: 538, w: 100, h: 76, wall: WALLS[2], roof: ROOFS[2], win: [[18, 22], [64, 22]], door: 42 },
-  { x: 764, w: 92, h: 92, wall: WALLS[4], roof: ROOFS[0], win: [[16, 24], [58, 24], [58, 58]], door: 22, chimney: 18 },
-  { x: 884, w: 108, h: 74, wall: WALLS[1], roof: ROOFS[3], win: [[18, 22], [48, 22], [78, 22]], door: 46 },
-  { x: 1018, w: 86, h: 96, wall: WALLS[0], roof: ROOFS[1], win: [[16, 24], [54, 24], [16, 60]], door: 50, chimney: 62 },
-];
+export const HOUSES = count;
 
-const CYPRESSES: Array<[number, number, number]> = [
-  [236, 60, 15],
-  [268, 44, 12],
-  [1140, 66, 16],
-  [1176, 48, 13],
-  [1214, 38, 11],
-  [684, 40, 11],
-];
-
-function Home({ h, lit }: { h: House; lit?: boolean }) {
-  const base = h.far ? GROUND - 26 : GROUND;
-  const top = base - h.h;
-  const rise = Math.round(h.w * 0.34);
-  if (lit) {
-    return (
-      <>
-        {(h.win ?? []).map(([dx, dy], i) => (
-          <rect key={i} x={h.x + dx} y={top + dy} width={h.far ? 11 : 14} height={h.far ? 12 : 15} rx={2} className={`glow g${(i + h.x) % 4}`} />
-        ))}
-      </>
-    );
-  }
-  return (
-    <g opacity={h.far ? 0.82 : 1}>
-      {h.chimney !== undefined && <rect x={h.x + h.chimney} y={top - rise + 4} width={10} height={rise} fill="#B98A6A" />}
-      <rect x={h.x} y={top} width={h.w} height={h.h} fill={h.wall} />
-      <path d={`M${h.x - 7} ${top + 2} L${h.x + h.w / 2} ${top - rise} L${h.x + h.w + 7} ${top + 2} Z`} fill={h.roof} />
-      <rect x={h.x} y={top + 2} width={h.w} height={5} fill="#000" opacity={0.06} />
-      {(h.win ?? []).map(([dx, dy], i) => (
-        <rect key={i} x={h.x + dx} y={top + dy} width={h.far ? 11 : 14} height={h.far ? 12 : 15} rx={2} fill="#7A5643" />
-      ))}
-      {h.door !== undefined && (
-        <path d={`M${h.x + h.door} ${base} V${base - 26} a10 10 0 0 1 20 0 V${base} Z`} fill="#7A5643" />
-      )}
-    </g>
-  );
-}
-
+/** the village on its hill, under its sky: by day or by night, as the page is */
 export function Scene() {
   return (
-    <svg className="scene" viewBox="0 0 1440 560" preserveAspectRatio="xMidYMax slice" role="img" aria-label="A small Italian village: a bell tower, houses with terracotta roofs, cypresses and hills, under the sky of your own hour">
-      <defs>
-        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" className="sky-top" />
-          <stop offset="0.62" className="sky-mid" />
-          <stop offset="1" className="sky-low" />
-        </linearGradient>
-        <radialGradient id="halo">
-          <stop offset="0" stopColor="#fff" stopOpacity="0.55" />
-          <stop offset="1" stopColor="#fff" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" className="fade-0" />
-          <stop offset="1" className="fade-1" />
-        </linearGradient>
-      </defs>
-
-      <rect width="1440" height="560" fill="url(#sky)" />
-
-      <g className="stars" fill="#fff">
-        {STARS.map(([x, y, r], i) => (
-          <circle key={i} cx={x} cy={y} r={r} className={`star s${i % 3}`} />
-        ))}
-      </g>
-
-      <g className="orb">
-        <circle r="92" fill="url(#halo)" />
-        <circle r="30" className="orb-disc" />
-        <circle r="30" className="orb-shade" cx="13" cy="-9" />
-      </g>
-
-      <g className="clouds" fill="#fff">
-        <g className="cloud c1">
-          <ellipse cx="0" cy="0" rx="62" ry="20" />
-          <ellipse cx="44" cy="-14" rx="42" ry="20" />
-          <ellipse cx="-38" cy="-8" rx="30" ry="14" />
-        </g>
-        <g className="cloud c2">
-          <ellipse cx="0" cy="0" rx="46" ry="15" />
-          <ellipse cx="30" cy="-10" rx="30" ry="14" />
-        </g>
-        <g className="cloud c3">
-          <ellipse cx="0" cy="0" rx="74" ry="22" />
-          <ellipse cx="-50" cy="-10" rx="38" ry="16" />
-          <ellipse cx="46" cy="-16" rx="44" ry="20" />
-        </g>
-      </g>
-
-      <g className="birds" fill="none" stroke="#5C5346" strokeWidth="2.2" strokeLinecap="round">
-        <path d="M0 0 q7 -7 14 0 q7 -7 14 0" />
-        <path d="M38 14 q5 -5 10 0 q5 -5 10 0" />
-        <path d="M-26 20 q5 -5 10 0 q5 -5 10 0" />
-      </g>
-
-      <g className="land">
-        <path d="M0 400 C 180 300 360 300 540 360 C 720 420 900 330 1080 320 C 1240 312 1360 350 1440 380 V560 H0 Z" fill="#B9CCAA" />
-        <path d="M0 440 C 160 380 320 372 520 404 C 760 442 980 380 1180 372 C 1300 368 1390 392 1440 408 V560 H0 Z" fill="#A9BF9B" />
-
-        {HOUSES.filter((h) => h.far).map((h) => (
-          <Home key={h.x} h={h} />
-        ))}
-
-        <path d="M150 452 C 380 398 1060 398 1300 452 V560 H150 Z" fill="#9DB48F" />
-
-        {/* the campanile */}
-        <g>
-          <rect x="676" y="188" width="56" height="250" fill="#F5EBD8" />
-          <rect x="676" y="188" width="14" height="250" fill="#000" opacity="0.05" />
-          <path d="M666 192 L704 132 L742 192 Z" fill="#C06B45" />
-          <rect x="702" y="112" width="4" height="24" fill="#7A5643" />
-          <path d="M706 113 l22 7 l-22 7 Z" className="flag" />
-          <path d="M692 246 V224 a12 12 0 0 1 24 0 V246 Z" fill="#7A5643" />
-          <path d="M699 244 q5 -14 10 0 Z" fill="#E0B15A" className="bell" />
-          <rect x="670" y="256" width="68" height="10" fill="#E2D2B6" />
-          <circle cx="704" cy="304" r="15" fill="#F9F3E6" stroke="#7A5643" strokeWidth="3.5" />
-          <g className="hands" stroke="#7A5643" strokeLinecap="round">
-            <path d="M704 304 V295" strokeWidth="3.2" className="hand-h" />
-            <path d="M704 304 V292" strokeWidth="2" className="hand-m" />
-          </g>
-          <path d="M693 438 V382 a11 11 0 0 1 22 0 V438 Z" fill="#7A5643" />
-        </g>
-
-        {HOUSES.filter((h) => !h.far).map((h) => (
-          <Home key={h.x} h={h} />
-        ))}
-
-        <g className="smoke" fill="#fff">
-          <circle cx="375" cy="318" r="7" className="puff p1" />
-          <circle cx="375" cy="318" r="9" className="puff p2" />
-          <circle cx="375" cy="318" r="11" className="puff p3" />
-        </g>
-
-        {CYPRESSES.map(([x, h, r]) => (
-          <g key={x}>
-            <rect x={x - 3} y={GROUND - 4} width={6} height={14} fill="#6B5138" />
-            <ellipse cx={x} cy={GROUND - h} rx={r} ry={h} fill="#5F7D54" />
-            <ellipse cx={x - r * 0.3} cy={GROUND - h} rx={r * 0.5} ry={h * 0.9} fill="#6C8B60" opacity="0.6" />
-          </g>
-        ))}
-
-        {/* the lane out of the village, and the meadow it crosses */}
-        <path d="M0 470 C 300 428 1140 428 1440 470 V560 H0 Z" fill="#8CA97F" />
-        <path d="M690 440 H718 C 734 480 790 520 880 560 H520 C 620 520 672 480 690 440 Z" fill="#E7D7BC" />
-        <path d="M0 512 C 360 478 1080 478 1440 512 V560 H0 Z" fill="#7F9D72" opacity="0.55" />
-      </g>
-
-      <rect width="1440" height="560" className="tint" />
-
-      <g className="lights">
-        {HOUSES.map((h) => (
-          <Home key={h.x} h={h} lit />
-        ))}
-        <path d="M692 246 V224 a12 12 0 0 1 24 0 V246 Z" className="glow g1" />
-      </g>
-
-      <rect y="430" width="1440" height="130" fill="url(#fade)" />
-    </svg>
+    <div className="scene" data-light="">
+      <Grain />
+      <Cut html={SKY} box="0 0 1440 900" className="sky" fit="xMidYMid slice" />
+      <Cut html={SUN} box="0 0 184 184" className="sun" />
+      <Cut html={LAND} box="0 0 1440 900" className="land" label="A hill village of white houses with red roofs, made of inlaid pieces of wood. A few houses are yellow and two are blue." />
+    </div>
   );
 }
 
-// fixed, so the server and the browser draw the same sky
-const STARS: Array<[number, number, number]> = [[20,307,1.2], [315,274,1.4], [481,278,1.6], [780,266,1.5], [1163,191,1.2], [1011,269,0.9], [977,230,1.7], [1150,171,1.4], [1312,267,1.5], [828,305,1.7], [541,207,1.7], [485,176,1.2], [620,200,1.7], [800,274,1.7], [102,196,1.4], [732,222,1.1], [1293,159,1.2], [502,263,1.7], [741,178,1.3], [417,212,1.3], [486,240,1.5], [347,304,1.3], [1228,258,1.5], [743,236,1.5], [1335,217,1.5], [372,250,1.2], [483,217,1.6], [1249,169,1.6], [129,219,1], [129,319,1.1], [905,175,1.3], [850,173,1.7], [1258,301,1.7], [1291,279,1.1], [35,192,1], [22,255,1.1], [1058,233,1.5], [353,300,1.1], [544,302,1], [705,151,1.7], [912,307,0.9], [1280,182,1.8], [811,265,1.1], [332,186,1.4], [93,281,1.5], [1020,235,0.9]];
+// -------------------------------------------------------------- the plan
+
+// where each part of borgo stands inside the walls, and where its name is
+// written. The names are the plain ones: the drawing helps, the word tells
+const PLACE = {
+  front: [450, 640],
+  bun: [262, 500],
+  api: [450, 318],
+  db: [672, 352],
+  cache: [640, 566],
+} as const satisfies Record<string, Point>;
+type Place = keyof typeof PLACE;
+
+const NAMES: Record<Place, [string, number, number]> = {
+  front: ["Go front", 520, 716],
+  bun: ["Bun + Intarsio", 262, 506],
+  api: ["Your API, in Go", 450, 322],
+  db: ["Database", 672, 356],
+  cache: ["Cache", 640, 572],
+};
+
+/** the three requests: the road each takes, and the order its places are met in */
+const ROADS: Array<{ line: Place[]; branch?: Place[]; walk: Place[]; stops: Place[] }> = [
+  { line: ["front", "bun", "api", "db"], branch: ["front", "cache"], walk: ["front", "bun", "api", "db", "api", "bun", "front", "cache"], stops: ["front", "bun", "api", "cache"] },
+  { line: ["front", "cache"], walk: ["front", "cache", "front"], stops: ["front", "cache"] },
+  { line: ["front", "api", "db"], branch: ["api", "cache"], walk: ["front", "api", "db", "api", "cache"], stops: ["front", "api", "db", "cache"] },
+];
+const road = (places: Place[]) => `M${places[0] === "front" ? "450 800L" : ""}${places.map((p) => PLACE[p].join(" ")).join("L")}`;
+const WALKS = ROADS.map((r) => road(r.walk));
+
+const PLAN = (() => {
+  const rnd = seeded(31);
+  // the land around: cut away on the left, where the words are
+  // far below, for when the words beside it are long, in larger pieces
+  let o = facets(seeded(8), [-40, 860, 1500, 1000], 5, 4, 90, (i, j, half) => ["n", "k", "m", "k"][(i * 3 + j * 2 + half) % 4]!);
+  o += facets(rnd, [-40, -380, 1500, 1330], 9, 7, 90, (i, j, half) => ["m", "n", "k", "n"][(i * 3 + j * 2 + half) % 4]!, true);
+  // the walls, sixteen lengths of them, and the ground they hold
+  const corner = (i: number): Point => {
+    const t = Math.PI / 2 + (i * Math.PI) / 8;
+    return [450 + 352 * Math.cos(t), 400 + 300 * Math.sin(t)];
+  };
+  const inside = Array.from({ length: 16 }, (_, i) => corner(i));
+  for (let i = 0; i < 16; i += 2) o += piece("g", i * 3 + 1, [[450, 390], inside[i]!, inside[(i + 1) % 16]!, inside[(i + 2) % 16]!]);
+  const wall = (i: number) => {
+    const [[ax, ay], [bx, by]] = [inside[i]!, inside[(i + 1) % 16]!];
+    return piece(ax > bx ? "w" : "d", i * 5 + 1, [[ax, ay], [bx, by], [bx, by - 30], [ax, ay - 30]]);
+  };
+  for (let i = 4; i < 12; i++) o += wall(i);
+  // the roads go under the houses
+  ROADS.forEach((r, i) => {
+    o += `<path class="road r${i}" d="${road(r.line)}${r.branch ? road(r.branch).replace("450 800L", "") : ""}"/>`;
+  });
+  const town: Array<House & { tall?: true }> = [
+    // unnamed houses, the rest of the village
+    { x: 170, y: 330, w: 46, h: 38 }, { x: 250, y: 250, w: 50, h: 44 }, { x: 325, y: 196, w: 46, h: 40 }, { x: 590, y: 212, w: 48, h: 42 },
+    { x: 712, y: 470, w: 44, h: 40 }, { x: 150, y: 430, w: 40, h: 36 }, { x: 300, y: 628, w: 48, h: 40 }, { x: 545, y: 648, w: 44, h: 36 }, { x: 520, y: 190, w: 40, h: 34 },
+    // Bun, where pages are made: its yard has a second, yellow house
+    { x: 196, y: 478, w: 78, h: 62, door: true }, { x: 292, y: 474, w: 40, h: 34, kind: "code" },
+    // the API, a town hall with its tower
+    { x: 446, y: 256, w: 36, h: 138, roof: "point" }, { x: 390, y: 294, w: 92, h: 62, door: true, windows: [1, 3] },
+    // the database, two strong rooms
+    { x: 676, y: 318, w: 60, h: 52, windows: [0, 0] }, { x: 622, y: 328, w: 66, h: 56, door: true, windows: [0, 0] },
+    // the cache: what is kept is blue
+    { x: 660, y: 532, w: 50, h: 46, kind: "kept" }, { x: 592, y: 542, w: 74, h: 54, kind: "kept", door: true },
+  ];
+  town.sort((a, b) => a.y - b.y);
+  for (const h of town) o += house(rnd, h);
+  for (const [x, y, h] of [[362, 440, 56], [384, 450, 40], [560, 440, 60], [212, 590, 52], [150, 505, 44]] as const) o += cypress(x, y, h);
+  // the near walls, then the gate in them
+  for (const i of [12, 13, 14, 15, 0, 1, 2, 3]) o += wall(i);
+  o += house(rnd, { x: 402, y: 716, w: 34, h: 82, roof: "point" }) + house(rnd, { x: 432, y: 716, w: 56, h: 56, arch: true, windows: [0, 0] }) + house(rnd, { x: 484, y: 716, w: 34, h: 82, roof: "point" });
+  for (const [x, y, h] of [[78, 640, 120], [104, 660, 84], [822, 690, 130], [850, 706, 92], [800, 160, 84]] as const) o += cypress(x, y, h);
+  return o;
+})();
+
+const SIGNS = (Object.keys(NAMES) as Place[])
+  .map((p) => {
+    const [words, x, y] = NAMES[p];
+    const numbers = ROADS.map((r, i) => {
+      const at = r.stops.indexOf(p);
+      return at < 0 ? "" : `<g class="stop r${i}"><circle r="14"/><text y="5.5">${at + 1}</text></g>`;
+    }).join("");
+    const on = ROADS.flatMap((r, i) => (r.stops.includes(p) || r.line.includes(p) ? [`on${i}`] : [])).join(" ");
+    const half = Math.round(words.length * 4.2 + 24);
+    const [sx, anchor] = p === "front" ? [40, "start"] : [0, "middle"];
+    return `<g class="sign ${p} ${on}" transform="translate(${x} ${y})"><g class="grow"><text x="${sx}" y="7" text-anchor="${anchor}">${words}</text><g transform="translate(${p === "front" ? 18 : -half - 8} 0)">${numbers}</g></g></g>`;
+  })
+  .join("");
+
+/** the village from above, with the roads of the three requests */
+export function Plan() {
+  return (
+    <Cut
+      html={`${PLAN}${WALKS.map((d, i) => `<circle class="walker r${i}" r="10" style="offset-path:path('${d}')"/>`).join("")}${SIGNS}`}
+      box="0 0 900 760"
+      className="plan"
+      label="Plan of a walled village. At the gate stands the Go front; inside are Bun with Intarsio, your API in Go, the database and, in blue, the cache."
+    />
+  );
+}
+
+// ---------------------------------------------------------- the buildings
+
+type Part = House | { tree: [number, number, number] };
+const BUILDINGS = {
+  pages: [{ x: 74, y: 166, w: 46, h: 66, kind: "kept" }, { x: 0, y: 172, w: 62, h: 82, door: true }, { x: 142, y: 172, w: 44, h: 40, kind: "code", door: true }],
+  api: [{ x: 0, y: 172, w: 32, h: 96, roof: "point" }, { x: 28, y: 172, w: 74, h: 62, arch: true, windows: [0, 0] }, { x: 98, y: 172, w: 32, h: 96, roof: "point" }],
+  data: [{ x: 84, y: 164, w: 74, h: 78, windows: [1, 3] }, { x: 0, y: 172, w: 92, h: 62, windows: [1, 3], door: true }],
+  access: [{ x: 60, y: 166, w: 96, h: 48, windows: [1, 3] }, { x: 0, y: 172, w: 64, h: 116, roof: "flat", door: true, windows: [2, 2] }],
+  realtime: [{ x: 0, y: 172, w: 44, h: 40, door: true }, { x: 62, y: 172, w: 42, h: 128, roof: "point", windows: [2, 1], door: true }, { tree: [132, 178, 70] }],
+  jobs: [{ x: 0, y: 172, w: 58, h: 60, door: true }, { x: 74, y: 170, w: 50, h: 52 }, { x: 142, y: 172, w: 42, h: 44, door: true }],
+  files: [{ x: 0, y: 172, w: 120, h: 58, arch: true, windows: [1, 2] }, { tree: [178, 178, 88] }],
+  online: [{ tree: [12, 178, 92] }, { tree: [32, 180, 62] }, { x: 48, y: 172, w: 60, h: 64, arch: true, windows: [1, 2] }, { x: 126, y: 172, w: 40, h: 94, roof: "point" }],
+} satisfies Record<string, Part[]>;
+export type Building = keyof typeof BUILDINGS;
+
+const BUILT = Object.fromEntries(
+  Object.entries(BUILDINGS as Record<string, Part[]>).map(([name, parts], i) => {
+    const rnd = seeded(500 + i * 77);
+    return [name, `<use href="#street"/>` + parts.map((p) => ("tree" in p ? cypress(...p.tree) : house(rnd, p))).join("")];
+  }),
+) as Record<Building, string>;
+
+export const BuildingOf = ({ name }: { name: Building }) => <Cut html={BUILT[name]} box="0 0 210 200" className="building" fit="xMinYMax meet" />;
+
+// ------------------------------------------------- the hill the page ends on
+
+const LAST = (() => {
+  const rnd = seeded(808);
+  let o = hill("n", (x) => 150 - 70 * Math.sin((x / 1440) * 3.2 + 0.4), -1500, 2300, 150, 330, 150);
+  const home: House = { x: 1090, y: 226, w: 78, h: 74, kind: "code", door: true };
+  o += cypress(1048, 232, 150) + cypress(1070, 240, 100) + house(rnd, home) + cypress(1240, 238, 118);
+  return o + hill("k", (x) => 236 + 26 * Math.sin((x / 1440) * 5 + 1.9), -1500, 2300, 131, 332, 90);
+})();
+
+export const LastHill = () => <Cut html={LAST} box="0 0 1440 320" className="last" fit="xMaxYMax slice" />;
