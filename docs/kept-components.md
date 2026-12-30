@@ -123,7 +123,7 @@ With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-with
 | Memory of kept components | 32 MiB in each render process, `BORGO_KEEP_BYTES` |
 | Memory of kept pages, with their live parts | `BORGO_CACHE_BYTES`, as any [cached page](pages-and-routing.md#cached-pages) |
 | One kept component | 1 MiB |
-| How long a page waits for its parts in place | 100 ms in all, from the start of the answer |
+| How long a page waits for its parts in place | 100 ms in all; behind a guard, from its answer |
 
 `borgo reload` starts with nothing kept. A page the old build kept is finished by the old build.
 

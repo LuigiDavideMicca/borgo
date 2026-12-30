@@ -526,7 +526,8 @@ func TestNotAByteOfTheCopyBeforeTheVerdict(t *testing.T) {
 	})
 	socketOf(t, front.URL, "/", "Cookie: a=1\r\n")
 	all, first := socketOf(t, front.URL, "/", "Cookie: a=1\r\n")
-	if first < 550*time.Millisecond || !strings.Contains(all, "<b>one</b>") || !strings.Contains(all, "X-Borgo-Cache: hit") {
+	// (the time the guards took is not the parts': they stand in their places)
+	if first < 550*time.Millisecond || strings.Contains(all, "<template>") || !strings.Contains(all, "<b>one</b>") || !strings.Contains(all, "X-Borgo-Cache: hit") {
 		t.Fatalf("after %v: %s", first, all)
 	}
 }

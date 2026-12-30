@@ -32,7 +32,8 @@ const (
 	liveHeader = "X-Borgo-Live"
 	// on that answer: the headers middleware.ts added, by name
 	liveAddedHeader = "X-Borgo-Live-Added"
-	// how long the page waits, in all, for parts to stand in their places
+	// how long the page waits, in all, for parts to stand in their places: from
+	// the request, or from the word of its guards
 	liveInPlace = 100 * time.Millisecond
 )
 
@@ -536,6 +537,8 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 		<-ask.decided
 		switch ask.verdict {
 		case liveLetIn:
+			// (the parts were begun now)
+			budget.Reset(liveInPlace)
 		case liveNo:
 			i.dropCopy(key, entry, 0)
 			return false

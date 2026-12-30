@@ -1764,8 +1764,8 @@ export async function serve({
     const cookies: string[] = [];
     const refused = await loaders.askGuards(req, route, params, (more) => cookies.push(...more));
     if (refused) return withCookies(refused, cookies);
-    // (what is asked of the visitor from here on is asked after the headers)
-    asker()?.late();
+    // (what is asked of the visitor from here on is asked after the headers, by parts that have a fallback)
+    asker()?.late(true);
     const table = await boundaryPages.get(route.file)?.table();
     keeping.page(route, table);
     const nav = navigation && entriesStay(routeScripts(route), clientEntries) ? { nav: () => navigation.forTab(req, route), ...(navigation.runtime ? { navEntry: `${switches.assetOrigin}/assets/${navigation.runtime}` } : {}) } : {};
