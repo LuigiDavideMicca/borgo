@@ -218,9 +218,9 @@ switch (command) {
       for (const line of packageLines) say(line);
     }
     say(`\n  done in ${c.bold(fmtMs(performance.now() - t0))}`);
-    say(
-      `  ${c.dim(`${g.dot} a server that is running goes on with the build before: borgo reload when only the pages changed, a restart of borgo start when Go did`)}\n`,
-    );
+    // (the door of borgo reload is there while a borgo start serves this folder)
+    if (existsSync(join(".borgo", "control"))) say(`  ${c.dim(`${g.dot} the server that is running goes on with the build before: borgo reload when only the pages changed, a restart of borgo start when Go did`)}\n`);
+    else say("");
     if (json) {
       print(
         JSON.stringify(

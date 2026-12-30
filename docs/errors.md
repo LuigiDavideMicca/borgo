@@ -28,7 +28,9 @@ A command was given `--tailwind`. It is accepted so that the scripts of 1.x run,
 
 ## BORGO_E1006
 
-A Go file of the app, or a package it uses, imports another major of borgo: `github.com/LuigiDavideMicca/borgo`, the path of 1.x, where 2.0 is `github.com/LuigiDavideMicca/borgo/v2`. Raised by the code generation of `borgo build` and `borgo dev`. To Go the two are two modules: it builds both into one binary and says nothing, and what a package registers with the other one - routes, jobs, migrations - is served by nobody. A file of the app is named by file and line, and `bunx borgo upgrade --write` moves it. A package is named with its version: install one made for borgo 2, or remove it; one of your own, in a module beside the app, is moved by the same command in its folder. [Upgrading](upgrading.md#the-go-path-ends-in-v2).
+A Go file of the app, or a package it uses, imports another major of borgo: `github.com/LuigiDavideMicca/borgo`, the path of 1.x, where 2.0 is `github.com/LuigiDavideMicca/borgo/v2`. Raised by the code generation of `borgo build` and `borgo dev`. To Go the two are two modules: it builds both into one binary and says nothing, and what a package registers with the other one - routes, jobs, migrations - is served by nobody. A file of the app is named by file and line, and `bunx borgo upgrade --write` moves it. A package is named with its version: install one made for borgo 2, or remove it; one of your own, in a module beside the app, is moved by the same command in its folder.
+
+The same code says that the two halves of the app are of two majors, as after `bun add borgo-framework@^2` alone: `borgo build`, `borgo export` and `borgo dev` say it when `go.mod` requires the 1.x path and not the other, and `borgo start` when the binary in `dist/` was built with it. Run `bunx borgo upgrade --write`, then `go mod tidy`, then `borgo build`. A `replace` or a workspace that points at a folder is not refused for that. [Upgrading](upgrading.md#the-go-path-ends-in-v2).
 
 ## BORGO_E1007
 

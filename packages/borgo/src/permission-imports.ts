@@ -20,7 +20,7 @@ const SERVER_ONLY = [
   {
     file: join(import.meta.dir, "keep.ts"),
     entry: "borgo-framework/keep",
-    why: "a component is kept on the server - draw it in a server page (hydrate = false, BORGO_ENGINE=2), outside of its \"use client\" modules and its islands [BORGO_E4212]",
+    why: "a component is kept on the server - draw it in a server page (hydrate = false, BORGO_ENGINE=2), outside of its \"use client\" modules and its islands; a layout is sent with every page under it that hydrates [BORGO_E4212]",
   },
 ];
 
