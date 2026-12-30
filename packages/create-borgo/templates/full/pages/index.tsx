@@ -61,8 +61,9 @@ export default function Home({
       <p>Server-rendered by Bun, data from the Go API, mutations through a borgo action.</p>
       <form method="post">
         <CsrfField />
-        <input name="title" aria-label="Title" placeholder="Title" />
-        <input name="body" aria-label="Details" placeholder="Details (optional)" />
+        {/* a new key is a new, empty field: once the note is there. A refused form keeps what was typed */}
+        <input key={`t${initialNotes[0]?.id}`} name="title" aria-label="Title" placeholder="Title" />
+        <input key={`b${initialNotes[0]?.id}`} name="body" aria-label="Details" placeholder="Details (optional)" />
         <button type="submit">Add</button>
       </form>
       <FormError of={actionData} />

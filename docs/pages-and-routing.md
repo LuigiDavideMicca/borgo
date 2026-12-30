@@ -704,6 +704,18 @@ The same is true one level down of a browser call that mutates through `/api/*`:
 
 One limit worth stating: an action that returns its **own HTML document** (rather than props or a redirect) is swapped into the page by the runtime, and because that reuses the current browsing context, inline scripts in that document are blocked by the page's existing Content-Security-Policy — in production, where that policy is strict; under `borgo dev` it carries `'unsafe-inline'` and they run — and the page's hydration does not re-run. It is the right behavior for the error documents this path actually serves; if you need to send a custom HTML page from an action, redirect to a route that renders it instead.
 
+### After a form is accepted
+
+An action that redirects to its own page has the page's data read again, and the form stays on screen with what was typed in it. Without JavaScript the same redirect is a new document, with an empty form. borgo does not empty it by itself: a form of settings should go on showing what was saved, a `<select>` would jump back to its first value, and some forms are sent again on purpose.
+
+To empty one, give its fields a `key` that changes when the post was accepted - the id of the newest row does - and React makes them anew:
+
+```tsx no-check
+<input key={`title${tasks[0]?.id}`} name="title" />
+```
+
+A refused post changes no row, so the key and the text stay. Leave the key off the button, which then keeps the keyboard's focus. A second press before the answer sends the form a second time: [`useActionPending`](#a-form-that-is-on-its-way) says when to disable the button.
+
 ### Named actions
 
 A page with more than one form - add and clear, save and delete - names its actions, and each form posts to its own by the address, `?/name`:

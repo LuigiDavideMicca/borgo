@@ -264,8 +264,8 @@ export default function Links({ links: initial, actionData }: { links: Link[]; a
       <h1>Links</h1>
       <form method="post">
         <CsrfField />
-        <input name="url" aria-label="Address" placeholder="https://..." />
-        <input name="title" aria-label="Title" placeholder="Title (optional)" />
+        <input key={`u${initial[0]?.id}`} name="url" aria-label="Address" placeholder="https://..." />
+        <input key={`t${initial[0]?.id}`} name="title" aria-label="Title" placeholder="Title (optional)" />
         <button>Share</button>
       </form>
       <FormError of={actionData} />
@@ -281,7 +281,7 @@ export default function Links({ links: initial, actionData }: { links: Link[]; a
 }
 ```
 
-The `loader` runs on the server before rendering, and what it returns becomes the props. They are in the HTML before any JavaScript runs, and readable by the visitor, so return what the page shows. The `action` takes the form's `POST`, and turns the API's own refusals - the limit, a bad link - into a message beside the form instead of an error page. With JavaScript off it works as a classic post, redirect and get; with it on, the runtime submits over `fetch` and renders in place, and an object returned instead of a redirect becomes `actionData`. `FormError` came with the app, in `lib/form-error.tsx`: it shows the message, has a screen reader read it out, and brings the keyboard to it. `<CsrfField />` is what makes a cross-site copy of the form fail: a form without it is answered `403`, here as in production.
+The `loader` runs on the server before rendering, and what it returns becomes the props. They are in the HTML before any JavaScript runs, and readable by the visitor, so return what the page shows. The `action` takes the form's `POST`, and turns the API's own refusals - the limit, a bad link - into a message beside the form instead of an error page. With JavaScript off it works as a classic post, redirect and get; with it on, the runtime submits over `fetch` and renders in place, and an object returned instead of a redirect becomes `actionData`. The `key` of the fields is the newest link's, so they are new and empty once a link is shared, and keep what was typed when it was refused: [after a form is accepted](pages-and-routing.md#after-a-form-is-accepted). `FormError` came with the app, in `lib/form-error.tsx`: it shows the message, has a screen reader read it out, and brings the keyboard to it. `<CsrfField />` is what makes a cross-site copy of the form fail: a form without it is answered `403`, here as in production.
 
 Now break it on purpose. Change `"GET /api/links"` to `"GET /api/link"`, and `bunx tsc --noEmit` answers:
 

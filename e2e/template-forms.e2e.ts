@@ -85,6 +85,24 @@ for (const javaScriptEnabled of [true, false]) {
   });
 }
 
+test("an accepted form is empty again with the keyboard where it was, and a refused one keeps what was typed", async ({ page }) => {
+  const send = page.getByRole("button", { name: "Add" });
+  const [title, details] = [page.getByRole("textbox", { name: "Title" }), page.getByRole("textbox", { name: "Details" })];
+  await page.goto(`${bases.full}/`);
+  await expect(async () => {
+    await details.fill("kept");
+    await send.click();
+    await expect(page.getByRole("alert")).toBeFocused({ timeout: 1_000 });
+  }).toPass();
+  await expect(details).toHaveValue("kept");
+  await title.fill("a note");
+  await send.click();
+  await expect(page.locator(".notes li")).toHaveText(["a note✕"]);
+  await expect(title).toHaveValue("");
+  await expect(details).toHaveValue("");
+  await expect(send).toBeFocused();
+});
+
 test("the base template shows what Go publishes as it was written, and its greeting is read out", async ({ page }) => {
   await page.goto(`${bases.base}/live`);
   await expect(page.locator(".hint")).toHaveText(/^Go api up for (\d+m)?\d+s$/);
