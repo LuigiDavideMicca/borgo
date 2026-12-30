@@ -13,10 +13,7 @@ export default function Privacy() {
   return (
     <main className="doc-plain">
       <header className="page-head">
-        <p className="eyebrow">Privacy</p>
-        <h1>
-          What this site keeps <em>about a visit</em>.
-        </h1>
+        <h1>What this site keeps about a visit</h1>
         <p className="lede">Very little, and all of it is on this page. The site is one small app on one server, and you can read its source.</p>
       </header>
       <article className="prose wrap narrow">
@@ -24,7 +21,7 @@ export default function Privacy() {
         <ul>
           <li>
             <strong>No cookie for reading.</strong> No page sets one, not even the 404 page. There are two exceptions, and each is your choice. Switching
-            the colours makes your browser keep <code>borgo_theme</code>, described below. Submitting the form under "Follow a request" on the home page makes
+            the colours makes your browser keep <code>borgo_theme</code>, described below. Sending the form under "Follow a request" on the home page, or trying the house on "New in 2.0", makes
             it keep <code>borgo_csrf</code>, a random value the framework uses to tell this site's own forms from forged ones. That one says nothing about
             you, is not written to the log, and is deleted when you close the browser.
           </li>
@@ -72,7 +69,7 @@ export default function Privacy() {
           </li>
         </ul>
 
-        <h2>The four things that talk to the server after a page has loaded</h2>
+        <h2>What talks to the server after a page has loaded</h2>
         <ul>
           <li>
             <strong>The live line under "Follow a request"</strong> holds one event stream open for as long as the home page is open. The server counts the open streams
@@ -81,6 +78,10 @@ export default function Privacy() {
           <li>
             <strong>The form beside it</strong> sends what you type in its two fields to a Go handler, which answers and forgets it. Nothing you typed is
             written to disk.
+          </li>
+          <li>
+            <strong>Two things to try on "New in 2.0".</strong> The house sends the name of the piece you put, and Go answers and forgets it. The bench holds one connection open
+            until you cut it or leave the page, and its pieces are the same for everybody.
           </li>
           <li>
             <strong>The docs search</strong> fetches one file, the index, and searches it in your browser. What you type never leaves your browser.

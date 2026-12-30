@@ -26,21 +26,12 @@ export default function Showcase() {
   return (
     <main className="showcase">
       <header className="page-head">
-        <p className="eyebrow">Showcase</p>
-        <h1>
-          Built with borgo, <em>and run in the open</em>.
-        </h1>
+        <h1>Built with borgo, and run in the open</h1>
         <p className="lede">Three things that run on borgo. You can read the source of each.</p>
       </header>
 
       <section className="wrap feature">
         <a className="shot" href={PIAZZA} rel="noopener" aria-label="piazza, running at piazza.luigimicca.com">
-          <span className="shot-bar" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-            <b>piazza.luigimicca.com</b>
-          </span>
           <Image src={piazzaShot} alt="The front page of piazza: Where the village talks, the team chat you run yourself" sizes="(min-width: 901px) 38rem, 100vw" priority />
         </a>
         <div className="feature-text">
@@ -89,30 +80,21 @@ export default function Showcase() {
             <a href={SOURCE_OF_SITE} rel="noopener">
               <h3>This site</h3>
               <p>
-                A borgo app from the published packages: pages that ship no page bundle, a few live pieces, a Go process that answers the port, and the docs
-                and the changelog rendered from the repository's Markdown as content collections. Its pages are drawn by Intarsio.
+                A borgo app from the published packages. Its pages are server pages drawn by Intarsio, with a few client components set in, a corner drawn for each visitor on a page kept
+                for all, and the docs rendered from the repository's Markdown.
               </p>
-              <span className="go" aria-hidden="true">
-                Its source →
-              </span>
             </a>
           </li>
           <li>
             <a href={`${REPO}/tree/main/examples/tasks`} rel="noopener">
               <h3>The tasks example</h3>
-              <p>The app the framework's own end-to-end tests drive: loaders, actions, auth, middleware, a cached page, islands, SSE and WebSockets in one place.</p>
-              <span className="go" aria-hidden="true">
-                Its source →
-              </span>
+              <p>The app the framework's own end-to-end tests drive. Most of it is still written the way of 1.x, with loaders and pages that hydrate whole, which goes on working.</p>
             </a>
           </li>
           <li>
             <a href={href("/benchmarks")}>
               <h3>The benchmark apps</h3>
               <p>The same routes written in borgo, Next.js, Astro, Hono, Elysia, Express, Fastify and plain Go, checked against one contract. Only the three that render pages take the page scenario.</p>
-              <span className="go" aria-hidden="true">
-                The numbers →
-              </span>
             </a>
           </li>
         </ul>
@@ -120,9 +102,7 @@ export default function Showcase() {
 
       <section className="closing">
         <div className="wrap">
-          <h2>
-            Built something <em>on borgo</em>?
-          </h2>
+          <h2>Built something on borgo?</h2>
           <p className="sub">Open an issue with the address and a line about it, and it goes on this page.</p>
           <p className="actions">
             <a className="btn primary" href={ISSUES} rel="noopener">

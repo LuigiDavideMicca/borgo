@@ -769,9 +769,16 @@
   tab-size: 2;
   overflow-x: auto;
 }
+.place .snip {
+  min-height: 88px;
+}
 .place .snip pre {
   font-size: 12.5px;
-  min-height: 88px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.place .snip pre + pre {
+  padding-top: 0;
 }
 .place > ul,
 .place details ul {
@@ -1207,7 +1214,7 @@
     line-height: 1.55;
   }
   .home > section {
-    padding-block: 34px;
+    padding-block: 28px;
   }
   .home h2 + p {
     font-size: 17px;
@@ -1217,7 +1224,7 @@
     margin-top: 24px;
   }
   .last {
-    height: 150px;
+    height: 110px;
   }
   // the command is for a keyboard, and stands in the three steps too
   .hero .cmd {
@@ -1240,10 +1247,10 @@
     font-size: 13.5px;
   }
   .app-list {
-    min-height: 250px;
+    min-height: 220px;
   }
   .app li {
-    padding: 11px 4px;
+    padding: 8px 4px;
     font-size: 17px;
   }
   .plan {
@@ -1274,7 +1281,7 @@
     display: none;
   }
   .building {
-    height: 190px;
+    height: 160px;
   }
   .place h3 {
     margin-top: 14px;
@@ -1299,13 +1306,13 @@
     margin-top: 6px;
   }
   .engine .beams b {
-    height: 72px;
+    height: 60px;
   }
   .engine .beams li + li b {
-    height: 54px;
+    height: 46px;
   }
   .home > .numbers {
-    row-gap: 36px;
+    row-gap: 28px;
   }
   .numbers p {
     margin-top: 14px;
@@ -1318,15 +1325,21 @@
     padding-block: 0;
   }
   .home > .behind {
-    row-gap: 40px;
+    row-gap: 28px;
   }
   .start ol {
-    margin-top: 28px;
-    gap: 28px;
+    margin-top: 18px;
+    gap: 18px;
   }
   .start li > h3::before {
     display: inline;
     font-size: inherit;
     margin-right: 10px;
+  }
+  .start .copy {
+    position: absolute;
+    top: 9px;
+    right: 9px;
+    margin: 0;
   }
 }

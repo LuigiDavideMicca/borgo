@@ -298,6 +298,41 @@ for (const path of PAGES) {
         await context.close();
         continue;
       }
+      // what can be tried on "New in 2.0" and on "Intarsio"
+      const choices = await page.locator('main input[name="who"], main input[name="customer"]').count();
+      for (let i = 0; i < choices; i++) {
+        const input = page.locator('main input[name="who"], main input[name="customer"]').nth(i);
+        const state = await input.evaluate((e) => (e.click(), `${e.name} ${e.value}`));
+        await page.waitForTimeout(80);
+        await check(state, { shot: null });
+        if (state.startsWith("who")) {
+          await tick('main input[name="down"]');
+          await check(`${state}, the database down`, { shot: null });
+          await tick('main input[name="down"]', false);
+        }
+      }
+      const pieces = page.locator(".fit button:not(.ghost)");
+      if (await pieces.count()) {
+        await pieces.first().scrollIntoViewIfNeeded();
+        for (let i = 0; i < (await pieces.count()); i++) await pieces.nth(i).click({ timeout: 6000 }).catch(() => {});
+        await page.waitForTimeout(1500);
+        await check("every piece put", { keys: true, shot: "page" });
+      }
+      const cut = page.locator(".line .btn.primary");
+      if (await cut.count()) {
+        await cut.scrollIntoViewIfNeeded();
+        await cut.click({ timeout: 12000 });
+        await page.waitForTimeout(300);
+        await check("line cut", { shot: null });
+        await page.waitForFunction(() => !document.querySelector(".line .btn.primary").disabled, null, { timeout: 15000 });
+        await check("line back", { shot: null });
+      }
+      const woods = page.locator("button[aria-pressed]:not(.theme button)");
+      for (let i = 0; i < (await woods.count()); i++) {
+        await woods.nth(i).click({ timeout: 6000 });
+        await page.waitForTimeout(80);
+        await check(`wood ${i + 1}`, { shot: null });
+      }
       for (const [button, state] of [[".doc-open.pages", "pages open"], [".doc-open.here", "contents open"], [".search-open", "search open"]]) {
         const opener = page.locator(button).first();
         if (!(await opener.count()) || !(await opener.isVisible())) continue;

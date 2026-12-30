@@ -20,10 +20,7 @@ export default function Changelog({ releases }: Props) {
   return (
     <main className="changelog">
       <header className="page-head">
-        <p className="eyebrow">Changelog</p>
-        <h1>
-          What changed, <em>release by release</em>.
-        </h1>
+        <h1>What changed, release by release</h1>
         <p className="lede">
           borgo follows semantic versioning, with a written policy for what stable means. Anything a release changes that you can notice without asking for it is
           in the upgrade guide, with a checklist.
