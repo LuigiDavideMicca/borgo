@@ -201,7 +201,13 @@ export function secondDrawings(options: SecondOptions): PageDrawings {
   const next = () => {
     if (drawing || !queue.length) return;
     if (!running) {
-      const mine: Running = { ready: false, process: options.begin((word) => void (running === mine && hear(word))) };
+      // (a full disk, a file somebody holds: this server answers pages, and goes on)
+      let mine: Running | null = null;
+      try {
+        mine = { ready: false, process: options.begin((word) => void (mine && running === mine && hear(word))) };
+      } catch (error) {
+        return end(`its process could not be started (${(error as { code?: string })?.code ?? "an error"})`);
+      }
       running = mine;
       return within(loads, "the app was not loaded in time");
     }
@@ -354,7 +360,7 @@ export const COMPARE_PATH = "/__borgo/dev/compare.json";
 export function devDrawings(boot: number, notes: boolean, root = process.cwd()): PageDrawings {
   return secondDrawings({
     begin: (heard) => {
-      const { cmd, env } = drawingCommand(root, join(import.meta.dir, "drawing-process.ts"), [JSON.stringify({ words: engineWords(), boot })]);
+      const { cmd, env, read } = drawingCommand(root, join(import.meta.dir, "drawing-process.ts"), [JSON.stringify({ words: engineWords(), boot })]);
       const child = Bun.spawn(cmd, {
         windowsHide: true,
         cwd: root,
@@ -363,7 +369,10 @@ export function devDrawings(boot: number, notes: boolean, root = process.cwd()):
         stdout: "ignore",
         stderr: "ignore",
         serialization: "advanced",
-        ipc: (word) => heard(word as Said),
+        ipc: (word) => {
+          if ("ready" in (word as Said)) read();
+          heard(word as Said);
+        },
         onExit: () => heard(null),
       });
       child.unref();

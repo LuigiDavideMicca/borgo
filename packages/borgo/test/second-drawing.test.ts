@@ -1,10 +1,12 @@
 // The second drawing of borgo dev --intarsio (src/second-drawing.ts): what react-dom says of a page Intarsio drew
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compareDrawings } from "../src/drawing-compare";
 import { callName, callOf, staysHere, unpack, type HandedPage, type Said } from "../src/drawing-handover";
 import { DEV_CALLER_HEADER } from "../src/dev-errors";
+import { drawingCommand } from "../src/drawing-seal";
 import { COMPARE_PATH, compareAnswer, secondDrawings, type PageDrawings, type SecondOptions } from "../src/second-drawing";
 import { program } from "./ssr-string/run";
 
@@ -185,6 +187,40 @@ describe("the server's half", () => {
     };
     return { began, without, show };
   };
+  test("a process that cannot be started is said once, and the pages are answered", async () => {
+    let tries = 0;
+    const { without, show } = half({
+      begin: () => {
+        tries++;
+        throw Object.assign(new Error("a word of the disk's"), { code: "EISDIR" });
+      },
+    });
+    expect(await show("/a", () => "one")).toBe("one");
+    expect(await show("/b", () => "two")).toBe("two");
+    expect(await second!.found("/a", null)).toBeNull();
+    expect(tries).toBe(1);
+    expect(without).toEqual(["the app: its process could not be started (EISDIR)"]);
+  });
+
+  test("of the app's bunfig.toml only what a run reads is copied, and the copy goes once it was read", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-drawing-"));
+    try {
+      writeFileSync(join(dir, "bunfig.toml"), 'preload = "./x.ts"\nsmol = true\n[define]\nA = "1"\n[install]\nregistry = "https://TOKEN@r/"\n[test]\nroot = "TESTS"\n[odd]\nkey = "ODD"\n');
+      const { read } = drawingCommand(dir, "x.ts");
+      const at = join(dir, ".borgo/drawing.toml");
+      const text = readFileSync(at, "utf8");
+      expect(text).toContain("./x.ts");
+      expect(text).toContain("smol");
+      expect(text).toMatch(/A = "1"/);
+      expect(text).not.toMatch(/TOKEN|TESTS|ODD/);
+      read();
+      read();
+      expect(existsSync(at)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   const DRAWN: Said = { drawn: { warnings: [], difference: null, memory: 1 } };
 
   test("the Response a page has is the platform's: read in part, let go of, cloned, with its address", async () => {

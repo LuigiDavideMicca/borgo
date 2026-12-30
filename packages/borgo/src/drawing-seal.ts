@@ -11,7 +11,7 @@
 //
 // test/drawing-ways.txt holds each name this Bun has in what is read here, and is a decision for each. A program is
 // not a prison all the same: what is left open is said in docs/intarsio.md.
-import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { Socket } from "node:net";
 import { join } from "node:path";
@@ -25,17 +25,21 @@ const PROXIES = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
 const NOBODY = "http://127.0.0.1:0";
 const NAME = "globalThis.__borgoSealed";
 
+// what a process that runs reads of a bunfig.toml. The rest - [install], which may hold a token, [test], [run] - is not
+// copied beside the build
+const READ_BY_A_RUN = ["preload", "define", "loader", "jsx", "jsxFactory", "jsxFragment", "jsxImportSource", "smol", "logLevel", "console", "serve"];
+
 /** How a file is run sealed, in an app's folder: with the app's own bunfig.toml, but for its order. The seal goes
- * before its `preload`, which still runs: a plugin the pages need may be in it. */
-export function drawingCommand(root: string, file: string, args: string[] = [], env: Record<string, string | undefined> = process.env): { cmd: string[]; env: Record<string, string | undefined> } {
+ * before its `preload`, which still runs: a plugin the pages need may be in it. `read`: for when it runs, and the
+ * file that says so has been read. */
+export function drawingCommand(root: string, file: string, args: string[] = [], env: Record<string, string | undefined> = process.env): { cmd: string[]; env: Record<string, string | undefined>; read: () => void } {
   let own: Functions = {};
   try {
     own = Bun.TOML.parse(readFileSync(join(root, "bunfig.toml"), "utf8")) as Functions;
   } catch {
     // (there is none)
   }
-  // (what `bun install` reads may hold a token, and says nothing to a process that runs)
-  const { install: _, preload, define, ...rest } = own;
+  const { preload, define, ...rest } = Object.fromEntries(READ_BY_A_RUN.filter((name) => Object.hasOwn(own, name)).map((name) => [name, own[name]])) as Functions;
   const config = {
     ...rest,
     preload: [join(import.meta.dir, "drawing-first.ts").replaceAll("\\", "/"), ...[preload ?? []].flat()],
@@ -44,9 +48,14 @@ export function drawingCommand(root: string, file: string, args: string[] = [], 
   };
   const at = join(root, ".borgo", "drawing.toml");
   mkdirSync(join(root, ".borgo"), { recursive: true });
-  writeFileSync(at, Bun.TOML.stringify(config));
+  writeFileSync(at, Bun.TOML.stringify(config), { mode: 0o600 });
+  const read = () => {
+    try {
+      rmSync(at, { force: true });
+    } catch {}
+  };
   const proxied = Object.fromEntries(PROXIES.flatMap((name) => [name, name.toLowerCase()]).map((name) => [name, NOBODY]));
-  return { cmd: [process.execPath, `--config=${at}`, file, ...args], env: { ...env, ...proxied, NO_PROXY: "", no_proxy: "" } };
+  return { cmd: [process.execPath, `--config=${at}`, file, ...args], env: { ...env, ...proxied, NO_PROXY: "", no_proxy: "" }, read };
 }
 
 // `ends`: something that is taken away was used. `fetch`: what every fetch of the process is, once there are pages

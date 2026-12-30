@@ -74,7 +74,7 @@ This is done in a process of its own, which `borgo dev` starts with the first pa
 What borgo cannot hold back there:
 
 - an addon in machine code (`.node`, or an extension of SQLite), such as the engine of some database clients. If yours writes while a page is drawn or a module loads, it writes once more;
-- a `fetch` imported from `"bun"` that is given a `proxy` or a `unix` socket of its own, and the browser that a `WebView` imported from `"bun"` starts, which can then go nowhere.
+- a `fetch` imported from `"bun"` that is given a `proxy` or a `unix` socket of its own, or in an app that changes the proxy variables (`HTTP_PROXY`, `NO_PROXY`) through `import.meta.env` or the `env` of `"bun"`, and the browser that a `WebView` imported from `"bun"` starts, which can then go nowhere.
 
 If your app has one of these and it matters, turn the second drawing off (below).
 
