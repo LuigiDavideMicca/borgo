@@ -75,7 +75,8 @@ import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { devAudience, devCaller, devToken } from "./dev-errors";
-import type { SecondDrawings } from "./second-drawing";
+import type { HandedPage } from "./drawing-handover";
+import type { PageDrawings, SecondDrawings, SecondPage } from "./second-drawing";
 import type { DevGraph } from "./dev-graph";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
@@ -160,10 +161,6 @@ async function drawnWhole(renderer: unknown, element: unknown, init: unknown): P
   for await (const part of rest) html += part;
   return html;
 }
-const addressOf = (req: Request) => {
-  const url = new URL(req.url);
-  return url.pathname + url.search;
-};
 
 // set by serve() when BORGO_ENGINE=2 and the build agree: what the renderer is handed with a page that exports
 // `hydrate = false` (ssr-string/engine.js, layers)
@@ -491,6 +488,7 @@ export async function serve({
   boot,
   quiet = false,
   builds = true,
+  draws,
 }: {
   dev?: boolean;
   switches?: Switches;
@@ -501,6 +499,9 @@ export async function serve({
   quiet?: boolean;
   // false: a build that cannot be served is refused, and not made again here
   builds?: boolean;
+  // borgo dev's second drawing: the app is loaded from the build that is there, nothing listens, and pages are drawn
+  // for whoever hands them over (drawing-process.ts)
+  draws?: { second: SecondDrawings; begin: (render: (page: HandedPage) => Promise<void>) => void };
 } = {}): Promise<import("bun").Server<unknown>> {
   // this process renders behind the go front, which answers the public port
   // and /api: started alone it bound every interface, announced an api
@@ -526,7 +527,7 @@ export async function serve({
   // after their content, and a tree missing any of them is rebuilt rather
   // than served as a document naming a file that is not there
   let assetNames = readAssetNames();
-  if (needsBuild(dev, assetNames)) {
+  if (!draws && needsBuild(dev, assetNames)) {
     if (!builds) throw new Error(`the build here is not whole: ${buildReasons(assetNames).join("; ")}`);
     // dev rebuilds on every boot, where a line per boot is noise
     const announce = !dev;
@@ -947,8 +948,10 @@ export async function serve({
   // that does not is followed by nothing (permission-scope.ts). A front whose
   // api decides says so on every page, since the app may import it late
   const permission = permissionSlot();
-  // borgo dev, where Intarsio draws: react-dom draws each page once more when it has been sent (second-drawing.ts)
-  let second: SecondDrawings | null = null;
+  // borgo dev, where Intarsio draws: react-dom draws each page once more when it has been sent, in a process of its
+  // own (second-drawing.ts). The command alone brings it: `dev` is its word, and no NODE_ENV is asked
+  const watches: PageDrawings | null = dev && !draws && rendererSwitches().compared ? (await import("./second-drawing")).devDrawings(bootStamp, !switches.reloading) : null;
+  const second: SecondDrawings | null = draws?.second ?? watches;
   let askers: RequestStore<PermissionScope> | null = null;
   const asker = () => askers?.here();
   // the scope of each request that has one, for what is handed over with it
@@ -968,18 +971,16 @@ export async function serve({
   // that asks in go alone and is followed by nothing here
   const heardAsked = new WeakSet<Request>();
   const asOneRequest = (answers: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
-    // (a page that asks what was compared waits for the second drawing: it is no page's request)
-    const answer = second && !new URL(req.url).pathname.startsWith("/__borgo/") ? (one: Request) => second!.serving(answers(one)) : answers;
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
       askers = new RequestStore<PermissionScope>();
       contexts.follow(true);
       permission.current = () => keeping?.permissions() ?? asker();
       permission.lost = lost;
     }
-    if (!askers) return answer(req);
+    if (!askers) return answers(req);
     const scope = scopeOf(req);
     scopes.set(req, scope);
-    return askers.run(scope, answer, req).then((res) => {
+    return askers.run(scope, answers, req).then((res) => {
       // (a React nobody can be told apart on, found out late: here() says nothing, and no cache may take that for "nobody asked")
       if (drawnByReact.broken) {
         scope.heard();
@@ -1222,7 +1223,7 @@ export async function serve({
         apiDefaults,
         retries: apiRetries,
         apiFor,
-        again: () => second?.again() === true,
+        again: () => second?.thrownAway === true,
         permissionsFor,
         origin: headOrigin,
       })
@@ -1249,7 +1250,6 @@ export async function serve({
     ...(boundaryPages.has(route.file) ? { boundaries: true } : {}),
     source: route,
   });
-  if (rendererSwitches().compared) second = (await import("./second-drawing")).devDrawings(React);
   const renderPage = (
     req: Request,
     route: Route,
@@ -1280,6 +1280,7 @@ export async function serve({
       status,
       {
         ...renderOptions,
+        ...(second ? { runLoader: second.loads(runLoader) } : {}),
         sharedRender: shared,
         // (a page with a script of its own in client/ is loaded whole, and so is every page after it)
         ...(navigation && entriesStay(routeScripts(route), clientEntries) ? { nav: () => navigation.forTab(req, route), ...(navigation.runtime ? { navEntry: `${switches.assetOrigin}/assets/${navigation.runtime}` } : {}) } : {}),
@@ -1302,7 +1303,7 @@ export async function serve({
         renderToStream: async (element, init) => {
           // (never of an action's answer, nor of a copy somebody keeps)
           const compares = req.method === "GET" && !shared ? second : null;
-          const drawnTwice = { file: `pages/${route.file}`, address: addressOf(req), host: req.headers.get("host"), scope: () => scopes.get(req) };
+          const drawnTwice: Omit<SecondPage, "hydrated" | "ours" | "react"> = { file: `pages/${route.file}`, at: route === notFound ? "404" : route === serverError ? "500" : routes.indexOf(route), params, status, ...(extraProps ? { extra: extraProps } : {}), req, scope: () => scopes.get(req) };
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {
@@ -1433,6 +1434,17 @@ export async function serve({
       })
     : null;
   if (rendererSwitches().navigation && !navigation) console.error("borgo: BORGO_NAVIGATION=1 needs a build made with it; going from one server page to another loads a document, as without it");
+
+  if (draws) {
+    await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
+    draws.begin(async ({ at, file, params, status, extra, request }) => {
+      const route = at === "404" ? notFound : at === "500" ? serverError : routes[at];
+      if (!route || `pages/${route.file}` !== file) throw new Error("the app was built again");
+      const res = await asOneRequest((req) => renderPage(req, route, params as RouteParamValues, status, extra))(new Request(request.url, request));
+      await res.body?.cancel();
+    });
+    return undefined as never;
+  }
 
   // production only, like the asset index: dev rebuilds under stable names
   // and a cached page would fight the reload the dev channel just asked for.
@@ -1886,8 +1898,8 @@ export async function serve({
         const seen = inspector?.answer(req, url, { behindFront: render });
         if (seen) return secure(seen);
         const { devPanels } = await import("./dev-panels");
-        const comparing = second && (await import("./second-drawing"));
-        const found = comparing && (await comparing.compareAnswer(req, url, second!, { behindFront: render }));
+        const comparing = watches && (await import("./second-drawing"));
+        const found = comparing && (await comparing.compareAnswer(req, url, watches!, { behindFront: render }));
         if (found) return secure(found);
         const panel = devPanels(req, url, { behindFront: render, ...(comparing ? { more: comparing.COMPARE_CLIENT } : {}) });
         if (panel) return secure(panel);

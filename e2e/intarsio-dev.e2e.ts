@@ -72,6 +72,20 @@ test("what a page writes is written once, and its answer has the cookie it had",
   await expect(page.getByTestId("write")).toHaveText(`write ${before + 1}`);
   expect((await counts())[1]).toBe(before + 1);
   expect((await res!.headersArray()).filter((h) => h.name.toLowerCase() === "set-cookie").length).toBeLessThan(2);
+  // (the loader gave it a function, which cannot be handed to another process)
+  expect(dev.said().match(/pages\/writes\.tsx is not drawn a second time by react-dom[^\n]*a function \(loaded\.api\)/g)?.length).toBe(1);
+});
+
+test("a write a component sends by itself is sent once, and both drawings have its answer", async ({ page }) => {
+  const [, before] = await counts();
+  const over = compared(page);
+  await page.goto(`${dev.base}/sends`);
+  expect((await over).status()).toBe(204);
+  await expect(page.getByTestId("sends")).toHaveText(`${before + 1}200`);
+  // react-dom has drawn it to its end: it has said what it had to
+  await expect.poll(() => dev.said()).toMatch(/    at pages\/sends\.tsx:\d+:\d+/);
+  expect((await counts())[1]).toBe(before + 1);
+  expect(dev.said()).not.toMatch(/BORGO_E4220|pages\/sends\.tsx is not drawn a second time/);
 });
 
 test("react-dom's warnings are in the terminal with the line, a component's own words once, and one that counts is no difference", async ({ page }) => {
@@ -198,7 +212,8 @@ const status = (base: string, path: string, headers: Record<string, string>) =>
     req.on("error", reject).on("timeout", () => req.destroy(new Error(`${path} did not answer`)));
     req.end();
   });
-for (const [fixture, paths, headers, env] of [
+// `without`: the pages that have no second drawing, and why: any other has been compared
+for (const [fixture, paths, headers, env, without = []] of [
   ["theme", ["/"], { Cookie: "borgo_theme=dark" }, {}],
   ["i18n-detect", ["/it", "/en"], {}, {}],
   ["server-pages", ["/", "/plain", "/hydrated"], {}, {}],
@@ -206,7 +221,7 @@ for (const [fixture, paths, headers, env] of [
   ["i18n-never", ["/news", "/inbox"], { "Accept-Language": "it" }, {}],
   ["sites", ["/", "/docs/start"], { Host: "react-smart-state.test" }, { SESSION_SECRET: "sites-e2e-secret-0123456789abcdef" }],
   ["tenants", ["/", "/account", "/static", "/photos", "/photos/1"], { Host: "acme.localhost" }, { SESSION_SECRET: "tenants-e2e-secret-0123456789abcdef" }],
-] as [string, string[], Record<string, string>, Record<string, string>][]) {
+] as [string, string[], Record<string, string>, Record<string, string>, string[]?][]) {
   test(`${fixture}: every page is Intarsio's, and none is drawn otherwise by react-dom`, async () => {
     test.setTimeout(200_000);
     const app = await startDev(fixture, env, () => {}, ["--intarsio"]);
@@ -214,6 +229,7 @@ for (const [fixture, paths, headers, env] of [
       for (const path of paths) expect([path, await status(app.base, path, headers)]).toEqual([path, 200]);
       await new Promise((r) => setTimeout(r, 1_500));
       expect(app.said()).not.toMatch(/BORGO_E4220|BORGO_E4154|BORGO_E4201/);
+      expect([...app.said().matchAll(/(\S+) is not drawn a second time by react-dom, so its warnings are not said: (.*)/g)].map((m) => `${m[1]}: ${m[2]}`)).toEqual(without);
     } finally {
       app.stop();
     }

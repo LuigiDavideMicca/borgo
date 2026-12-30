@@ -16,46 +16,74 @@ const VOID = new Set("area base br col embed hr img input link meta param source
 const RAW = new Set(["script", "style", "textarea", "title"]);
 const isEl = (node: Node | undefined): node is El => node !== undefined && "tag" in node;
 
-const TAG = /<!--([\s\S]*?)-->|<!doctype[^>]*>|<\/([a-zA-Z][^\s/>]*)[^>]*>|<([a-zA-Z][^\s/>]*)((?:[^">]|"[^"]*")*)>/gi;
+const OPENS = /<(?:!--|!doctype|\/?[a-zA-Z])/gi;
+const NAME = /[^\s/>]*/y;
+const ENDS = new Map([...RAW].map((tag) => [tag, new RegExp(`</${tag}`, "gi")]));
 
 // `odd`: markup of the app's own (dangerouslySetInnerHTML) that opens what it does not close, or closes what it did
-// not open: what comes after it cannot be told apart by reading
+// not open: what comes after it cannot be told apart by reading. Each character is looked at a fixed number of times:
+// what nothing closes ends the reading, and is not looked for again from the next tag on
 function read(html: string): { root: El; odd: boolean } {
   const root: El = { tag: "", open: "", kids: [], parent: null };
   let at = root;
   let odd = false;
   let done = 0;
   const text = (upTo: number) => void (upTo > done && at.kids.push({ text: html.slice(done, upTo) }));
-  TAG.lastIndex = 0;
-  for (let m = TAG.exec(html); m; m = TAG.exec(html)) {
-    text(m.index);
-    done = TAG.lastIndex;
-    if (m[1] !== undefined) at.kids.push({ comment: m[1] });
-    else if (m[2] !== undefined) {
-      const name = m[2].toLowerCase();
+  // where a tag ends, past the > in its attributes; 0: nowhere
+  const closed = (from: number): number => {
+    for (let i = from; i < html.length; i++) {
+      const at = html.charCodeAt(i);
+      if (at === 62) return i + 1;
+      if (at === 34 && (i = html.indexOf('"', i + 1)) < 0) return 0;
+    }
+    return 0;
+  };
+  OPENS.lastIndex = 0;
+  for (let m = OPENS.exec(html); m; m = OPENS.exec(html)) {
+    const from = m.index;
+    const comment = m[0] === "<!--";
+    const over = comment ? html.indexOf("-->", from + 4) : closed(from + m[0].length);
+    if (over <= 0) {
+      odd = true;
+      break;
+    }
+    text(from);
+    const ends = comment ? over + 3 : over;
+    done = OPENS.lastIndex = ends;
+    if (comment) {
+      at.kids.push({ comment: html.slice(from + 4, ends - 3) });
+      continue;
+    }
+    if (m[0][1] === "!") continue;
+    const closes = m[0][1] === "/";
+    NAME.lastIndex = from + (closes ? 2 : 1);
+    const tag = NAME.exec(html)![0].toLowerCase();
+    if (closes) {
       let up: El | null = at;
-      while (up && up.tag !== name) up = up.parent;
+      while (up && up.tag !== tag) up = up.parent;
       if (!up || up !== at) odd = true;
       if (up?.parent) at = up.parent;
-    } else if (m[3] !== undefined) {
-      const tag = m[3].toLowerCase();
-      const el: El = { tag, open: m[0], kids: [], parent: at };
-      at.kids.push(el);
-      const self = m[0].endsWith("/>");
-      if (VOID.has(tag) || (self && !RAW.has(tag))) continue;
-      if (RAW.has(tag)) {
-        const end = html.toLowerCase().indexOf(`</${tag}`, done);
-        if (end < 0) {
-          odd = true;
-          break;
-        }
-        if (end > done) el.kids.push({ text: html.slice(done, end) });
-        done = TAG.lastIndex = html.indexOf(">", end) + 1;
-        if (!done) break;
-      } else at = el;
+      continue;
     }
+    const el: El = { tag, open: html.slice(from, ends), kids: [], parent: at };
+    at.kids.push(el);
+    const end = ENDS.get(tag);
+    if (VOID.has(tag) || (!end && el.open.endsWith("/>"))) continue;
+    if (!end) {
+      at = el;
+      continue;
+    }
+    end.lastIndex = done;
+    const close = end.exec(html)?.index ?? -1;
+    const past = close < 0 ? 0 : html.indexOf(">", close) + 1;
+    if (!past) {
+      odd = true;
+      break;
+    }
+    if (close > done) el.kids.push({ text: html.slice(done, close) });
+    done = OPENS.lastIndex = past;
   }
-  if (done >= 0) text(html.length);
+  text(html.length);
   return { root, odd: odd || at !== root };
 }
 

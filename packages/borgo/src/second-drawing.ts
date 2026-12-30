@@ -1,135 +1,132 @@
-// The second drawing of borgo dev --intarsio: when a page has been sent, react-dom draws it once more beside
-// Intarsio, for two things that only it can say - its own warnings (a missing key, `class`, a NaN in a style) - and
-// whether the two documents are the same. What it draws is thrown away.
+// The second drawing of borgo dev --intarsio: when a page has been sent, react-dom draws it once more, for two things
+// that only it can say - its own warnings (a missing key, `class`, a NaN in a style) - and whether the page is the one
+// Intarsio draws. Neither drawing is made here. This is the server's half: it writes down what the page was drawn
+// from, and hands it, when the page has left, to a process of its own that serves nobody (drawing-process.ts) and
+// draws the page both ways. So nothing of a drawing that is thrown away can meet a visitor's page: not a promise, not
+// a batch, not a variable of a module, not the thread.
 //
-// What must never come of it:
-//   - a page that waits: it begins when the page has left and the server has been quiet for a moment;
-//   - a second write: nothing it asks for leaves the process. A call the page made while Intarsio drew it is given the
-//     answer it had then, whatever its method; one the page had not made ends the drawing, and nothing is said of it;
-//   - an answer that never comes to a page somebody waits for: a batch the whole app shares may be flushed here, and
-//     what it does then is another request's. While one is answered, a read nobody knows is sent, and a write refused;
-//   - a second word: what the app's own components print is not printed again, and no error of it is anybody's;
-//   - a false alarm: a component that is not pure (the time, a random number, a counter) makes two drawings differ
-//     that are both right. Where the two part, each is drawn again, several times: only what each says the same way
-//     every time, and the two differently, is a difference. Of the rest nothing is said.
-// What it cannot see: a component that writes by itself while it renders (a file, a database of its own) writes twice.
-// React asks that no component does. BORGO_DEV_COMPARE=0 turns all of this off.
-import { AsyncLocalStorage } from "node:async_hooks";
-import type { CacheSlot } from "./cache";
+// What the server does for it, and nothing else:
+//   - a page's own calls are noted as it reads their answers. The Response is the platform's own, given on at once: a
+//     page that touches its body as a stream, or does not read it to its end, has no second drawing;
+//   - a call is a page's where the page is known (RequestStore.here()). Where it is not, it is nobody's: not noted;
+//   - a page waits for nothing here. What waits is a few pages of a few megabytes, and the newest go first;
+//   - a process that hangs, ends or grows is stopped and another is begun when there is a page for it. One page may
+//     cost two, and is then left alone until the next save.
+import { join } from "node:path";
+import { constants, setPriority } from "node:os";
+
 import { wireOverlay } from "./client-overlay";
-import { agentText, devCaller, devToken, parseStack, recordError, resolveFrame, sameSecret, type DevError } from "./dev-errors";
-import { compareDrawings, type Difference } from "./drawing-compare";
+import { agentText, devCaller, devToken, recordError, sameSecret, type DevError } from "./dev-errors";
+import { callName, callOf, pack, staysHere, type Answered, type Drawing, type HandedPage, type Said } from "./drawing-handover";
 import type { PermissionAnswer, PermissionScope } from "./permission-scope";
 import { RequestStore } from "./request-store";
+import { engineWords, INTARSIO_FLAG } from "./ssr-string/switches";
 import { c, g } from "./colors";
 
 export type Drawn = ReadableStream<Uint8Array> & { allReady?: Promise<unknown>; own?: () => boolean };
-export type Again = {
-  // the same page again, as one text each
-  ours: () => Promise<string>;
-  react: (signal: AbortSignal) => Promise<string>;
-};
-export type SecondPage = Again & {
-  // "pages/x.tsx"
-  file: string;
-  // the address the browser has it under, path and query, and the name of the site or the tenant
-  address: string;
-  host?: string | null;
+export type SecondPage = Pick<HandedPage, "file" | "at" | "params" | "status" | "extra"> & {
+  req: Request;
   hydrated: boolean;
   // the scope of the request that asked for it, once it has one: asks()
   scope?: () => PermissionScope | undefined;
+  // the page drawn whole, by each of the two, as one text: for the process that draws, and never called here
+  ours: () => Promise<string>;
+  react: (signal?: AbortSignal) => Promise<string>;
 };
+type Loads = (req: Request, ...rest: any[]) => Promise<unknown>;
 
-type Answer = { res: Response } | { error: unknown };
-type Remembered = { calls: Map<string, Promise<Answer>[]>; asked: Map<string, Promise<PermissionAnswer>>; over: boolean; scope?: SecondPage["scope"] };
-type Mark = { of: Remembered; second: null | { nth: Map<string, number>; give: () => void; over: boolean; heard: boolean; cached: Kept } };
-type Kept = Map<unknown, Kept> & { said?: { value: unknown } | { error: unknown } };
-
+// what server.ts asks of either half
 export type SecondDrawings = {
   /** The page as Intarsio draws it, watched: the second drawing follows it. */
   page(page: SecondPage, draw: () => Promise<Drawn>): Promise<Drawn>;
   /** A request's questions of permission: the second drawing is given the answers the first had. */
   asks(scope: PermissionScope): PermissionScope;
-  /** A request that is being answered: what is asked meanwhile may be its own. */
-  serving<R>(answer: Promise<R>): Promise<R>;
-  /** Whether what runs is a drawing after the first. */
-  again(): boolean;
+  /** ...and what its loaders gave. */
+  loads<T extends Loads>(load: T): T;
+  /** Whether what is drawn here is thrown away: nothing is kept, and nothing looked at twice. */
+  thrownAway: boolean;
+};
+export type PageDrawings = SecondDrawings & {
   /** What was found of the page last drawn for an address, once it is known. */
   found<T>(address: string, host?: string | null): Promise<T | null>;
   close(): void;
 };
 export type SecondOptions = {
+  // a process that draws; `heard` is told what it says, and null when it is over
+  begin: (heard: (said: Said | null) => void) => { draw: (page: Uint8Array) => void; stop: () => void };
   // a difference that was not said yet; what it gives is what `found` tells
-  differs: (page: SecondPage, difference: Difference) => unknown;
-  // where the element react-dom is at was written, for a warning of its own: a stack (elementStack)
-  owners?: () => string | null;
-  // ...and the line of the app's in it
-  place?: (stack: string) => string | undefined;
-  quiet?: number;
+  differs: (page: SecondPage, difference: NonNullable<Drawing["difference"]>) => unknown;
+  warns: (warning: Drawing["warnings"][number]) => void;
+  // why a page, or the app where there is none, has no second drawing
+  without?: (why: string, file?: string) => void;
+  // how long it may take: to load the app, and to draw a page
+  loads?: number;
   limit?: number;
-  // how many times each is drawn again before a difference is one
-  sure?: number;
+  // how much is handed over of one page, and how much waits, in bytes; and how many pages
+  most?: number;
+  waiting?: number;
+  pages?: number;
+  // how much more memory than after its first page the process may come to hold
+  grows?: number;
 };
 
-const LONGEST = 4 * 1024 * 1024;
-const decoder = new TextDecoder();
-const never = new Promise<never>(() => {});
+type Noted = { calls: Map<string, (Answered | null)[]>; refused: string | null; room: number; over: boolean };
 
 const keyed = (host: string | null | undefined, address: string) => `${host ?? ""} ${address}`;
+export const addressOf = (req: Request) => {
+  const url = new URL(req.url);
+  return url.pathname + url.search;
+};
 
-// which call it is, and of whom; null: one whose body cannot be told
-function callOf(input: Parameters<typeof fetch>[0], init?: RequestInit): string | null {
-  const from = input instanceof Request ? input : null;
-  const body = init?.body;
-  if (body != null && typeof body !== "string" && !(body instanceof URLSearchParams)) return null;
-  if (from?.body && body == null) return null;
-  const headers = new Headers(init?.headers ?? from?.headers);
-  return JSON.stringify([headers.get("cookie"), headers.get("authorization"), (init?.method ?? from?.method ?? "GET").toUpperCase(), from ? from.url : String(input), body == null ? "" : String(body)]);
-}
+export function secondDrawings(options: SecondOptions): PageDrawings {
+  const { loads = 20_000, limit = 6_000, most = 4 << 20, waiting = 8 << 20, pages: many = 4, grows = 400 << 20 } = options;
+  const marks = new RequestStore<Noted | undefined>();
 
-export function secondDrawings(options: SecondOptions): SecondDrawings {
-  const { quiet = 60, limit = 5_000, sure = 5 } = options;
-  const marks = new RequestStore<Mark | undefined>();
-  // (in a render the page starts by itself nobody can say whose it is, and it is still no page a visitor sees)
-  const mark = (): Mark | undefined => {
-    const here = marks.here() ?? marks.ambient();
-    // (a second drawing that was given up may still run: it is one to its end)
-    return here && (here.second || !here.of.over) ? here : undefined;
+  // an answer as the page has it: the platform's own, whose readers note what they gave
+  const noted = (res: Response, of: Noted, tell: (answer: Answered | null) => void): Response => {
+    const refuse = (why: string) => void (of.refused ??= why);
+    const heard = (body: string | Uint8Array | null) => {
+      if (of.over || of.refused) return;
+      if (body && (of.room -= body.length * (typeof body === "string" ? 2 : 1)) < 0) return refuse("its answers are more than is handed over");
+      tell({ status: res.status, statusText: res.statusText, headers: [...res.headers], url: res.url, redirected: res.redirected, body: typeof body === "string" || !body ? body : new Uint8Array(body) });
+    };
+    heard(null);
+    const own = (name: string, value: unknown) => Object.defineProperty(res, name, { value, configurable: true, writable: true });
+    const reading = <T>(read: Promise<T>, body: (given: T) => string | Uint8Array): Promise<T> => {
+      // (until it is read to its end it is an answer nobody can give again)
+      tell(null);
+      const given = read.then((all) => (heard(body(all)), all));
+      given.catch(() => refuse("it did not read an answer to its end"));
+      return given;
+    };
+    const real = Response.prototype;
+    own("text", () => reading(real.text.call(res), (all) => all));
+    // (what is noted is the text: the value is the page's, which may change it)
+    own("json", () => reading(real.text.call(res), (all) => all).then((all) => new Response(all).json()));
+    own("arrayBuffer", () => reading(real.arrayBuffer.call(res), (all) => new Uint8Array(all)));
+    own("bytes", () => reading(real.bytes.call(res), (all) => all));
+    for (const name of ["blob", "formData"] as const) own(name, () => (refuse(`it reads an answer with ${name}()`), (real[name] as () => unknown).call(res)));
+    own("clone", () => noted(real.clone.call(res) as Response, of, tell));
+    const { get } = Object.getOwnPropertyDescriptor(real, "body")!;
+    Object.defineProperty(res, "body", { configurable: true, get: () => (refuse("it reads an answer as a stream, or lets go of it"), get!.call(res)) });
+    return res;
   };
-  let answering = 0;
 
-  // what the page asks of others: remembered as Intarsio draws, told again to every later drawing
   const send = globalThis.fetch;
   const fetches = ((input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-    const at = mark();
-    if (!at) return send(input, init);
+    const of = marks.here();
+    if (!of || of.over || of.refused) return send(input, init);
     const key = callOf(input, init);
-    const known = key === null ? undefined : at.of.calls.get(key);
-    if (at.second) {
-      if (!known) {
-        at.second.give();
-        if (!answering) return never;
-        const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-        if (method === "GET" || method === "HEAD") return send(input, init);
-        return Promise.reject(new Error(`${method} ${input instanceof Request ? input.url : input} was not sent: it was asked for in the second drawing of a page of borgo dev, which writes nothing. If a request of yours was waiting for it, two requests share what asks: BORGO_DEV_COMPARE=0 turns the second drawing off`));
-      }
-      const n = at.second.nth.get(key!) ?? 0;
-      at.second.nth.set(key!, n + 1);
-      return known[Math.min(n, known.length - 1)]!.then((answer) => {
-        if ("error" in answer) throw answer.error;
-        return answer.res.clone();
-      });
-    }
-    const sent = send(input, init);
-    if (key === null) return sent;
-    let tell!: (answer: Answer) => void;
-    const answer = new Promise<Answer>((resolve) => (tell = resolve));
-    if (known) known.push(answer);
-    else at.of.calls.set(key, [answer]);
-    return sent.then(
-      (res) => (tell({ res: res.clone() }), res),
+    if (key === null) return (of.refused = `it sends a body that is no text (${callName(input, init)})`), send(input, init);
+    // (what is asked twice may be answered in another order than it was asked)
+    const answers = of.calls.get(key) ?? [];
+    if (!answers.length) of.calls.set(key, answers);
+    const n = answers.push(null) - 1;
+    of.room -= key.length * 2;
+    return send(input, init).then(
+      (res) => noted(res, of, (answer) => (answers[n] = answer)),
       (error) => {
-        tell({ error });
+        answers[n] = { name: String(error?.name), message: String(error?.message ?? error) };
         throw error;
       },
     );
@@ -137,114 +134,151 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
   Object.assign(fetches, send);
   globalThis.fetch = fetches;
 
-  // what is printed while react-dom draws: its own warnings, and no word of the app's a second time
-  const printed = console as unknown as Record<string, unknown>;
-  const told = new Set<string>();
-  const spoken = new Map<string, (...args: unknown[]) => void>();
-  for (const [name, print] of Object.entries(printed)) {
-    if (typeof print !== "function" || name === "Console") continue;
-    const real = print as (...args: unknown[]) => void;
-    const says = function (this: unknown, ...args: unknown[]) {
-      const at = mark();
-      if (!at?.second) return real.apply(this, args);
-      if (!at.second.heard || (name !== "error" && name !== "warn")) return;
-      // (the one that called: a frame below this one)
-      if (!/react-dom[\\/]cjs[\\/]|react-dom-server/.test(new Error().stack?.split("\n")[2] ?? "")) return;
-      const stack = options.owners?.();
-      const place = stack && options.place?.(stack);
-      // (React says some of them of each page anew)
-      const one = args.map(String).join("\n") + place;
-      if (told.has(one)) return;
-      if (told.size < 2048) told.add(one);
-      real.apply(this, args);
-      if (place) real.call(this, `    at ${place}`);
-    };
-    spoken.set(name, real);
-    printed[name] = says;
-  }
-
-  // cache() (cache.ts) answers once for each drawing, as it does once for the page Intarsio draws
-  const slot = ((globalThis as { [key: symbol]: CacheSlot | undefined })[Symbol.for("borgo.ssr.cache")] ??= { used: false, wrap: null });
-  const once = (kept: Kept, fn: (...args: any[]) => unknown, self: unknown, args: unknown[]): unknown => {
-    let at = kept;
-    for (const part of [fn, self, args.length, ...args]) at.set(part, (at = at.get(part) ?? (new Map() as Kept)));
-    if (!at.said) {
-      try {
-        at.said = { value: fn.apply(self, args) };
-      } catch (error) {
-        at.said = { error };
-      }
-    }
-    if ("error" in at.said) throw at.said.error;
-    return at.said.value;
-  };
-  slot.again = () => {
-    const at = mark();
-    return at?.second ? (fn, self, args) => once(at.second!.cached, fn, self, args) : undefined;
-  };
-
+  const loaded = new WeakMap<Request, unknown>();
+  const questions = new WeakMap<PermissionScope, Map<string, PermissionAnswer | null>>();
   const pages = new Map<string, { told: Promise<unknown>; tell: (found: unknown) => void }>();
-  const said = new Set<string>();
-  let queue: { key: string; run: () => Promise<void> }[] = [];
-  let last = 0;
+  // by the page: what was said of it, and how many processes it has cost
+  const said = new Map<string, string[]>();
+  const cost = new Map<string, number>();
+  const told = new Set<string>();
+  let queue: { page: SecondPage; bytes: Uint8Array; tell: (found: unknown) => void }[] = [];
+  type Running = { process: ReturnType<SecondOptions["begin"]>; ready: boolean; first?: number };
+  let running: Running | null = null;
+  let drawing: (typeof queue)[number] | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let running = false;
-  const next = () => {
-    if (timer || running || !queue.length) return;
-    timer = setTimeout(async () => {
-      timer = null;
-      if (performance.now() - last < quiet) return next();
-      running = true;
-      try {
-        await queue.shift()!.run();
-      } finally {
-        running = false;
-        next();
-      }
-    }, quiet);
+  let off = false;
+
+  const without = (why: string, file?: string) => {
+    const one = `${file}\n${file ? "" : why}`;
+    if (told.has(one) || told.size > 2_048) return;
+    told.add(one);
+    options.without?.(why, file);
+  };
+  const within = (ms: number, why: string) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => lost(why), ms);
     timer.unref?.();
   };
-
-  const second = async (page: SecondPage, first: string, of: Remembered): Promise<unknown> => {
-    const until = performance.now() + limit;
-    // one more drawing; null: it did not come to an end, asked for something new, or threw
-    const drawn = async (draw: (signal: AbortSignal) => Promise<string>, heard = false): Promise<string | null> => {
-      const stop = new AbortController();
-      const own = { nth: new Map<string, number>(), give: () => stop.abort(new Error("the second drawing was given up")), over: false, heard, cached: new Map() as Kept };
-      const wait = setTimeout(own.give, Math.max(1, until - performance.now()));
-      const ends = new Promise<null>((resolve) => stop.signal.addEventListener("abort", () => resolve(null)));
-      try {
-        return await Promise.race([marks.run({ of, second: own }, () => draw(stop.signal)), ends]);
-      } finally {
-        clearTimeout(wait);
-        own.over = true;
-      }
-    };
-    const react = await drawn(page.react, true);
-    if (react === null) return null;
-    const difference = compareDrawings(first, react, page);
-    if (!difference || said.has(`${page.file}\n${difference.at}`)) return null;
-    // (react-dom's first again, so that what changes at every other drawing is seen to)
-    for (let i = 0; i < sure; i++) {
-      const [theirs, ours] = [await drawn(page.react), await drawn(page.ours)];
-      if (theirs === null || ours === null || compareDrawings(theirs, react, page) || compareDrawings(ours, first, page)) return null;
+  const stop = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    const was = running;
+    running = null;
+    was?.process.stop();
+  };
+  // the page it was at did not come to its end: the process goes, with everything it was given
+  const lost = (why: string) => {
+    const [at, loading] = [drawing, running && !running.ready];
+    stop();
+    drawing = null;
+    if (loading) return end(why);
+    if (at) {
+      const n = (cost.get(at.page.file) ?? 0) + 1;
+      cost.set(at.page.file, n);
+      if (n > 1) without(why, at.page.file);
+      at.tell(null);
     }
-    said.add(`${page.file}\n${difference.at}`);
-    return options.differs(page, difference);
+    next();
+  };
+  // there will be none until the server starts again
+  const end = (why: string) => {
+    off = true;
+    without(why);
+    for (const one of [drawing, ...queue]) one?.tell(null);
+    drawing = null;
+    queue = [];
+  };
+  const next = () => {
+    if (drawing || !queue.length) return;
+    if (!running) {
+      const mine: Running = { ready: false, process: options.begin((word) => void (running === mine && hear(word))) };
+      running = mine;
+      return within(loads, "the app was not loaded in time");
+    }
+    if (!running.ready) return;
+    drawing = queue.pop()!;
+    within(limit, "it takes too long");
+    try {
+      running.process.draw(drawing.bytes);
+    } catch {
+      // (it has ended, and is about to say so)
+    }
+  };
+  const hear = (word: Said | null) => {
+    if (word === null) return lost("its process ended");
+    if ("off" in word) return stop(), end(word.off);
+    if ("ended" in word) return lost(word.ended);
+    if ("ready" in word) {
+      running!.ready = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    } else if (drawing) {
+      const { page, tell } = drawing;
+      drawing = null;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      const { warnings, difference, memory } = word.drawn;
+      for (const one of warnings) {
+        const key = `${one.text}\n${one.place}`;
+        if (told.has(key)) continue;
+        if (told.size < 2_048) told.add(key);
+        options.warns(one);
+      }
+      const places = said.get(page.file) ?? [];
+      const fresh = difference && !places.includes(difference.at);
+      if (fresh) said.set(page.file, [...places, difference.at]);
+      tell(fresh ? options.differs(page, difference) : null);
+      running!.first ??= memory;
+      if (memory > running!.first + grows) stop();
+    }
+    next();
+  };
+
+  // what the page was drawn from, or why it stays here
+  const handed = (page: SecondPage, of: Noted): Uint8Array | string => {
+    const asked = page.scope && questions.get(page.scope()!);
+    const answers = [...of.calls.values()].flat();
+    if (of.refused) return of.refused;
+    if (answers.includes(null) || (asked && [...asked.values()].includes(null))) return "it did not wait for something it asked for";
+    const given = { loaded: loaded.get(page.req) ?? {}, extra: page.extra, params: page.params };
+    const stays = staysHere(given, of.room);
+    if (stays) return `what it is given cannot be handed over: ${stays}`;
+    return pack({
+      ...given,
+      file: page.file,
+      at: page.at,
+      status: page.status,
+      request: { url: page.req.url, method: page.req.method, headers: [...page.req.headers] },
+      calls: of.calls as HandedPage["calls"],
+      asked: (asked ?? new Map()) as HandedPage["asked"],
+      said: said.get(page.file) ?? [],
+    });
+  };
+  const follow = (page: SecondPage, of: Noted, tell: (found: unknown) => void) => {
+    if (off || (cost.get(page.file) ?? 0) > 1) return tell(null);
+    let bytes: Uint8Array | string;
+    try {
+      bytes = handed(page, of);
+    } catch (error) {
+      bytes = String(error);
+    }
+    if (typeof bytes !== "string" && bytes.byteLength > most) bytes = "more than is handed over";
+    if (typeof bytes === "string") return without(bytes, page.file), tell(null);
+    queue.push({ page, bytes, tell });
+    while (queue.length > many || queue.reduce((sum, one) => sum + one.bytes.byteLength, 0) > waiting) queue.shift()!.tell(null);
+    next();
   };
 
   return {
+    thrownAway: false,
     async page(page, draw) {
-      last = performance.now();
-      const of: Remembered = { calls: new Map(), asked: new Map(), over: false, scope: page.scope };
-      answering++;
-      const stream = await marks.run({ of, second: null }, draw).finally(() => void answering--);
+      const of: Noted = { calls: new Map(), refused: null, room: most, over: false };
+      const stream = await marks.run(of, draw);
       // (drawn by react-dom already: it has said what it had to)
-      if (!stream.own) return stream;
-      const inside = AsyncLocalStorage.snapshot();
+      if (!stream.own) return (of.over = true), stream;
       let tell!: (found: unknown) => void;
       const told = new Promise<unknown>((resolve) => (tell = resolve));
-      const key = keyed(page.host, page.address);
+      const key = keyed(page.req.headers.get("host"), addressOf(page.req));
       pages.get(key)?.tell(null);
       pages.delete(key);
       pages.set(key, { told, tell });
@@ -253,106 +287,105 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
         pages.get(oldest!)!.tell(null);
         pages.delete(oldest!);
       }
-      const parts: Uint8Array[] = [];
-      let size = 0;
       const watched = async function* () {
         let whole = false;
-        answering++;
         try {
-          for await (const chunk of stream as unknown as AsyncIterable<Uint8Array>) {
-            last = performance.now();
-            if ((size += chunk.byteLength) <= LONGEST) parts.push(chunk);
-            yield chunk;
-          }
-          whole = size <= LONGEST && stream.own!();
+          yield* stream as unknown as AsyncIterable<Uint8Array>;
+          whole = stream.own!();
         } finally {
-          answering--;
           of.over = true;
-          last = performance.now();
           if (!whole) tell(null);
         }
-        if (!whole) return;
-        const first = decoder.decode(Buffer.concat(parts));
-        queue = queue.filter((one) => one.key !== key);
-        queue.push({ key, run: () => inside(() => second(page, first, of)).catch(() => null).then(tell) });
-        next();
+        // (once the page has left)
+        if (whole) setTimeout(follow, 0, page, of, tell);
       };
       return Object.assign(watched(), { allReady: stream.allReady }) as unknown as Drawn;
     },
     asks(scope) {
+      const answers = new Map<string, PermissionAnswer | null>();
       const mine: PermissionScope = {
         ...scope,
         ask(action, resources) {
-          const at = mark();
-          if (!at) return scope.ask(action, resources);
-          // another request's question, in what it shares with this page: it is answered, and what it sends is its own
-          if (at.of.scope?.() !== mine) return marks.run(undefined, () => scope.ask(action, resources));
-          const key = JSON.stringify([action, resources]);
-          const known = at.of.asked.get(key);
-          if (known) return at.second ? known : scope.ask(action, resources);
-          if (at.second) return at.second.give(), never;
+          // (asked where it was asked, as without this: whose turn it is may be another page's)
           const answer = scope.ask(action, resources);
-          at.of.asked.set(key, answer);
+          let key: string;
+          try {
+            key = JSON.stringify([action, resources]);
+          } catch {
+            return answer;
+          }
+          if (!answers.has(key) && answers.size < 1_024) answers.set(key, null);
+          answer.then((said) => answers.has(key) && answers.set(key, said), () => {});
           return answer;
         },
       };
+      questions.set(mine, answers);
       return mine;
     },
-    serving(answer) {
-      answering++;
-      return answer.finally(() => void answering--);
-    },
-    again: () => Boolean(mark()?.second),
+    loads: (<T extends Loads>(load: T) => async (req: Request, ...rest: unknown[]) => {
+      const given = await load(req, ...rest);
+      loaded.set(req, given);
+      return given;
+    }) as never,
     found: async (address, host) => (await pages.get(keyed(host, address))?.told) as never ?? null,
     close() {
-      delete slot.again;
       if (globalThis.fetch === fetches) globalThis.fetch = send;
-      for (const [name, real] of spoken) printed[name] = real;
-      if (timer) clearTimeout(timer);
+      off = true;
+      stop();
       queue = [];
     },
   };
 }
 
-// The stack of the element react-dom is drawing, which its development build keeps with it. (captureOwnerStack() is
-// for this, and says nothing on Bun: React looks in the stack for a function of its own that a tail call has replaced)
-export function elementStack(React: object): string | null {
-  type At = { stack?: { stack?: unknown } | null; parent?: At | null };
-  try {
-    let at: At | null | undefined = (React as Record<string, { A?: { getOwner?: () => At | null } }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?.A?.getOwner?.();
-    while (at && !at.stack) at = at.parent;
-    return at ? String(at.stack!.stack) : null;
-  } catch {
-    return null;
-  }
-}
-
 export const COMPARE_PATH = "/__borgo/dev/compare.json";
 
-// How the drawings of a dev session say what they find: one line of the terminal for each place of each page, and
-// the record the overlay shows, which is also at /__borgo/dev/errors.json
-export function devDrawings(React: object, root = process.cwd()): SecondDrawings {
+// The process, and how what it finds is said: one line of the terminal for each place of each page, and the record
+// the overlay shows, which is also at /__borgo/dev/errors.json
+export function devDrawings(boot: number, notes: boolean, root = process.cwd()): PageDrawings {
   return secondDrawings({
-    owners: () => elementStack(React),
-    place: (stack) => {
-      const frame = parseStack(stack).map((one) => resolveFrame(root, one)).find((one) => one.app);
-      return frame && `${frame.file}:${frame.line}:${frame.column}${frame.fn ? ` (${frame.fn})` : ""}`;
+    begin: (heard) => {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "drawing-process.ts"), JSON.stringify({ words: engineWords(), boot })], {
+        windowsHide: true,
+        cwd: root,
+        env: { ...process.env, BORGO_PARENT_PID: String(process.pid) },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        serialization: "advanced",
+        ipc: (word) => heard(word as Said),
+        onExit: () => heard(null),
+      });
+      child.unref();
+      try {
+        // (a page somebody waits for goes before it)
+        setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {}
+      return { draw: (page) => void child.send(page), stop: () => child.kill("SIGKILL") };
     },
-    differs: ({ file, address }, { at, ours, react }) => {
-      const error = new Error(`${file}: Intarsio does not draw ${at} as react-dom does. This is a fault of borgo's and not of the page: please report it. With BORGO_SSR=react, react-dom draws the app's pages. [BORGO_E4220]`);
+    warns: ({ name, text, place }) => {
+      console[name](clean(text));
+      if (place) console[name](`    at ${clean(place)}`);
+    },
+    without: (why, file) => {
+      if (notes) console.log(`  ${c.dim(`${g.dot} ${line(`${file ?? "the app"} is not drawn a second time by react-dom, so its warnings are not said: ${why}`)}`)}`);
+    },
+    differs: ({ file, req }, { at, ours, react }) => {
+      const instead = process.argv.includes(INTARSIO_FLAG) ? `borgo dev without ${INTARSIO_FLAG} and with BORGO_SSR=react` : "BORGO_SSR=react";
+      const error = new Error(line(`${file}: Intarsio does not draw ${at} as react-dom does. This is a fault of borgo's and not of the page: please report it. Until then, ${instead} has react-dom draw the app's pages. [BORGO_E4220]`));
       error.stack = "";
       console.error(`  ${c.red(g.err)} ${error.message}\n      + Intarsio   ${line(ours)}\n      - react-dom  ${line(react)}`);
-      return recordError(error, { kind: "difference", route: `GET ${address}`, diff: [`  in ${at}`, `+ ${line(ours)}`, `- ${line(react)}`] }, root);
+      return recordError(error, { kind: "difference", route: `GET ${addressOf(req)}`, diff: [`  in ${line(at)}`, `+ ${line(ours)}`, `- ${line(react)}`] }, root);
     },
   });
 }
 // (what a page holds is a visitor's as well: no control character reaches the terminal)
-const line = (text: string) => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+const clean = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+const line = (text: string) => clean(text).replace(/[\t\n]/g, "?");
 
 // GET /__borgo/dev/compare.json?page=<path and query>: asked once by each page of the developer's, and answered when
 // its second drawing is over: 204, or what is different. For whom the other dev tools are (dev-errors.ts), with the
 // token of the session's pages
-export async function compareAnswer(req: Request, url: URL, second: SecondDrawings, options: { behindFront?: boolean; token?: string; patience?: number } = {}): Promise<Response | null> {
+export async function compareAnswer(req: Request, url: URL, second: Pick<PageDrawings, "found">, options: { behindFront?: boolean; token?: string; patience?: number } = {}): Promise<Response | null> {
   if (url.pathname !== COMPARE_PATH) return null;
   const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
   if (!devCaller(req, options.behindFront === true)) return Response.json({ error: "the dev tools answer this machine only, by a loopback name, from the app's own pages - and through no proxy" }, { status: 403, headers });

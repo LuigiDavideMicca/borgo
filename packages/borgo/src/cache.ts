@@ -4,8 +4,8 @@
 // every bundle the bytes it was.
 
 type Call = (fn: (...args: any[]) => unknown, self: unknown, args: unknown[]) => unknown;
-// again: set by borgo dev, whose second drawing of a page react-dom makes, and which answers as this renderer does
-// where it is one (second-drawing.ts)
+// again: set in the process where borgo dev draws a page a second time, by react-dom too, which then answers as this
+// renderer does (drawing-process.ts)
 export type CacheSlot = { used: boolean; again?: () => Call | undefined; wrap: (<T extends (...args: any[]) => unknown>(fn: T) => T) | null };
 
 // where the page renderer leaves its own cache() once it is loaded (ssr-string/index.ts)

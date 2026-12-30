@@ -88,6 +88,6 @@ keep-watch.ts:ignored  setting  the app's own async contexts, by the object
 react-contexts.ts:made  setting  one follower for each React, by the object; whose page is drawn is on the page itself
 drawing-compare.ts:VOID  setting  the tags that close themselves
 react-contexts.ts:handed  setting  the Reacts of the app's bundles, by the object
-second-drawing.ts:never  setting  a promise nothing settles
+drawing-process.ts:never  setting  a promise nothing settles
 ssr-string/engine.js:path  request  the elements being drawn, under borgo dev, for the stack of what fails
 ssr-string/switches.ts:held  setting  the engine the build was made with
