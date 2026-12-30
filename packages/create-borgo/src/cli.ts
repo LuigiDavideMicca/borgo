@@ -622,7 +622,7 @@ const printable = (text: string) => text.replace(/\t/g, " ").replace(FORGEABLE, 
 const runGitWithin = (ms: number, ...argv: string[]): GitRun => {
   let proc;
   try {
-    proc = Bun.spawnSync(["git", "-C", target, ...argv], {
+    proc = Bun.spawnSync(["git", "-C", target, ...argv], { windowsHide: true,
       stdout: "pipe",
       stderr: "pipe",
       timeout: ms,
@@ -872,7 +872,7 @@ const GO_MIN = [1, 27, 5] as const;
 const goCheck = (): { ok: true; version: string } | { ok: false; reason: string } => {
   let probe;
   try {
-    probe = Bun.spawnSync(["go", "version"], {
+    probe = Bun.spawnSync(["go", "version"], { windowsHide: true,
       stdout: "pipe",
       stderr: "pipe",
       timeout: GO_TIMEOUT,
@@ -908,7 +908,7 @@ const runStep = (label: string, argv: string[]): boolean => {
   const t0 = performance.now();
   let proc;
   try {
-    proc = Bun.spawnSync(argv, {
+    proc = Bun.spawnSync(argv, { windowsHide: true,
       cwd: target,
       stdout: "inherit",
       stderr: "inherit",
@@ -978,7 +978,7 @@ console.log(
 // just succeeded is control flow, not a guard
 let dev;
 try {
-  dev = Bun.spawn(["bun", "run", "dev"], {
+  dev = Bun.spawn(["bun", "run", "dev"], { windowsHide: true,
     cwd: target,
     stdout: "inherit",
     stderr: "inherit",

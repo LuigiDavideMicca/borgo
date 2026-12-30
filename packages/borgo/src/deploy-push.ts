@@ -294,7 +294,7 @@ export function sshTransport(
   return async (script, stdin, onLine) => {
     const argv = [...ssh, ...sshArgv(o, remoteCommand(script))];
     const proc = started("ssh", ssh[0]!, env, () =>
-      Bun.spawn(argv, {
+      Bun.spawn(argv, { windowsHide: true,
         stdin: stdin ? new Blob([stdin as BlobPart]) : "ignore",
         stdout: "pipe",
         stderr: "pipe",
@@ -364,7 +364,7 @@ export type PackedFile = { path: string; mode: number; bytes: Uint8Array; link?:
 export type Manifest = { version: 1; id: string; commit: string; dirty: boolean; created: string; files: Record<string, string> };
 
 function git(dir: string, args: string[]): { ok: boolean; out: string } {
-  const run = started("git", "git", process.env, () => Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 60_000 }));
+  const run = started("git", "git", process.env, () => Bun.spawnSync(["git", ...args], { windowsHide: true, cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 60_000 }));
   return { ok: run.exitCode === 0, out: run.stdout.toString() };
 }
 

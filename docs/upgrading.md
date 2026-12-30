@@ -224,6 +224,10 @@ Four packages beside the core, each to import or not: the root package imports n
 
 Provisional, and off unless `client.config.ts` lists `adapters`: [an island written in Svelte, Vue or Solid](adapter-islands.md), drawn by the server. Nothing changes for an app without the key: a `.vue` or `.svelte` file it has in `islands/` is read by nobody, as before. With it, such a file directly inside `islands/` is an island, and one that shares its name with a `.tsx` stops the build. The file `.borgo/page-routes.d.ts` then types `<Island name props>` for these islands; React's stay as they were.
 
+### React Compiler
+
+Provisional, and off unless the app has a `react-compiler.json`: [React Compiler](react-compiler.md) for the components that file names, which `borgo compiler` proposes. Nothing changes for an app without it.
+
 ### Packages
 
 New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the app root that lists code written elsewhere, each package adding pages under a mount, settings, accepted additions to the policy, head tags, and a Go half mounted in `main.go` with `pkg.Mount(borgo.Under("/api/name"), options)`. An app that lists none is unchanged, with five exceptions:

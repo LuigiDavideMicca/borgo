@@ -83,14 +83,14 @@ export async function migrateCommand(argv: readonly string[], cwd = process.cwd(
   }
   mkdirSync(join(cwd, ".borgo"), { recursive: true });
   const bin = join(cwd, ".borgo", process.platform === "win32" ? "migrate.exe" : "migrate");
-  const build = Bun.spawn(["go", "build", "-o", bin, "."], { cwd, env: goBuildEnv(), stdout: json ? "ignore" : "inherit", stderr: "inherit" });
+  const build = Bun.spawn(["go", "build", "-o", bin, "."], { windowsHide: true, cwd, env: goBuildEnv(), stdout: json ? "ignore" : "inherit", stderr: "inherit" });
   if ((await build.exited) !== 0) {
     failed("go build failed: the app's binary was not built, and nothing was asked of the database");
     console.error(`  ${c.red(g.err)} go build failed`);
     return MIGRATE_NOT_RUN;
   }
   // the app's environment as borgo dev and start see it: bun has read .env
-  const child = Bun.spawn([bin, "migrate", ...parsed.args], {
+  const child = Bun.spawn([bin, "migrate", ...parsed.args], { windowsHide: true,
     cwd,
     stdout: "inherit",
     stderr: "inherit",

@@ -156,7 +156,7 @@ function readApart(root: string, file: string): string {
       // on a connection that never answers is the natural gesture - froze
       // the build, every dev rebuild and the boot, silently and forever,
       // because spawnSync stops the parent's event loop while it waits
-      { cwd: root, stdout: "pipe", stderr: "pipe", timeout: LOAD_TIMEOUT_MS },
+      { windowsHide: true, cwd: root, stdout: "pipe", stderr: "pipe", timeout: LOAD_TIMEOUT_MS },
     );
     // the app's own output, wherever it went, reaches the person debugging
     const said = proc.stdout.toString().trim();

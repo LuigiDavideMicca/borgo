@@ -83,6 +83,7 @@ func TestEveryMistakeInAPermissionStopsTheRun(t *testing.T) {
 		{"an action in a map", decision + "var all = map[string]borgo.Action{\"a\": borgo.NewAction(\"admin.open\")}\n", "package-level variable"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			root, err := os.MkdirTemp("testdata", "permit-")
 			if err != nil {
 				t.Fatal(err)

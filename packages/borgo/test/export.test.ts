@@ -864,7 +864,7 @@ describe("an export ships what serveAsset would serve, and nothing else", () => 
           stderr: "pipe",
         });
         const said = run.stdout.toString() + run.stderr.toString();
-        expect(run.exitCode).toBe(0);
+        expect(run.exitCode, said).toBe(0);
         const site = join(dir, "dist/site");
         const shipped = filesUnder(site);
         for (const f of [...HIDDEN, ...HIDDEN_DIRS]) expect(shipped).not.toContain(f);

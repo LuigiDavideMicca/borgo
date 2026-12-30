@@ -2003,6 +2003,8 @@ export type BuildResult = {
   preloaded: string[];
   // what client/'s entries were bundled into: entries, their chunks and stylesheets
   clientAssets: Asset[];
+  // in an app with a react-compiler.json: how many functions it compiled, wrapped in memo, left
+  reactCompiler?: import("./react-compiler").CompilerReport;
 };
 
 // hashed over content, not names: a dev build names its entries client.js and
@@ -2943,6 +2945,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const mistakesRead = ahead(appPermissionMistakes());
   const packageContentRead = ahead(readPackageContentFolders());
   const clientConfig = await readClientConfig();
+  // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)
+  const compiler = existsSync("react-compiler.json") ? await (await import("./react-compiler")).openReactCompiler({ dev, warn: (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`) }) : null;
   const { hasIslands, hydratedPages, pwa, theme, slots, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
@@ -3107,7 +3111,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap, saidOfPages, serverWords), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap, saidOfPages, serverWords, compiler), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. A test pins what it emits
     reactFastRefresh: dev,
@@ -3255,7 +3259,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       // packages.ts's bundler plugins, as the pages' bundle has them above: a "use client" module that imports what
       // a package's plugin loads builds the same whether its entry is joined to the pages' bundle or apart, as here
       // (client.config.ts's own plugins are the islands' and stay with them: where they exist the entries are apart)
-      plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+      plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...forPackages, appTranspile(define, dev, envSwap, undefined, null, compiler), imageImportPlugin(imagePlan?.images ?? null)],
       ...boundarySourceMaps(dev, sourceMaps),
       throw: false,
     });
@@ -3274,6 +3278,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       throw error;
     }
   }
+  // both kinds of bundle are made: what became of every function that was asked for
+  const compilerSaid = compiler ? await import("./react-compiler") : null;
+  for (const line of compilerSaid?.compilerWarnings(compiler!) ?? []) console.warn(`  ${c.terracotta(g.change)} ${line}`);
   // (what reads an answer is for whoever navigates, so neither a page nor the worker's precache asks for it)
   const overReader = navigation && overs.length ? await navigationOvers(genDir, outDir, overs) : null;
   const reader = navigation ? await navigationClient(outDir, Object.values(clientBuild?.index ?? {}).some((entry) => entry.stays), overReader && named(overReader.path), !!adapterBuild) : null;
@@ -3411,6 +3418,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     fonts: fontFiles,
     preloaded: fontPlan?.built.preload.map((p) => p.file) ?? [],
     clientAssets: clientOutputs.map((o) => ({ path: o.path, kind: o.kind, size: o.size })),
+    ...(compilerSaid ? { reactCompiler: compilerSaid.compilerReport(compiler!) } : {}),
   };
 }
 
@@ -4053,6 +4061,8 @@ function appTranspile(
   said: Set<string> = new Set(),
   // the pages' own bundle, in production: what else a page says stays on the server
   serverWords: ServerWords | null = null,
+  // of an app with a react-compiler.json
+  compiler: import("./react-compiler").ReactCompiler | null = null,
 ): import("bun").BunPlugin {
   const roots = appRoots();
   const warn = (line: string) => {
@@ -4093,13 +4103,23 @@ function appTranspile(
         // loader, action and guard leave the browser's bundle as the app's do
         const mountedKey = packagePageKey(args.path);
         const rel = mountedKey !== null ? `pages/${mountedKey}` : appRelative(args.path, roots);
-        if (rel === null || rel.startsWith(".borgo/")) return undefined;
+        if (rel?.startsWith(".borgo/")) return undefined;
+        // a package's component, which the app names by its path: compiled, and nothing else of borgo's done to it
+        const outside = async () => {
+          const code = compiler?.names(args.path) ? await compiler.run(args.path, await Bun.file(args.path).text(), args.path) : null;
+          return code === null ? undefined : { contents: code, loader: args.path.endsWith("x") ? ("jsx" as const) : ("js" as const) };
+        };
+        if (rel === null) return outside();
         const isPage = rel.startsWith("pages/");
         // a directory of that name inside the app, and not the words anywhere
         // in the path: pages/docs/node_modules.tsx is a page like the others
-        if (!isPage && rel.split("/").includes("node_modules")) return undefined;
-        if (!isPage && !dev) return undefined;
-        const source = await Bun.file(args.path).text();
+        if (!isPage && rel.split("/").includes("node_modules")) return outside();
+        if (!isPage && !dev && !compiler) return undefined;
+        const written = await Bun.file(args.path).text();
+        // on the source, before anything is lowered. A module nothing was asked of goes on as it always did
+        const compiled = compiler ? await compiler.run(args.path, written, rel) : null;
+        if (!isPage && !dev) return compiled === null ? undefined : { contents: compiled, loader: rel.endsWith("x") ? "jsx" : "js" };
+        const source = compiled ?? written;
         const transpiler = isPage ? pageTranspiler : rel.endsWith(".tsx") ? plainTranspiler : tsTranspiler;
         let js = transpiler.transformSync(source);
         if (isPage) {

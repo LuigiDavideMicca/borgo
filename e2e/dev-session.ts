@@ -34,7 +34,7 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
   const dir = mkdtempSync(join(repo, "examples", "tasks", `borgo-${fixture}-`));
   cpSync(join(repo, "e2e", "fixtures", fixture), dir, { recursive: true });
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
-  const tidy = spawnSync("go", ["mod", "tidy"], { cwd: dir, encoding: "utf8", timeout: 120_000 });
+  const tidy = spawnSync("go", ["mod", "tidy"], { cwd: dir, encoding: "utf8", windowsHide: true, timeout: 120_000 });
   if (tidy.status !== 0) throw new Error(`go mod tidy failed:\n${tidy.stdout}\n${tidy.stderr}`);
   prepare(dir);
   const [port, apiPort, renderPort] = [await freePort(), await freePort(), await freePort()];
@@ -45,6 +45,7 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
     cwd: dir,
     shell: process.platform === "win32",
     stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
     env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort), BORGO_RENDER_PORT: String(renderPort), NO_COLOR: "1", ...env },
   });
   for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk) => (said += chunk));
@@ -53,7 +54,7 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
   let server = run();
   const end = () => {
     if (!server.pid) return;
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
   };
   // the process first, its files after: a watcher still alive would rebuild what is being removed
@@ -64,7 +65,7 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
         rmSync(dir, { recursive: true, force: true });
         return;
       } catch {
-        spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"]);
+        spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"], { windowsHide: true });
       }
     }
   };

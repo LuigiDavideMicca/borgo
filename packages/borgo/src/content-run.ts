@@ -89,7 +89,7 @@ async function renderContent(images: Record<string, StaticImage>, outDir: string
   let err: string;
   let code: number;
   try {
-    const proc = Bun.spawn([process.execPath, WORKER, inputPath], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout });
+    const proc = Bun.spawn([process.execPath, WORKER, inputPath], { windowsHide: true, cwd: dir, stdout: "pipe", stderr: "pipe", timeout });
     [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     if (proc.signalCode) throw new Error(`content.ts did not finish in ${timeout / 1000}s - a timer or a connection left open in it, or in what it imports, keeps it running`);
   } finally {

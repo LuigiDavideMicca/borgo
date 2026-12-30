@@ -39,7 +39,7 @@ const config = defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|adapter-islands|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms|adapters)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|adapter-islands|react-compiler|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms|adapters)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -141,7 +141,13 @@ const config = defineConfig({
       name: "adapter-islands",
       testMatch: /(?:adapter-islands|navigation-adapters)\.e2e\.ts$/,
     },
-    // the same fixture with pages of its own: a tab over a borgo reload
+    // e2e/fixtures/react-compiler, an app of its own: with its react-compiler.json
+    // and without it, under both renderers, and in borgo dev
+    {
+      name: "react-compiler",
+      testMatch: /react-compiler\.e2e\.ts$/,
+    },
+    // the same fixture as adapter-islands with pages of its own: a tab over a borgo reload
     {
       name: "borgo-reload",
       testMatch: /borgo-reload(?:-navigation)?\.e2e\.ts$/,

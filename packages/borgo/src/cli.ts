@@ -180,6 +180,11 @@ switch (command) {
     over();
     const binSize = Bun.file(bin).size;
     say(`  ${c.sage(g.ok)} ${bin.padEnd(28)} ${kb(binSize).padStart(9)} ${c.dim("go front binary")}`);
+    // what react-compiler.json asked for, in an app that has one
+    if (built.reactCompiler) {
+      const { compiled, memo, left } = built.reactCompiler;
+      say(`  ${c.sage(g.ok)} React Compiler: ${compiled} function${compiled === 1 ? "" : "s"} compiled, ${memo} in memo${left ? `, ${left} left as written` : ""}`);
+    }
     // (packages) what each package of packages.ts and each one mounted in Go
     // adds to this build: read here, before it is shipped
     const { packagesReport } = await import("./build");
@@ -686,6 +691,11 @@ switch (command) {
     process.exit(openapiCommand(process.argv.slice(3)));
   }
 
+  case "compiler": {
+    const { compilerCommand } = await framed(() => import("./react-compiler-cli"));
+    process.exit(await compilerCommand(process.argv.slice(3)));
+  }
+
   case "routes": {
     const { routesCommand } = await framed(() => import("./routes"));
     process.exit(await routesCommand(process.argv.slice(3)));
@@ -778,7 +788,7 @@ switch (command) {
         console.error(`\n  ${c.dim(`${g.dot} a command of a package (borgo <package> <command>) is known once \`borgo build\` or \`borgo dev\` has run: no build of this app is on record`)}`);
       }
     }
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|reload|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|reload|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|compiler|packages|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

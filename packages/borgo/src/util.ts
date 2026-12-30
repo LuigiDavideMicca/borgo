@@ -2487,7 +2487,7 @@ export function clearApiTypes(root = process.cwd()): void {
 export function stopTree(proc: { pid: number; kill: () => void }): void {
   if (process.platform === "win32") {
     try {
-      Bun.spawn(["taskkill", "/pid", String(proc.pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      Bun.spawn(["taskkill", "/pid", String(proc.pid), "/T", "/F"], { windowsHide: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
       return;
     } catch {
       // no taskkill: the one process, then
@@ -2538,7 +2538,7 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
     return false;
   }
   if (signal?.aborted) return false;
-  const proc = Bun.spawn(["go", "tool", "borgogen"], { stdout: "ignore", stderr: "pipe" });
+  const proc = Bun.spawn(["go", "tool", "borgogen"], { windowsHide: true, stdout: "ignore", stderr: "pipe" });
   const stop = () => stopTree(proc);
   signal?.addEventListener("abort", stop, { once: true });
   // read as it is written: a pipe nobody empties holds the tool at its last line

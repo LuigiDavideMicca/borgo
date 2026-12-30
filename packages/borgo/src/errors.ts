@@ -106,6 +106,12 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4161: { where: "render", meaning: "An island of another framework was given a prop that is not data." },
   BORGO_E4162: { where: "render", meaning: "An island of another framework failed while it was rendered on the server, and is left to the browser." },
   BORGO_E4163: { where: "build", meaning: "A module of an island holds state at its top, which the server shares between visitors." },
+  // React Compiler, in an app that has a react-compiler.json
+  BORGO_E4170: { where: "build", meaning: "react-compiler.json is not what the build can read." },
+  BORGO_E4171: { where: "build", meaning: "react-compiler.json names a file or a function that is not there, or one that cannot be compiled." },
+  BORGO_E4172: { where: "build", meaning: "React Compiler does not take a function it was asked for, which stays as it is written." },
+  BORGO_E4173: { where: "build", meaning: "The app has no oxc-transform-react, which React Compiler is, or not the version borgo is tested with." },
+  BORGO_E4174: { where: "build", meaning: "react-compiler.json names a file that no browser is sent." },
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
   BORGO_E4203: { where: "render", meaning: "The page renderer met something it does not take after the first bytes of a page were sent." },

@@ -10,7 +10,7 @@ import { gzipSync } from "node:zlib";
 // and a front started beside the render service of the other build
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const port = process.env.BORGO_E2E_TWO_BUILDS_PORT ?? "3489";
+const port = process.env.BORGO_E2E_TWO_BUILDS_PORT ?? "3481";
 const base = `http://127.0.0.1:${port}`;
 const binary = process.platform === "win32" ? "api.exe" : "api";
 const dirs: string[] = [];

@@ -74,7 +74,7 @@ export function filesOfTsc(root: string, include?: readonly string[]): Set<strin
   const until = Date.now() + 20_000;
   const show = (config: string): { files?: unknown; references?: unknown } | null => {
     // away from the app: bun reads the tsconfig.json of the folder it starts in
-    const ran = Bun.spawnSync({ cmd: [process.execPath, tsc, "-p", config, "--showConfig"], cwd: dirname(tsc), stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: Math.max(1, until - Date.now()) });
+    const ran = Bun.spawnSync({ windowsHide: true, cmd: [process.execPath, tsc, "-p", config, "--showConfig"], cwd: dirname(tsc), stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: Math.max(1, until - Date.now()) });
     try {
       return ran.exitCode === 0 ? (JSON.parse(ran.stdout.toString()) as { files?: unknown; references?: unknown }) : null;
     } catch {
