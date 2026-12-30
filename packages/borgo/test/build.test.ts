@@ -3509,6 +3509,23 @@ describe("the build refuses a file referenced beside its own source", () => {
   );
 });
 
+describe("codeMask: what a / after a brace or a member divides", () => {
+  // read as a regex, the rest of the module is blind up to the next / and what is asked of it is not found
+  const asked = 'new URL("./x.png", import.meta.url)';
+  for (const before of [
+    "const o={a:1}/2,q='\"';",
+    "f({a:{b:1}/2,c:'\"'});",
+    "x.return/2;y='/';",
+    "x.of/2+'a/b';",
+    "a=x.in/y+'\"';",
+    "x?.case/2;y='/';",
+    "x.if(a)/2;y='/';",
+  ])
+    test(`divides: ${before}`, () => expect(runtimeUrlRefs(`${before}const a=${asked};`)).toEqual(["./x.png"]));
+  for (const before of ["function f(){}\n/['\"`]/.test(y);", "if(x){}/`/.exec(y);", "do{}while(/`/.test(y));", "switch(x){case 1:{}/`/.test(y)}", "class A{m(){}}\n/`/.exec(y);", "else_={};const g=()=>{}\n/`/.exec(y);", "[...await/`/];", "x={r:/`/};"])
+    test(`begins a regex: ${before}`, () => expect(runtimeUrlRefs(`${before}const a=${asked};`)).toEqual(["./x.png"]));
+});
+
 describe("hunting round 2: codeMask after a close-paren", () => {
   // a `/` after `)` is a regex exactly when the paren closed an
   // if/while/for/catch head. before the paren stack, the regex body was

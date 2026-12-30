@@ -3552,7 +3552,10 @@ async function warnEvaluatingEntries(build: ClientBuild): Promise<void> {
 // took the division path, the backtick in the regex body opened a phantom
 // template, and the mask went blind for the rest of the chunk - both repair
 // passes with it (measured: a shipped chunk the browser refused to parse)
-const REGEX_PRECEDERS = new Set([..."(,=:[!&|?{};+-*%<>^~"]);
+// a } is asked of the brace it closes: after an object's a / divides, after a
+// block's a regex begins
+const REGEX_PRECEDERS = new Set([..."(,=:[!&|?{;+-*%<>^~"]);
+const OBJECT_AFTER = new Set([..."(,=[!&|?+-*/%<^~"]);
 const REGEX_KEYWORDS = new Set([
   "return", "typeof", "instanceof", "in", "of", "new", "void", "delete",
   "case", "do", "else", "yield", "await", "throw",
@@ -3568,6 +3571,10 @@ export function codeMask(js: string): string {
   // `)` is a regex exactly when the paren it closed was one of those heads
   const parens: boolean[] = [];
   let lastParenControl = false;
+  // braces, true for those of an object; a value after a : is one inside of an
+  // object, and a block after a case's
+  const braces: boolean[] = [];
+  let lastBraceObject = false;
   // the last sign closed a ++ or --: a / after it divides - a regex literal
   // cannot be incremented - and reading it as one blinded the mask for the
   // rest of the module (found by hunt 3)
@@ -3575,11 +3582,16 @@ export function codeMask(js: string): string {
   const blank = (from: number, to: number) => {
     for (let k = from; k < Math.min(to, js.length); k++) if (out[k] !== "\n") out[k] = " ";
   };
+  const spread = (at: number) => {
+    while (at > 0 && /\s/.test(js[at - 1]!)) at--;
+    return js.slice(at - 3, at) === "...";
+  };
   const regexCanFollow = () =>
     lastSig === "" ||
     REGEX_PRECEDERS.has(lastSig) ||
     REGEX_KEYWORDS.has(lastWord) ||
-    (lastSig === ")" && lastParenControl);
+    (lastSig === ")" && lastParenControl) ||
+    (lastSig === "}" && !lastBraceObject);
 
   // one position in code context: a literal is consumed and blanked whole,
   // anything else advances; returns the next index
@@ -3633,7 +3645,9 @@ export function codeMask(js: string): string {
     if (WORD_CHAR.test(c)) {
       let j = i + 1;
       while (j < js.length && WORD_CHAR.test(js[j])) j++;
-      lastWord = js.slice(i, j);
+      // x.return, x.of: the name of a member, which a / divides - and not
+      // ...await, which spreads
+      lastWord = lastSig === "." && !spread(i) ? "" : js.slice(i, j);
       lastSig = js[j - 1];
       return j;
     }
@@ -3645,6 +3659,8 @@ export function codeMask(js: string): string {
       afterIncDec = (c === "+" || c === "-") && run % 2 === 0;
       if (c === "(") parens.push(CONTROL_HEADS.has(lastWord));
       else if (c === ")") lastParenControl = parens.pop() ?? false;
+      else if (c === "{") braces.push(OBJECT_AFTER.has(lastSig) || (lastWord !== "do" && lastWord !== "else" && REGEX_KEYWORDS.has(lastWord)) || (lastSig === ":" && (braces.at(-1) ?? false)));
+      else if (c === "}") lastBraceObject = braces.pop() ?? false;
       lastSig = c;
       lastWord = "";
     }
