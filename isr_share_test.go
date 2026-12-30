@@ -243,3 +243,50 @@ func TestTheFrontSaysWhoseAPageRequestIs(t *testing.T) {
 		t.Error("a shared render says a client")
 	}
 }
+
+// However low the limit is set, one client leaves a place to another; the render
+// service counts by the same numbers (visits.test.ts)
+func TestOneClientNeverHasEveryPlaceOfTheRenders(t *testing.T) {
+	for places, want := range map[int64]int64{2: 1, 3: 2, 4: 3, 8: 7, 10: 9, 11: 10, 12: 11, 13: 12, 16: 12, 64: 24, 512: 136} {
+		if got := placesPerClient(places); got != want {
+			t.Errorf("of %d places one client has %d, want %d", places, got, want)
+		}
+	}
+	for _, places := range []int{2, 8, 11} {
+		hold := make(chan struct{})
+		var running atomic.Int32
+		renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/slow") {
+				running.Add(1)
+				<-hold
+			}
+			fmt.Fprint(w, "drawn")
+		}))
+		u, _ := url.Parse(renderer.URL)
+		front := newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: places, renderWait: 50 * time.Millisecond}, u, testInternalKey, 10*time.Second)
+		get := func(path, from string) int {
+			r := httptest.NewRequest("GET", path, nil)
+			r.RemoteAddr = from
+			w := httptest.NewRecorder()
+			front.ServeHTTP(w, r)
+			return w.Code
+		}
+		var all sync.WaitGroup
+		for range places * 2 {
+			all.Go(func() { get("/slow", "192.0.2.1:1") })
+		}
+		for end := time.Now().Add(5 * time.Second); int(running.Load()) < places-1 && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if got := int(running.Load()); got != places-1 {
+			t.Errorf("of %d places one client holds %d", places, got)
+		}
+		if code := get("/other", "192.0.2.2:1"); code != 200 {
+			t.Errorf("of %d places none was left to another client: %d", places, code)
+		}
+		close(hold)
+		all.Wait()
+		renderer.Close()
+	}
+}

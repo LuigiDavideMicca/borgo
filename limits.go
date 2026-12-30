@@ -279,25 +279,32 @@ func sendingCap(gate *renderGate) *clientCap {
 	return newClientCap(int64(max(1, cap(gate.slots)/4)))
 }
 
-// renderShare is how many places of the gate one client may hold at once:
-// a quarter and eight more, and never more than there are - 24 of the
-// default 64, the rule of inflightPerClient. A place is held until the
+// placesPerClient is how many of the places among the renders one client may
+// hold at once: a quarter and eight more, the rule of inflightPerClient - 24 of
+// the default 64 - and one place at least is left to others wherever there are
+// two. A small machine is where the limit is lowered, and there one client that
+// asked for a few slow pages held every place there was. The render service
+// counts by the same rule (shareOf, visits.ts).
+func placesPerClient(places int64) int64 {
+	return max(1, min(places-1, inflightPerClient(places)))
+}
+
+// renderShare is one client's share of the gate. A place is held until the
 // answer is written, so a client that does not read holds it for the write
 // timeout; over HTTP/2 one connection did that to every place there is. A
 // browser asks for one page at a time and a few ahead of a click; an office
 // behind one address that has more than its share in flight waits for one of
-// its own, as it would for a place of the gate. Nil when the share is the
-// whole gate, which is then the gate's to keep.
+// its own, as it would for a place of the gate. Nil where there is one
+// place, or no gate.
 func renderShare(gate *renderGate) *clientCap {
 	if gate == nil {
 		return nil
 	}
 	places := int64(cap(gate.slots))
-	share := inflightPerClient(places)
-	if share >= places {
+	if places < 2 {
 		return nil
 	}
-	return newClientCap(share)
+	return newClientCap(placesPerClient(places))
 }
 
 // receiveBody has a request's body in hand, or its client counted, before the

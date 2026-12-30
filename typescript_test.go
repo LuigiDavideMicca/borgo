@@ -292,8 +292,15 @@ func TestTypeScriptRoutesLeaveThePagesTheirPlaces(t *testing.T) {
 	})
 	codes := make(chan int, 12)
 	var all sync.WaitGroup
-	for range 12 {
-		all.Go(func() { codes <- tsGet(front, "/api/open/1").Code })
+	for n := range 12 {
+		all.Go(func() {
+			// (each from an address of its own: one has a share)
+			r := httptest.NewRequest("GET", "/api/open/1", nil)
+			r.RemoteAddr = fmt.Sprintf("192.0.2.%d:9", n)
+			w := httptest.NewRecorder()
+			front.ServeHTTP(w, r)
+			codes <- w.Code
+		})
 	}
 	time.Sleep(300 * time.Millisecond)
 	for range 4 {

@@ -375,7 +375,10 @@ func TestLivePartsLeavePlacesForTheOtherPages(t *testing.T) {
 	defer free()
 	time.Sleep(100 * time.Millisecond)
 	for range 3 {
-		res, err := http.Get(front.URL + "/not-kept")
+		// (another client: those who wait for the parts are one, at its share)
+		req, _ := http.NewRequest("GET", front.URL+"/not-kept", nil)
+		req.Header.Set("X-Forwarded-For", "192.0.2.77")
+		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

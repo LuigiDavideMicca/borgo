@@ -616,10 +616,15 @@ func TestAnswersAndDocumentsAreCountedTogetherAgainstTheLimitOfRenders(t *testin
 	var all sync.WaitGroup
 	for n := range 8 {
 		all.Go(func() {
+			// (each from an address of its own: one has a share)
+			from := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.RemoteAddr = fmt.Sprintf("192.0.2.%d:9", n)
+				front.ServeHTTP(w, r)
+			})
 			if n%2 == 0 {
-				codes <- navGet(front, "GET", "app.example", "/slow").Code
+				codes <- navGet(from, "GET", "app.example", "/slow").Code
 			} else {
-				codes <- navGet(front, "GET", "app.example", navTarget("/slow"), navigationHeader, "1").Code
+				codes <- navGet(from, "GET", "app.example", navTarget("/slow"), navigationHeader, "1").Code
 			}
 		})
 	}

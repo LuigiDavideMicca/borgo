@@ -82,9 +82,12 @@ func TestTheRenderServiceIsAskedForAsManyPagesAsTheLimitAndNoMore(t *testing.T) 
 		isr: newIsr(nil, nil, func(string) {}), assets: newAssetIndex(root, buildOutputs{}, false),
 		security: &securityConfig{enabled: true, csp: cspDefault},
 	}, renders.url, testInternalKey, 30*time.Second)
+	var client atomic.Int32
 	get := func(target string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", target, nil)
 		r.Host = "app.example"
+		// (each from an address of its own: one has a share)
+		r.RemoteAddr = fmt.Sprintf("192.0.2.%d:9", client.Add(1)%250)
 		w := httptest.NewRecorder()
 		front.ServeHTTP(w, r)
 		return w
