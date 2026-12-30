@@ -5,7 +5,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, firefox, test, webkit, type Page } from "@playwright/test";
 
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
@@ -152,6 +152,29 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
     await works(page, "two");
     await works(page, "one");
     await expect(page.locator("[name=one]")).toHaveValue("typed");
+  });
+
+  for (const [name, browser] of Object.entries({ firefox, webkit })) test(`${name}: React as the first comes near, and after a download that failed`, async () => {
+    const there = await browser.launch().catch((error: unknown) => String(error).split("\n")[0]!);
+    if (typeof there === "string") return test.skip(true, `${name} is not installed here: ${there}`);
+    try {
+      const page = await there.newPage();
+      const asked: string[] = [];
+      let down = true;
+      await page.route(/\/assets\/islands-react-/, (route) => (asked.push(route.request().url()), down ? route.abort() : route.continue()));
+      await page.goto(`${base}/far`);
+      await settle(page);
+      expect(asked).toEqual([]);
+      const failed = page.waitForEvent("console", (one) => one.text().includes("the islands of this page could not be loaded"));
+      await page.locator("#one").scrollIntoViewIfNeeded();
+      await failed;
+      down = false;
+      await page.locator("#two").scrollIntoViewIfNeeded();
+      await works(page, "two");
+      await works(page, "one");
+    } finally {
+      await there.close();
+    }
   });
 
   test("one that is taken out of the page while React comes is not started, nor in the way of the others", async ({ page }) => {

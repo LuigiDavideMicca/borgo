@@ -371,6 +371,57 @@ describe("what the browser mounts", () => {
     expect([log, files.length]).toEqual([["start one"], 2]);
   });
 
+  test("nothing is downloaded for one that has left the page, for another framework's, or for nobody when the network is back", async () => {
+    const gone = waiting(far);
+    document.body.replaceChildren();
+    gone.seen[1]!.arrive();
+    expect(gone.files.length).toBe(0);
+    globalThis.__BORGO_NAVIGATION__ = true;
+    const real = globalThis.reportError;
+    globalThis.reportError = () => {};
+    try {
+      const { ask, files } = waiting("");
+      const el = document.createElement("div");
+      el.setAttribute("data-borgo-island", "Vue");
+      document.body.append(el);
+      ask(el, undefined, ["Vue", "load", {}]);
+      ask();
+      expect(files.length).toBe(0);
+      const left = waiting(ours);
+      left.files[0]!.reject(new Error("gone"));
+      await Bun.sleep(0);
+      left.ask(() => true);
+      self.dispatchEvent(new Event("online"));
+      expect(left.files.length).toBe(1);
+    } finally {
+      globalThis.reportError = real;
+      delete (globalThis as { __BORGO_NAVIGATION__?: boolean }).__BORGO_NAVIGATION__;
+    }
+  });
+
+  test("the server's html is hydrated, under the island's own ids where it has them, and what a navigation drew is drawn anew", () => {
+    const asked: unknown[] = [];
+    const hydrateRoot = ((_: Element, __: unknown, options?: { identifierPrefix: string }) => void asked.push(["hydrate", options?.identifierPrefix])) as never;
+    const createRoot = ((_: Element, options: { identifierPrefix: string }) => ({ render: () => void asked.push(["draw", options.identifierPrefix]) })) as never;
+    const marker = (id: string) => {
+      const el = document.createElement("div");
+      el.setAttribute("data-borgo-iid", id);
+      return el;
+    };
+    const row = ["Label", "load", {}] as [string, string, unknown];
+    globalThis.__BORGO_NAVIGATION__ = true;
+    try {
+      const scoped = islandsReact({ createElement: h, hydrateRoot, createRoot, islands: islands as never, scoped: true });
+      scoped.start(marker("a1"), row, false);
+      scoped.start(marker("i0"), row, false);
+      scoped.start(marker("a1"), row, true);
+      islandsReact({ createElement: h, hydrateRoot, islands: islands as never }).start(marker("a1"), row, false);
+    } finally {
+      delete (globalThis as { __BORGO_NAVIGATION__?: boolean }).__BORGO_NAVIGATION__;
+    }
+    expect(asked).toEqual([["hydrate", "a1"], ["hydrate", ""], ["draw", "a1"], ["hydrate", undefined]]);
+  });
+
   test("a navigation while React comes: what goes is not started, what it drew is, in the language it told", async () => {
     globalThis.__BORGO_NAVIGATION__ = true;
     try {

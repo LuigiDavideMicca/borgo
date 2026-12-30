@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { boundaryEntrySource, boundaryLayers, ISLANDS_DOOR, PageHolder, referenceTable, type BoundaryRecord } from "../../src/boundaries";
+import { navigationDefine } from "../../src/navigation-build";
 import { navigationAnswer, pageComponents, registerTemplates, Segment } from "../../src/navigation-writer";
 import { recordsLiteral } from "../../src/util";
 import { engine, GEN, RUNTIME, transform } from "../ssr-string/engine";
@@ -41,7 +42,7 @@ writeFileSync(
     `${ISLANDS_DOOR}mountIslands({ names: islands, load: async () => ({ react: islandsReact({ createElement, hydrateRoot, createRoot, islands }) }) });`,
   ].join("\n"),
 );
-await bundled([DIR + "islands.tsx"], { naming: "[name].[ext]", splitting: false });
+await bundled([DIR + "islands.tsx"], { naming: "[name].[ext]", splitting: false, define: { "process.env.NODE_ENV": '"production"', ...navigationDefine(true) } });
 await bundled([at("../../src/navigation-client.js")], { naming: "nav.[ext]" });
 
 // ---- the cases: as written, and compiled with their templates
