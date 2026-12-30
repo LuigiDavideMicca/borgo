@@ -3191,6 +3191,13 @@ describe("the unserved reference read off a real tree", () => {
 // Bun.file(new URL("../package.json", import.meta.url)) - are in no emitted
 // file. The reference app emits none of these: 0 asset outputs and 0 unserved
 // urls across 24 bundles and 413 kB, measured.
+test("a string that shows how a url is written is no url, and the code beside it is", () => {
+  const said = 'throw Error(`write { dir: new URL("./pages", import.meta.url) }, not import.meta.dir + "/pages"`);';
+  expect([runtimeUrlRefs(said), metaPathConcats(said)]).toEqual([[], 0]);
+  const both = `${said}\nconst a = \`\${new URL("./a.png", import.meta.url)}\`, b = import.meta.dir + "/b";`;
+  expect([runtimeUrlRefs(both), metaPathConcats(both)]).toEqual([["./a.png"], 1]);
+});
+
 describe("metaPathConcats", () => {
   const cases: Array<[string, string, number]> = [
     ["a url built from it", 'var s=import.meta.dir+"/x.png";', 1],
@@ -3500,6 +3507,23 @@ describe("the build refuses a file referenced beside its own source", () => {
     },
     120_000,
   );
+});
+
+describe("codeMask: what a / after a brace or a member divides", () => {
+  // read as a regex, the rest of the module is blind up to the next / and what is asked of it is not found
+  const asked = 'new URL("./x.png", import.meta.url)';
+  for (const before of [
+    "const o={a:1}/2,q='\"';",
+    "f({a:{b:1}/2,c:'\"'});",
+    "x.return/2;y='/';",
+    "x.of/2+'a/b';",
+    "a=x.in/y+'\"';",
+    "x?.case/2;y='/';",
+    "x.if(a)/2;y='/';",
+  ])
+    test(`divides: ${before}`, () => expect(runtimeUrlRefs(`${before}const a=${asked};`)).toEqual(["./x.png"]));
+  for (const before of ["function f(){}\n/['\"`]/.test(y);", "if(x){}/`/.exec(y);", "do{}while(/`/.test(y));", "switch(x){case 1:{}/`/.test(y)}", "class A{m(){}}\n/`/.exec(y);", "else_={};const g=()=>{}\n/`/.exec(y);", "[...await/`/];", "x={r:/`/};"])
+    test(`begins a regex: ${before}`, () => expect(runtimeUrlRefs(`${before}const a=${asked};`)).toEqual(["./x.png"]));
 });
 
 describe("hunting round 2: codeMask after a close-paren", () => {

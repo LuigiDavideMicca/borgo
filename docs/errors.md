@@ -28,7 +28,9 @@ A command was given `--tailwind`. It is accepted so that the scripts of 1.x run,
 
 ## BORGO_E1006
 
-A Go file of the app, or a package it uses, imports another major of borgo: `github.com/LuigiDavideMicca/borgo`, the path of 1.x, where 2.0 is `github.com/LuigiDavideMicca/borgo/v2`. Raised by the code generation of `borgo build` and `borgo dev`. To Go the two are two modules: it builds both into one binary and says nothing, and what a package registers with the other one - routes, jobs, migrations - is served by nobody. A file of the app is named by file and line, and `bunx borgo upgrade --write` moves it. A package is named with its version: install one made for borgo 2, or remove it; one of your own, in a module beside the app, is moved by the same command in its folder. [Upgrading](upgrading.md#the-go-path-ends-in-v2).
+A Go file of the app, or a package it uses, imports another major of borgo: `github.com/LuigiDavideMicca/borgo`, the path of 1.x, where 2.0 is `github.com/LuigiDavideMicca/borgo/v2`. Raised by the code generation of `borgo build` and `borgo dev`. To Go the two are two modules: it builds both into one binary and says nothing, and what a package registers with the other one - routes, jobs, migrations - is served by nobody. A file of the app is named by file and line, and `bunx borgo upgrade --write` moves it. A package is named with its version: install one made for borgo 2, or remove it; one of your own, in a module beside the app, is moved by the same command in its folder.
+
+The same code says that the two halves of the app are of two majors, as after `bun add borgo-framework@^2` alone: `borgo build`, `borgo export` and `borgo dev` say it when `go.mod` requires the 1.x path and not the other, and `borgo start` when the binary in `dist/` was built with it. Run `bunx borgo upgrade --write`, then `go mod tidy`, then `borgo build`. Where there is a doubt nothing is said, and the app goes on: in a workspace (`go.work`), for a 1.x that a `replace` points elsewhere or that only a package brought (`// indirect`), and for a version of `borgo-framework` that names no release, such as `0.0.0`. [Upgrading](upgrading.md#the-go-path-ends-in-v2).
 
 ## BORGO_E1007
 
@@ -387,6 +389,19 @@ The app asks for [React Compiler](react-compiler.md) and does not have it: the p
 ## BORGO_E4174
 
 A warning of the build. [`react-compiler.json`](react-compiler.md) names a file that no page, island or client component brings to a browser: what is named in it is compiled for nobody. The page that used it exports `hydrate = false` now, the import is gone, or the component is drawn by the server alone. Take the file out of `react-compiler.json`.
+
+## BORGO_E4180
+
+A warning of `borgo dev` and `borgo build`, with either engine. A page that says `hydrate = false`, or `pages/_500.tsx`, draws a component that needs the browser: it calls `useState`, `useReducer`, `useEffect`, `useMutation` or another hook of state or effects, it is a class component with `setState` or `componentDidMount`, or it puts a function on an element, as in `<button onClick={...}>`. React draws the component on the server and the browser is sent no code of it, so the page looks right and the button does nothing. The line gives the file, the place, the component and the pages that draw it. In `borgo dev` every build says the lines again, those of a page that was not touched as well, until they are mended; the page itself says each of them once in a tab.
+
+- **With [Intarsio](intarsio.md)**, move the part that needs the browser to a file that begins with `"use client"`, and render it from the page.
+- **With the default engine**, make it an [island](client-navigation.md#islands). There `"use client"` does nothing by itself.
+- **Or let the page hydrate**: delete `export const hydrate = false`.
+- **In `_500.tsx`**, which is never hydrated, use a link or a form.
+
+It is a warning and not an error because the page is right as far as it goes: a component written for a page that hydrates may be shown on this one as a picture of itself. Nothing is said of a component that also reaches the browser by a page that hydrates, an island or a client component, of the hooks that work on a server (`useId`, `useMemo`, `useContext`, `use`, ...), of a state whose setter is not taken, of a handler that is only passed on (`onClick={props.onClick}`), or of the components of a package. A function given to a client component is [another mistake](#borgo_e4151).
+
+A wrong warning costs more than a missing one, so where the source leaves a doubt nothing is said. Not caught: a handler in a spread (`<button {...props}>`) or one that may be nothing (`onClick={busy ? undefined : save}`), React taken apart inside of a function (`const { useState } = React` in a component), a component picked by a computed name (`all[kind]`), and one loaded by a `lazy()` whose `import()` has a `.then`.
 
 ## BORGO_E4201
 

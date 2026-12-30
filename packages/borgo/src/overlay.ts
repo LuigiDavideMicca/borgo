@@ -15,6 +15,7 @@ const TITLES: Record<DevErrorKind, string> = {
   hydration: "the page the browser built is not the one the server sent",
   build: "the build failed",
   difference: "the page Intarsio drew is not the one react-dom draws",
+  unsent: "the page asks for a script that no browser is sent",
 };
 
 export const OVERLAY_CSS =

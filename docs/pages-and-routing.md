@@ -681,7 +681,7 @@ export default function Home({ actionData }: { actionData?: { error?: string } }
         <input name="title" placeholder="Title" />
         <button>Add</button>
       </form>
-      {actionData?.error && <p className="error">{actionData.error}</p>}
+      {actionData?.error && <p role="alert">{actionData.error}</p>}
     </main>
   );
 }
@@ -693,6 +693,8 @@ What the action returns decides what happens next:
 - **Any other object** re-renders the page with that object as the `actionData` prop, merged over the loader's props — the loader runs again first, so the page sees fresh data *and* the action's result. Validation errors belong here.
 
 **What an action returns goes to the browser, whether the page draws it or not.** It is the answer to whoever posted: a form sent by script, and [`useMutation`](mutations.md) on any page, are given it as JSON, on a `hydrate = false` page too. So return the words and the fields that visitor may read, never a row as the database has it. A loader is different by the kind of page: what it returns is in the document of a page React hydrates, and of a `hydrate = false` page it stays on the server, but for what is drawn.
+
+Nobody who does not see the page learns of a message that only appears on it, and with an enhanced form the page is not loaded again. `role="alert"` has a screen reader read it out. Bring the keyboard to it as well: `lib/form-error.tsx` of the `full` template is the component that does both, for one message. Where each field has its own, mark the field with `aria-invalid` and move to the first of them each time the action has answered: `useEffect(() => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), [actionData])`.
 
 On hydrated pages the runtime enhances the form: the action runs over `fetch` and the page re-renders in place, keeping your scroll position. A redirect back to the same page refreshes it where you are; a redirect elsewhere becomes a client-side navigation. Without JavaScript — or on a `hydrate = false` page — the identical form falls back to the classic post cycle. Both paths are real, and both are tested.
 
@@ -711,6 +713,52 @@ Forms the runtime cannot re-render in place stay native: a `GET` form, a cross-o
 The same is true one level down of a browser call that mutates through `/api/*`: those echo the token in an `X-CSRF-Token` header rather than a field, and `apiFetch` from `borgo-framework` is the `fetch` that attaches it. Loaders and actions are unaffected — their `api` client calls the api's internal listener, and the header check guards the public port, not that listener.
 
 One limit worth stating: an action that returns its **own HTML document** (rather than props or a redirect) is swapped into the page by the runtime, and because that reuses the current browsing context, inline scripts in that document are blocked by the page's existing Content-Security-Policy — in production, where that policy is strict; under `borgo dev` it carries `'unsafe-inline'` and they run — and the page's hydration does not re-run. It is the right behavior for the error documents this path actually serves; if you need to send a custom HTML page from an action, redirect to a route that renders it instead.
+
+### After a form is accepted
+
+An action that redirects to its own page has the page's data read again, and the form stays on screen with what was typed in it. Without JavaScript the same redirect is a new document, with an empty form. borgo does not empty it by itself: a form of settings should go on showing what was saved, a `<select>` would jump back to its first value, and some forms are sent again on purpose.
+
+To empty one, have the action give back what it took, and empty the fields that still hold it. The `full` template has this in `lib/emptied.tsx`:
+
+```tsx
+import { useEffect, useRef } from "react";
+import { useHydrated } from "borgo-framework";
+
+export function Emptied({ sent }: { sent?: Record<string, string> }) {
+  const mark = useRef<HTMLInputElement>(null);
+  const hydrated = useHydrated();
+  useEffect(() => {
+    for (const [name, text] of Object.entries(sent ?? {})) {
+      const field = mark.current?.form?.elements.namedItem(name);
+      if (!(field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type !== "hidden"))) continue;
+      if (field.value === text.replaceAll("\r\n", "\n")) field.value = field.defaultValue;
+    }
+  }, [sent]);
+  return hydrated ? <input type="hidden" name="in-place" value="yes" ref={mark} /> : null;
+}
+```
+
+```tsx no-check
+// in the action, once the note is saved
+const sent = { title: String(form.get("title") ?? "") };
+return form.has("in-place") ? { added: sent } : redirect("/notes");
+
+// in the page
+<form method="post">
+  <CsrfField />
+  <Emptied sent={actionData?.added} />
+  <input name="title" />
+  <button>Add</button>
+</form>
+```
+
+It happens on this form's own success and on nothing else: a refused post gives back an `error` and no text, a post with no answer gives back nothing, and a field in which somebody went on writing while the answer was on its way no longer holds what was sent. The fields are the same ones, so the keyboard stays where it was. The hidden field is there only once the page is alive, so without JavaScript the answer is the redirect, and a reload adds nothing twice.
+
+It is for text that the browser holds: an `<input>` or a `<textarea>` with no `value`, which goes back to its `defaultValue`. A `<select>`, a checkbox, a radio and a hidden field are left as they are. So is a field with `value` and `onChange`: its text is in your state, and an effect on `actionData` of your own sets it.
+
+Two shorter ways lose text. A `key` on the field made of the newest row's id gives an empty field whenever that row changes: when somebody else adds one, or when it is deleted. `form.reset()` after the answer also takes away what was typed in the meantime.
+
+A second press before the answer sends the form a second time: [`useActionPending`](#a-form-that-is-on-its-way) says when to disable the button.
 
 ### Named actions
 

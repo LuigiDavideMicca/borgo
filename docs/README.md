@@ -10,7 +10,7 @@ From nothing to an app, and why borgo is the way it is.
 
 | Page | One line |
 | --- | --- |
-| [Getting started](getting-started.md) | build a small app end to end: a page, a Go route, a loader, a form action, an island |
+| [Getting started](getting-started.md) | build a small app end to end: a Go route, its types, a page with a loader and a form action, a guard, an update pushed to every open page |
 | [Why borgo works this way](why.md) | seven design questions — Go, Bun, codegen, file routing, typed APIs, an engine of its own, self-hosting — and what each choice costs |
 | [Architecture](architecture.md) | which process answers the port and why, the watchdog between the two, what happens at boot, a request through both, what the build produces and refuses, code generation, the dev loop |
 | [Porting a Next.js site](porting-from-nextjs.md) | every feature a Next.js and next-intl site uses - `proxy.ts`, `opengraph-image`, the CSP, a booking embed, the Markdown blog - and what borgo has in its place |
@@ -22,7 +22,7 @@ What a visitor sees, and what the browser does with it.
 | Page | One line |
 | --- | --- |
 | [Pages and routing](pages-and-routing.md) | pages and loaders, redirects (`redirects.ts`), layouts, `<head>` management, streaming SSR, form actions, cached pages, error pages |
-| [The typed bridge](typed-bridge.md) | Go API routes, borgogen, typed request bodies, type overrides, honest limits |
+| [The typed bridge](typed-bridge.md) | API routes in Go and [in TypeScript](typed-bridge.md#routes-in-typescript), borgogen, typed request bodies, type overrides, honest limits |
 | [Intarsio](intarsio.md) | borgo's own engine for pages (2.0, opt-in): how to turn it on, what `borgo dev` does with it |
 | [Client navigation and hydration](client-navigation.md) | client-side transitions, prefetching, scroll restoration, code splitting, hydration modes, islands |
 | [Mutations from the browser](mutations.md) | `useMutation` and `useShown`: a change on screen before its answer, taken back when it is refused, and the pages it made old read again by tag |
@@ -81,7 +81,7 @@ The loop, the tools and the tests.
 | [Packages](packages.md) | provisional in 2.0: `packages.ts`, a package's pages behind the app's guards, settings, additions to the policy, head tags, the Go `Mount`, `packages.lock.json` - what the app accepts of each -, what the build prints, what a package cannot do and what the checks do not constrain |
 | [Design: islands of other frameworks](design/adapter-islands.md) | the choices, what was rejected, what is guaranteed and by whom |
 | [Design: packages](design/packages.md) | the decisions and the threat model behind them; the earlier note is [here](design/plugins.md) |
-| [Design: navigation by data](design/navigation-format.md) | decided, not built: what a navigation between two server pages will send, how it is read, when a document is loaded instead, what must hold for security, the steps |
+| [Design: navigation by data](design/navigation-format.md) | how [going between server pages without a document](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1) is built: what a navigation sends, how it is read, when a document is loaded instead, what must hold for security, the steps |
 
 ## Operate
 
@@ -108,7 +108,7 @@ To look things up in.
 | [FAQ and troubleshooting](faq-and-troubleshooting.md) | the questions people ask, and symptoms with their one-line fixes |
 | [Error codes](errors.md) | every `BORGO_E####`: what it means and what to do |
 | [API reference](api-reference.md) | every public Go and TypeScript export, environment variable, CLI flag and file convention, each with a stability marker |
-| [API stability](api-stability.md) | what `1.x` promises: one version across four artifacts, what counts as breaking, what is not covered, the deprecation policy |
+| [API stability](api-stability.md) | what a version promises: one version across four artifacts, what counts as breaking, what is not covered, the deprecation policy |
 
 ## Recipes
 
@@ -141,7 +141,7 @@ What borgo does not ship, built from what it does.
 **Building your first app** — start with [getting started](getting-started.md), which takes you from `bunx create-borgo@latest` to a working feature in about half an hour. Then read in this order; each page builds on the one before:
 
 1. [Pages and routing](pages-and-routing.md) — the page model everything else hangs off
-2. [The typed bridge](typed-bridge.md) — how Go handlers become typed TypeScript calls
+2. [The typed bridge](typed-bridge.md) — how Go handlers, and routes in TypeScript, become typed calls
 3. [Client navigation and hydration](client-navigation.md) — what happens after the first paint
 4. [Auth and sessions](auth-and-sessions.md), [middleware and authorization](middleware-and-authorization.md) and [realtime](realtime.md) — when the app needs them
 5. [Dev experience](dev-experience.md) — worth ten minutes once, so the dev loop never surprises you

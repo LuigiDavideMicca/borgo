@@ -39,7 +39,7 @@ const config = defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|adapter-islands|react-compiler|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms|adapters|first-island)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life|intarsio-dev)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|adapter-islands|react-compiler|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms|adapters|first-island)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|template-forms|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life|intarsio-dev)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -243,7 +243,9 @@ const config = defineConfig({
     // runs beside the app specs
     {
       name: "site-template",
-      testMatch: /site-template/,
+      testMatch: /site-template|template-forms/,
+      // both files pack packages/borgo, which writes its docs/ anew: never at once
+      workers: 1,
     },
     // export rebuilds the example's production assets and adds scratch pages,
     // so it runs last, alone, against its own static server

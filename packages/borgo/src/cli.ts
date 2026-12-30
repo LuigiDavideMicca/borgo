@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import {
   buildAssets,
   debugEnabled,
+  NO_PAGES,
   readBuildImages,
   rebuildBeforeServing,
   reportBuildFailure,
@@ -15,13 +16,21 @@ import {
 } from "./build";
 import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
+import { COMMANDS, helpAsked, helpText } from "./help";
 import { registerImageImports } from "./images-build";
 import { askedWords, followBuild, type Asked } from "./engine-record";
 import { holdEngine, INTARSIO_FLAG } from "./ssr-string/switches";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
+import { binaryOfOtherMajor, refuseOtherMajor } from "./go-major";
 import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build";
 
 const command = process.argv[2];
+
+const help = helpAsked(process.argv.slice(2));
+if (help !== null) {
+  console.log(help);
+  process.exit(0);
+}
 
 // the stylesheet's first import decides whether Tailwind compiles it (2.0).
 // The flag is still taken, so that a script written for 1.x runs, and says
@@ -42,8 +51,18 @@ const badArg = exportArgs?.ok === false ? exportArgs.reason : unknownArg(command
 if (badArg) {
   console.log(`\n  ${banner(command)}\n`);
   console.log(`  ${c.red(g.err)} ${badArg}`);
-  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : command === "start" ? " [--front|--render]" : ""}${["dev", "build", "export"].includes(command!) ? ` [${INTARSIO_FLAG}]` : ""} [--tailwind]\n`);
+  console.log(`  usage: ${COMMANDS[command!]!.usage}\n`);
   process.exit(1);
+}
+
+// a file that the system does not run, cut short in a copy or made for another machine, is thrown by the spawn itself
+function startBinary<O extends NonNullable<Parameters<typeof Bun.spawn>[1]>>(bin: string, options: O) {
+  try {
+    return Bun.spawn([bin], { ...options, windowsHide: true });
+  } catch (error) {
+    console.error(`  ${c.red(g.err)} ${bin} cannot be started here (${(error as { code?: string }).code ?? (error as Error).message}): it is damaged, or was built for another system - run \`borgo build\` again on this one`);
+    process.exit(1);
+  }
 }
 
 const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} kB`;
@@ -106,8 +125,14 @@ switch (command) {
   case "dev": {
     // ./server (in `start`) must stay lazy: it resolves the app's react at
     // module scope, and a bare `borgo` outside a project must keep working
-    const { dev } = await import("./dev");
-    await framed(dev);
+    await framed(async () => {
+      // what no session can begin without, before it writes anything: outside an app the first to fail was `go build`,
+      // over a go.mod that is not there
+      if (!existsSync("pages")) throw new Error(NO_PAGES);
+      if (!hasGo()) throw new Error(GO_MISSING);
+      refuseOtherMajor();
+      await (await import("./dev")).dev();
+    });
     break;
   }
 
@@ -129,6 +154,12 @@ switch (command) {
     if (!hasGo()) {
       console.error(`  ${c.red(g.err)} ${GO_MISSING}`);
       failed("toolchain", GO_MISSING);
+    }
+    try {
+      refuseOtherMajor();
+    } catch (error) {
+      reportBuildFailure(error, debug);
+      failed("codegen", error);
     }
     if (!(await runBorgogen())) failed("codegen", "code generation failed (api types or the go env package)");
     const bin = `dist/${goBinName()}`;
@@ -197,9 +228,9 @@ switch (command) {
       for (const line of packageLines) say(line);
     }
     say(`\n  done in ${c.bold(fmtMs(performance.now() - t0))}`);
-    say(
-      `  ${c.dim(`${g.dot} a server that is running goes on with the build before: borgo reload when only the pages changed, a restart of borgo start when Go did`)}\n`,
-    );
+    // (the door of borgo reload is there while a borgo start serves this folder)
+    if (existsSync(join(".borgo", "control"))) say(`  ${c.dim(`${g.dot} the server that is running goes on with the build before: borgo reload when only the pages changed, a restart of borgo start when Go did`)}\n`);
+    else say("");
     if (json) {
       print(
         JSON.stringify(
@@ -289,6 +320,12 @@ switch (command) {
       console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
       process.exit(1);
     }
+    // before the pages are built again for it: a render service alone has no binary here
+    const ofOther = half.mode === "render" ? null : binaryOfOtherMajor(`dist/${goBinName()}`);
+    if (ofOther) {
+      console.error(`  ${c.red(g.err)} ${ofOther}`);
+      process.exit(1);
+    }
     if (half.mode === "front") {
       // the go binary and nothing else: it finds the render service on the
       // directory's socket, and its own failure is this command's
@@ -299,10 +336,9 @@ switch (command) {
       }
       const { BORGO_RENDER: _render, BORGO_RENDER_PORT: _port, BORGO_RENDER_URL: _url, ...frontEnv } = process.env;
       const handed = handOn(process.env);
-      const front = Bun.spawn([bin], {
+      const front = startBinary(bin, {
         stdout: "inherit",
         stderr: "inherit",
-        windowsHide: true,
         ...(handed.stdio ? { stdio: handed.stdio } : {}),
         // the front accepts a handed socket from the supervisor that names itself here
         env: { ...frontEnv, ...handed.env, BORGO_PARENT_PID: String(process.pid) },
@@ -496,10 +532,9 @@ switch (command) {
       const handed = handOn(process.env);
       frontAt = Date.now();
       // the api watches this pid: a force-killed start leaves no orphan
-      apiProc = Bun.spawn([bin], {
+      apiProc = startBinary(bin, {
         stdout: "inherit",
         stderr: "inherit",
-        windowsHide: true,
         ...(handed.stdio ? { stdio: handed.stdio } : {}),
         env: {
           ...withoutRenderEnv(process.env),
@@ -577,11 +612,10 @@ switch (command) {
     // a socket systemd handed this command goes on to the mirror, which serves on it
     const link = await import("./link");
     const handed = link.handOn(process.env, "inherit");
-    const mirror = Bun.spawn([bin], {
+    const mirror = startBinary(bin, {
       stdout: "inherit",
       stderr: "inherit",
       stdin: "inherit",
-      windowsHide: true,
       ...(handed.stdio ? { stdio: handed.stdio } : {}),
       env: { ...env, BORGO_PARENT_PID: String(process.pid), ...handed.env },
     });
@@ -794,8 +828,7 @@ switch (command) {
         console.error(`\n  ${c.dim(`${g.dot} a command of a package (borgo <package> <command>) is known once \`borgo build\` or \`borgo dev\` has run: no build of this app is on record`)}`);
       }
     }
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|reload|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|compiler|packages|openapi|docs|upgrade|mcp>\n`);
-    // the banner answers --help and --version, which must not exit 1
-    process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
+    console.log(`\n  ${c.red(g.err)} borgo has no command "${command}"\n${helpText()}`);
+    process.exit(1);
   }
 }

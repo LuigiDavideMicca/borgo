@@ -160,6 +160,8 @@ export type RoutesInput = {
   goCover: string | null;
   preloads: { entry: string[]; pages: Record<string, string[]> };
   assetNames: AssetNames;
+  // Intarsio's build: the script of each server page with a "use client" component, by the page's file
+  boundaries?: Record<string, { entry: string; preload: string[] }>;
   clientEntries: ClientEntryIndex;
   buildMode: "dev" | "production" | "export" | null;
   // a file of the build's output directory: its bytes, and gzipped
@@ -259,10 +261,16 @@ export function routeTable(input: RoutesInput): RoutesReport {
 
   // a production build's record names what the entry and each page load; a
   // dev build's files are not what a visitor downloads
-  const entry = input.buildMode === "dev" || input.buildMode === null ? undefined : input.assetNames["client.js"];
+  const built = input.buildMode !== "dev" && input.buildMode !== null;
+  const entry = input.assetNames["client.js"];
   const jsOf = (route: Route): Ships["js"] => {
+    if (!built) return null;
+    // (an app of server pages alone has no client.js)
+    if (route.module.hydrate === false) {
+      const own = input.boundaries?.[route.file];
+      return shipped(own ? [own.entry, ...own.preload] : [], input.size);
+    }
     if (!entry) return null;
-    if (route.module.hydrate === false) return { bytes: 0, gzip: 0, files: [] };
     return shipped([entry, ...input.preloads.entry, ...(input.preloads.pages[route.file] ?? [])], input.size);
   };
 
@@ -565,6 +573,7 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
       goCover: read(".borgo/middleware.json"),
       preloads: readModulePreloads(),
       assetNames: readAssetNames(),
+      boundaries: (await import("./boundaries-build")).readBoundaryIndex(join(dir, ".borgo")),
       clientEntries: readBuildClientEntries(),
       packages: packagesData(),
       buildMode: readBuildMode().mode,

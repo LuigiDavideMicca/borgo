@@ -390,7 +390,7 @@ export default function NewTask() {
 
 The render service issues a `borgo_csrf` cookie with the page, the field carries the same token back, and a mismatch is answered `403` before the action runs — a cross-site form cannot read the cookie, so it cannot produce the field. The check arms for any browser that holds the token, which is what closes login-CSRF; cookie-less clients are unaffected.
 
-That covers forms. The other half of the obligation is browser calls to `/api/*` that change something — `POST`, `PUT`, `PATCH`, `DELETE` — which carry the same token in an `X-CSRF-Token` header instead of a field, because an api body is JSON and has no field to put it in. Use `apiFetch` and it is attached for you - and use it from the start: the check is off under `borgo dev` unless `BORGO_CSRF=1`, so a bare `fetch` works until the first deploy:
+That covers forms. The other half of the obligation is browser calls to `/api/*` that change something — `POST`, `PUT`, `PATCH`, `DELETE` — which carry the same token in an `X-CSRF-Token` header instead of a field, because an api body is JSON and has no field to put it in. Use `apiFetch` and it is attached for you. The check is on under `borgo dev` too, since 2.0, so a bare `fetch` that changes something is answered `403` on your machine as it is in production:
 
 ```ts
 import { apiFetch } from "borgo-framework";

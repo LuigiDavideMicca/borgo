@@ -1,6 +1,6 @@
 # borgo
 
-**The self-hosted React framework.** File-based React pages server-rendered by Bun; API routes written in Go, with the TypeScript types for every route **generated from the Go source** — rename a Go field and `tsc` fails on the page that read it. Deploy is one static Go binary and one Bun server on any box you control: no Vercel, no platform bill, [by design](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/why.md).
+**The self-hosted React framework.** File-based React pages server-rendered by Bun; API routes written in Go (or, since 2.0, in TypeScript), with the TypeScript types for every route **generated from the Go source** — rename a Go field and `tsc` fails on the page that read it. Deploy is one static Go binary and one Bun server on any box you control: no Vercel, no platform bill, [by design](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/why.md).
 
 ```bash
 bunx create-borgo@latest my-app

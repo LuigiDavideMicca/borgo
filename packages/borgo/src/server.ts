@@ -520,12 +520,14 @@ export async function serve({
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
-  const envRead = await appEnvMetas(process.cwd(), { here: !dev });
+  const envRead = await appEnvMetas(process.cwd(), { here: !dev || draws !== undefined });
   const bootEnv = envRead.metas;
   const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);
   let chunkMap: Record<string, string> = {};
   let graph: DevGraph | undefined;
+  // borgo dev: what a page asks of a browser that is sent no script of it (not-in-browser.ts)
+  let notRun: import("./not-in-browser").NotRun[] = [];
   // every name the last build recorded: a production build names its outputs
   // after their content, and a tree missing any of them is rebuilt rather
   // than served as a document naming a file that is not there
@@ -542,7 +544,7 @@ export async function serve({
     // serve() is exported: an app importing it never passes through the cli's
     // framing, and reported a raw trace with borgo's own comments quoted in it
     try {
-      ({ chunkMap, graph, names: assetNames } = await buildAssets(dev, dev ? envRead : undefined));
+      ({ chunkMap, graph, names: assetNames, notRun = [] } = await buildAssets(dev, dev ? envRead : undefined));
     } catch (error) {
       reportBuildFailure(error);
       throw error;
@@ -2019,7 +2021,11 @@ export async function serve({
         const comparing = watches && (await import("./second-drawing"));
         const found = comparing && (await comparing.compareAnswer(req, url, watches!, { behindFront: render }));
         if (found) return secure(found);
-        const panel = devPanels(req, url, { behindFront: render, ...(comparing ? { more: comparing.COMPARE_CLIENT } : {}) });
+        const unsent = notRun.length ? await import("./not-in-browser") : null;
+        const asked = unsent && (await unsent.unsentAnswer(req, url, notRun, rendererSwitches().islandScopeBuild, { fileAt: (address) => inspector?.fileAt(address) ?? null, behindFront: render }));
+        if (asked) return secure(asked);
+        const more = `${comparing ? comparing.COMPARE_CLIENT : ""}${unsent ? (await import("./second-drawing")).panelClient(unsent.UNSENT_PATH) : ""}`;
+        const panel = devPanels(req, url, { behindFront: render, ...(more ? { more } : {}) });
         if (panel) return secure(panel);
         const { devTools } = await import("./dev-errors");
         const { overlayPanel } = await import("./overlay");

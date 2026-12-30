@@ -15,7 +15,7 @@ const BLOCK = `
 A full-stack React framework in two processes that one command runs together.
 A Go binary answers the public port: it serves the files, the API routes, sessions and security headers.
 A Bun process behind it, on loopback, renders the pages: React, server-rendered, from \`pages/\`.
-The API is written in Go, in \`api/\`. There is no API route in TypeScript, by design.
+The API is written in Go, in \`api/*.go\`, or in TypeScript, in \`api/*.ts\`: one table of routes, one set of checks, one typed client.
 \`borgogen\` reads the Go handlers and writes their types to \`.borgo/api-types.d.ts\`, so a call from a page is typed end to end.
 A page gets its data in a \`loader\` and takes a form post in an \`action\`; both run on the server and call the Go API.
 Pages ship JavaScript only when they need it: \`hydrate = false\` ships none, and a component in \`islands/\` hydrates on its own.
@@ -31,13 +31,14 @@ Read the page for what you are about to write before writing it. Do not answer f
 
 - \`pages/\` - one file per address: \`pages/tasks/[id].tsx\` is \`/tasks/:id\`. \`_layout.tsx\` wraps its folder, \`_404.tsx\` and \`_500.tsx\` are the error pages, any other file starting with \`_\` is not routed.
 - \`api/*.go\` - the Go handlers. \`main.go\` imports \`api\` and calls \`borgo.Serve()\`.
+- \`api/*.ts\` - routes written in TypeScript with \`route()\` from \`borgo-framework/server\`. Go is the default: use these where the user asks for them, or where the app has them already.
 - \`islands/\` - components that hydrate alone inside a page that ships no JavaScript: \`<Island name="Counter" />\`.
 - \`middleware.ts\` - a guard for pages, with a \`matcher\`; \`api/middleware.go\` - a guard in the Go front, for pages and API alike.
 - \`env.ts\` - the app's environment, declared and typed. \`.borgo/\` - generated: never edit it by hand.
 
 ## What is different here
 
-- **An API route is a Go function, not a TypeScript file.** Write the handler in \`api/\`, with the comment \`//borgo:route GET /api/tasks/{id}\` on the line above it, and answer with \`borgo.JSON(w, status, value)\`: the Go type of \`value\` becomes the TypeScript type of the response. Read a JSON body with \`borgo.Bind\`. There is no \`route.ts\`, no handler exported from a page, no server function.
+- **An API route is a Go function with a comment above it.** Write the handler in \`api/\`, with the comment \`//borgo:route GET /api/tasks/{id}\` on the line above it, and answer with \`borgo.JSON(w, status, value)\`: the Go type of \`value\` becomes the TypeScript type of the response. Read a JSON body with \`borgo.Bind\`. A route in TypeScript is an exported \`route("GET /api/tasks/{id}", { handler })\` in a file of \`api/\`, read from its source, so its method and path are written out; read \`typed-bridge.md\` first. There is no \`app/api/.../route.ts\` whose folder is the address, no handler exported from a page, no server function.
 - **Data comes from a \`loader\`, not from the component.** \`export async function loader({ params, api, session }: LoaderContext)\` returns the page's props, on the server, before the page renders.
 - **A form posts to an \`action\`.** \`<form method="post">\` with \`<CsrfField />\` inside it, and \`export async function action({ request, api }: ActionContext)\` in the same page. A form without \`<CsrfField />\` is refused with \`403\`.
 - **Call the API with \`api()\`, the typed bridge.** \`await api("GET /api/tasks/{id}", { params: { id } })\`: the key is the method and the pattern exactly as the Go comment has them, and the result is typed. In a loader or an action use the \`api\` of the context; in the browser import \`api\` from \`borgo-framework\`. For a request that is not a typed route use \`apiFetch\`, never a bare \`fetch\` with \`POST\`, \`PUT\`, \`PATCH\` or \`DELETE\`: it carries the CSRF token.

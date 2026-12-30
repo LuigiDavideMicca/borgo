@@ -76,7 +76,7 @@ describe("borgo start", () => {
   // every new asset as one it had not vouched for
   test("the go front starts after the rebuild", () => {
     expect(start.indexOf("await build();")).toBeGreaterThan(-1);
-    expect(start.indexOf("apiProc = Bun.spawn([bin]")).toBeGreaterThan(start.indexOf("await build();"));
+    expect(start.indexOf("apiProc = startBinary(bin")).toBeGreaterThan(start.indexOf("await build();"));
   });
 
   // installed after the rebuild, a stop during it was the default action:

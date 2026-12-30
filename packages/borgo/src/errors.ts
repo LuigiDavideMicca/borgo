@@ -18,7 +18,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E1003: { where: "build", meaning: "The app has both style.scss and a style.css that imports Tailwind." },
   BORGO_E1004: { where: "build", meaning: "style.css is the app's only stylesheet and its first import is not Tailwind's." },
   BORGO_E1005: { where: "cli", meaning: "A command was given --tailwind, which decides nothing since 2.0." },
-  BORGO_E1006: { where: "codegen", meaning: "A Go file of the app, or a package it uses, imports another major of borgo." },
+  BORGO_E1006: { where: "codegen", meaning: "A Go file of the app, or a package it uses, imports another major of borgo, or go.mod or the built binary is of another one than borgo-framework." },
   BORGO_E1007: { where: "boot", meaning: "The binary was built with two majors of borgo." },
   // 2xxx: a boot refused, for the environment or for what the app's Go asks of it
   BORGO_E2001: { where: "boot", meaning: "The app uses sessions and SESSION_SECRET is not set." },
@@ -115,6 +115,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4172: { where: "build", meaning: "React Compiler does not take a function it was asked for, which stays as it is written." },
   BORGO_E4173: { where: "build", meaning: "The app has no oxc-transform-react, which React Compiler is, or not the version borgo is tested with." },
   BORGO_E4174: { where: "build", meaning: "react-compiler.json names a file that no browser is sent." },
+  BORGO_E4180: { where: "build", meaning: "A page that is never hydrated calls a state or effect hook, or has a handler on an element: no browser is sent the code that would run it." },
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
   BORGO_E4203: { where: "render", meaning: "The page renderer met something it does not take after the first bytes of a page were sent." },

@@ -23,6 +23,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { c, g } from "./colors";
 import { errorCodeOf, ERRORS } from "./errors";
 
 export const DEV_ERRORS_VERSION = 1;
@@ -33,7 +34,7 @@ const KEPT = 20;
 const AROUND = 5;
 
 export type DevFrame = { file: string; line: number; column: number; fn?: string; app: boolean };
-export type DevErrorKind = "render" | "client" | "rejection" | "hydration" | "build" | "difference";
+export type DevErrorKind = "render" | "client" | "rejection" | "hydration" | "build" | "difference" | "unsent";
 export type DevErrorOrigin = "server" | "browser";
 export type DevError = {
   id: number;
@@ -100,6 +101,7 @@ const DOCS_BY_KIND: Record<DevErrorKind, string> = {
   hydration: "faq-and-troubleshooting.md",
   build: "dev-experience.md#the-error-overlay",
   difference: "intarsio.md#the-second-drawing",
+  unsent: "errors.md#borgo_e4180",
 };
 // what the two signs of a diff stand for
 export const DIFF_SIGNS = (kind: DevErrorKind): { plus: string; minus: string } => (kind === "difference" ? { plus: "Intarsio", minus: "react-dom" } : { plus: "the browser", minus: "the server" });
@@ -249,7 +251,7 @@ export function appSource(root: string, path: string): { real: string; rel: stri
 type Resolved = DevFrame & { content?: string; read?: string };
 
 // one line, of a length: a name from a stack is shown, never trusted
-const shownName = (text: string) => text.replace(/[\0-\x1f\x7f\u2028\u2029]+/g, " ").slice(0, 300);
+const shownName = (text: string) => text.replace(/[\0-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").slice(0, 300);
 
 // A frame as the stack had it, turned into a file of the app where it is one.
 //
@@ -653,6 +655,44 @@ export type DevToolOptions = {
   secret?: string;
 };
 
+const IN_BROWSER: Partial<Record<DevErrorKind, string>> = { rejection: "a promise rejected with nobody waiting for it", hydration: "the page built in the browser is not the one the server sent" };
+// a text of somebody else's in the terminal: nothing of it moves the cursor, colours a line, or turns what is read around
+export const clean = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "?");
+export const cleanLine = (text: string) => clean(text).replace(/[\t\n]/g, "?");
+// what a page reported, on one line: its words are shown, never trusted
+export const browserLine = (e: DevError): string =>
+  cleanLine(`in the browser: ${IN_BROWSER[e.kind] ? `${IN_BROWSER[e.kind]}: ` : ""}${e.name}: ${e.message.split("\n")[0]}${e.source ? ` (${e.source.file}:${e.source.line})` : ""}`.slice(0, 280)) + (e.route ? ` ${c.dim(cleanLine(e.route.split("?")[0]!))}` : "");
+
+// Each error is a line once in a row, and a page can fail a hundred times a second: so many lines in so long for one
+// name at one place, and then how many more there were. Another error is another count, and one that got no line has it
+// when it comes again later
+export function fewLines(say: (line: string) => void, most = 10, wait = 5_000): (e: DevError) => void {
+  const windows = new Map<string, { said: number; more: number }>();
+  // (what comes again in a row keeps its id: the last one is enough)
+  let held = 0;
+  return (e) => {
+    if (e.count && e.id !== held) return;
+    const what = `${e.name}${e.source ? ` at ${e.source.file}:${e.source.line}` : e.route ? ` on ${e.route.split("?")[0]}` : ""}`;
+    let mine = windows.get(what);
+    if (!mine) {
+      windows.set(what, (mine = { said: 0, more: 0 }));
+      setTimeout(() => {
+        const { more } = windows.get(what)!;
+        windows.delete(what);
+        if (more) say(cleanLine(`in the browser: ${more} more of ${what}`.slice(0, 280)));
+      }, wait).unref?.();
+    }
+    if (mine.said++ < most) {
+      held = 0;
+      say(browserLine(e));
+    } else {
+      mine.more++;
+      held = e.id;
+    }
+  };
+}
+const sayFromBrowser = fewLines((line) => console.error(`  ${c.red(g.err)} ${line}`));
+
 // the three doors. null: not one of them
 export async function devTools(req: Request, url: URL, options: DevToolOptions = {}): Promise<Response | null> {
   const path = url.pathname;
@@ -705,6 +745,8 @@ export async function devTools(req: Request, url: URL, options: DevToolOptions =
       { kind, route: text(body.route, 500) || undefined, reportedBy: "browser" },
     ),
   );
+  // the terminal too: whoever works there does not see the page
+  sayFromBrowser(record);
   // the token is not among what is answered: whoever asked has it already
   return json({ error: record, text: agentText(record), ...(options.panel ? { html: options.panel(record) } : {}) });
 }

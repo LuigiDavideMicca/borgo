@@ -28,7 +28,8 @@ middleware.ts         the pages' guard: which paths need a session
 main.go               the Go entrypoint: opens the database, calls borgo.Serve()
 api/borgo.gen.go      written by borgogen at the first dev run: mounts the //borgo:route handlers
                       and api/middleware.go, and any //borgo:export - committed, never edited
-.borgo/               generated: api-types.d.ts (committed) and build plumbing
+.borgo/               generated: api-types.d.ts and page-routes.d.ts, the types of the api's
+                      routes and of the pages' addresses (both committed), and build plumbing
 .env                  SESSION_SECRET, random and unique to this app - never committed
 ```
 
@@ -186,6 +187,8 @@ func DeleteLink(w http.ResponseWriter, r *http.Request) {
 
 Three handlers, registered in `init` with `borgo.Handle` and wrapped in `borgo.Authed`, which answers `401` to a request without a session before the handler runs. Inside, `borgo.GetSession[Me]` reads who is asking - `Me` is what `api/users.go` stores at login - and the queries are plain `database/sql` against `db.DB`. `CreateLink` refuses what is not an `http` or `https` link - a `javascript:` one would land in everybody's `href` - and puts the limit and the insert in one statement, so two tabs posting at once cannot both slip past it. The delete names the owner in its `WHERE`: someone else's link is a `404`, the same answer as a link that does not exist, so an id tells nobody anything.
 
+Prefer TypeScript for a route? A file `api/links.ts` may declare it with `route()`, in the same table and behind the same checks: [routes in TypeScript](typed-bridge.md#routes-in-typescript).
+
 Now look at `.borgo/api-types.d.ts`. borgogen read your Go source - not a spec, not the running program - and wrote, among the rest:
 
 ```ts no-check
@@ -203,9 +206,9 @@ export interface LinkList {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "GET /api/links": { response: LinkList };
-    "POST /api/links": { response: Link; request: LinkCreate$Request };
-    "DELETE /api/links/{id}": { response: unknown };
+    "GET /api/links": { response: LinkList; errors: { 401: { error: string }; 500: undefined } };
+    "POST /api/links": { response: Link; request: LinkCreate$Request; errors: { 400: { error: string } | undefined; 401: { error: string }; 409: undefined; 413: { error: string }; 415: { error: string }; 500: undefined } };
+    "DELETE /api/links/{id}": { response: unknown; errors: { 401: { error: string }; 404: undefined; 500: undefined } };
   }
   interface WsEvents {
     "links/added": Link;
@@ -213,7 +216,7 @@ declare module "borgo-framework" {
 }
 ```
 
-The routes are in the type system now, request and response, and so is the `borgo.Push` in `CreateLink`: an `"added"` event on the `"links"` topic carries a `Link`. `links` is `Array<Link> | null` because a nil Go slice is `null` on the wire, and the generator cannot see that this handler never sends one - see [the nil slice trap](typed-bridge.md#the-nil-slice-trap).
+The routes are in the type system now, request, response and [what each refuses with](typed-bridge.md#typed-errors-what-a-route-refuses-with) - `undefined` where the body is plain text and not JSON - and so is the `borgo.Push` in `CreateLink`: an `"added"` event on the `"links"` topic carries a `Link`. `links` is `Array<Link> | null` because a nil Go slice is `null` on the wire, and the generator cannot see that this handler never sends one - see [the nil slice trap](typed-bridge.md#the-nil-slice-trap).
 
 ## The page
 
@@ -223,6 +226,8 @@ Create `pages/links.tsx`:
 import { useEffect, useState } from "react";
 import { ApiError, CsrfField, redirect, subscribe, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Link } from "@/.borgo/api-types";
+import { Emptied } from "@/lib/emptied";
+import { FormError } from "@/lib/form-error";
 
 export const head = { title: "Links" };
 
@@ -233,8 +238,9 @@ export async function loader({ api }: LoaderContext) {
 
 export async function action({ request, api }: ActionContext) {
   const form = await request.formData();
-  const url = String(form.get("url") ?? "").trim();
-  const title = String(form.get("title") ?? "").trim();
+  const sent = { url: String(form.get("url") ?? ""), title: String(form.get("title") ?? "") };
+  const url = sent.url.trim();
+  const title = sent.title.trim();
   if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return { error: "a link starts with http:// or https://" };
   try {
     await api("POST /api/links", { body: { url, title: title || url } });
@@ -243,10 +249,12 @@ export async function action({ request, api }: ActionContext) {
     if (error instanceof ApiError && (error.status === 409 || error.status === 400)) return { error: error.body.trim() };
     throw error;
   }
-  return redirect("/links");
+  return form.has("in-place") ? { added: sent } : redirect("/links");
 }
 
-export default function Links({ links: initial, actionData }: { links: Link[]; actionData?: { error?: string } }) {
+type Answer = { error?: string; added?: Record<string, string> };
+
+export default function Links({ links: initial, actionData }: { links: Link[]; actionData?: Answer }) {
   const [links, setLinks] = useState(initial);
   useEffect(() => setLinks(initial), [initial]);
   useEffect(() => {
@@ -260,11 +268,12 @@ export default function Links({ links: initial, actionData }: { links: Link[]; a
       <h1>Links</h1>
       <form method="post">
         <CsrfField />
-        <input name="url" placeholder="https://..." />
-        <input name="title" placeholder="Title (optional)" />
+        <Emptied sent={actionData?.added} />
+        <input name="url" aria-label="Address" placeholder="https://..." />
+        <input name="title" aria-label="Title" placeholder="Title (optional)" />
         <button>Share</button>
       </form>
-      {actionData?.error && <p className="error">{actionData.error}</p>}
+      <FormError of={actionData} />
       <ul>
         {links.map((link) => (
           <li key={link.id}>
@@ -277,7 +286,7 @@ export default function Links({ links: initial, actionData }: { links: Link[]; a
 }
 ```
 
-The `loader` runs on the server before rendering, and what it returns becomes the props. They are in the HTML before any JavaScript runs, and readable by the visitor, so return what the page shows. The `action` takes the form's `POST`, and turns the API's own refusals - the limit, a bad link - into a message beside the form instead of an error page. With JavaScript off it works as a classic post, redirect and get; with it on, the runtime submits over `fetch` and renders in place, and an object returned instead of a redirect becomes `actionData`. `<CsrfField />` is what makes a cross-site copy of the form fail. The check is off under `borgo dev` and enforced in production, so a form without it works now and breaks on the first deploy.
+The `loader` runs on the server before rendering, and what it returns becomes the props. They are in the HTML before any JavaScript runs, and readable by the visitor, so return what the page shows. The `action` takes the form's `POST`, and turns the API's own refusals - the limit, a bad link - into a message beside the form instead of an error page. With JavaScript off it works as a classic post, redirect and get; with it on, the runtime submits over `fetch` and renders in place, and an object returned instead of a redirect becomes `actionData`. `Emptied` and `FormError` came with the app, in `lib/`. `Emptied` empties the fields once the link is shared, and them alone: [after a form is accepted](pages-and-routing.md#after-a-form-is-accepted). `FormError` shows the message, has a screen reader read it out, and brings the keyboard to it. `<CsrfField />` is what makes a cross-site copy of the form fail: a form without it is answered `403`, here as in production.
 
 Now break it on purpose. Change `"GET /api/links"` to `"GET /api/link"`, and `bunx tsc --noEmit` answers:
 

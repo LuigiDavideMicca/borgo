@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { CsrfField, apiFetch, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Note } from "@/.borgo/api-types";
+import { Emptied } from "@/lib/emptied";
+import { FormError } from "@/lib/form-error";
 import { pageHead } from "@/lib/head";
 
 export const head = pageHead("Notes · {{name}}", "/", "a borgo app with auth, crud and realtime");
@@ -16,10 +18,11 @@ export async function loader({ api }: LoaderContext) {
 // working as a classic post without javascript
 export async function action({ request, api }: ActionContext) {
   const form = await request.formData();
-  const title = String(form.get("title") ?? "").trim();
-  if (!title) return { error: "give the note a title" };
-  await api("POST /api/notes", { body: { title, body: String(form.get("body") ?? "") } });
-  return redirect("/");
+  const sent = { title: String(form.get("title") ?? ""), body: String(form.get("body") ?? "") };
+  if (!sent.title.trim()) return { error: "give the note a title" };
+  await api("POST /api/notes", { body: { title: sent.title.trim(), body: sent.body } });
+  // the page is here already: lib/emptied.tsx empties the form
+  return form.has("in-place") ? { added: sent } : redirect("/");
 }
 
 export default function Home({
@@ -27,7 +30,7 @@ export default function Home({
   actionData,
 }: {
   notes: Note[];
-  actionData?: { error?: string };
+  actionData?: { error?: string; added?: Record<string, string> };
 }) {
   const [notes, setNotes] = useState(initialNotes);
   useEffect(() => setNotes(initialNotes), [initialNotes]);
@@ -60,11 +63,12 @@ export default function Home({
       <p>Server-rendered by Bun, data from the Go API, mutations through a borgo action.</p>
       <form method="post">
         <CsrfField />
-        <input name="title" placeholder="Title" />
-        <input name="body" placeholder="Details (optional)" />
+        <Emptied sent={actionData?.added} />
+        <input name="title" aria-label="Title" placeholder="Title" />
+        <input name="body" aria-label="Details" placeholder="Details (optional)" />
         <button type="submit">Add</button>
       </form>
-      {actionData?.error && <p className="error">{actionData.error}</p>}
+      <FormError of={actionData} />
       <ul className="notes">
         {notes.map((n) => (
           <li key={n.id}>

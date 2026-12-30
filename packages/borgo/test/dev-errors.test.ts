@@ -5,6 +5,8 @@ import { basename, join } from "node:path";
 import {
   agentText,
   appSource,
+  browserLine,
+  clean,
   clearDevErrors,
   cmdLine,
   commandWords,
@@ -16,6 +18,7 @@ import {
   devTools,
   editorArgv,
   editorTarget,
+  fewLines,
   hydrationDiff,
   loopbackCaller,
   openInEditor,
@@ -978,5 +981,33 @@ describe("the token of a page", () => {
     expect(token).not.toContain(secret);
     // with no session around it, one per process
     expect(tokenUnder(undefined)).not.toBe(tokenUnder(undefined));
+  });
+});
+
+describe("what a page says in the terminal", () => {
+  const error = (message: string, route?: string) => ({ id: 1, kind: "client", name: "Error", message, route }) as unknown as Parameters<typeof browserLine>[0];
+  test("it moves no cursor, colours nothing, begins no line of its own and turns no text around", () => {
+    const line = browserLine(error("a\x1b[2J\x9b31m\u202egnp\u2066\ttab\nnot shown", "GET /x\x1b]0;t\x07\u2067\nfake?q=1"));
+    expect(line.replace(/\x1b\[\d*m/g, "")).toBe("in the browser: Error: a?[2J?31m?gnp??tab GET /x?]0;t???fake");
+    expect(clean("one\ttab\nline \u202a\u2069\x85")).toBe("one\ttab\nline ???");
+  });
+  test("a flood is ten lines and the number of the others, for one name at one place", async () => {
+    const said: string[] = [];
+    const tell = fewLines((line) => void said.push(line), 10, 40);
+    const at = (line: number) => ({ file: "pages/shop.tsx", line, column: 1, lines: [] });
+    const flood = (n: number) => ({ ...error(`flood ${n}`), id: n, source: at(3) });
+    for (let n = 1; n <= 300; n++) tell(flood(n));
+    expect(said).toHaveLength(10);
+    // the first of another kind, in the middle of it
+    tell({ ...error("checkout"), name: "TypeError", id: 301, source: at(9) });
+    expect(said).toHaveLength(11);
+    expect(said[10]).toContain("TypeError: checkout (pages/shop.tsx:9)");
+    // one that got no line, and is the same again and again: held back within the window, said after it, and once
+    for (const count of [undefined, 2, 3]) tell({ ...flood(302), count });
+    expect(said).toHaveLength(11);
+    await Bun.sleep(120);
+    expect(said.slice(11)).toEqual(["in the browser: 293 more of Error at pages/shop.tsx:3"]);
+    for (const count of [4, 5]) tell({ ...flood(302), count });
+    expect(said.slice(12).map((line) => line.replace(/ \(.*/, ""))).toEqual(["in the browser: Error: flood 302"]);
   });
 });

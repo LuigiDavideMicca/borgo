@@ -5,7 +5,7 @@ import { asProps, type ClientPageModule, type ClientRoute } from "./mount";
 import { isSlotFolder } from "./router";
 
 import type { DevGraph } from "./dev-graph";
-import { attachDevOverlay, noteRecovered, reportDevError } from "./dev-report";
+import { attachDevOverlay, noteRecovered, reportBoundaryError, reportDevError } from "./dev-report";
 
 declare global {
   interface Window {
@@ -14,7 +14,7 @@ declare global {
   }
 }
 
-export { attachDevOverlay, noteRecovered, reportDevError };
+export { attachDevOverlay, noteRecovered, reportBoundaryError, reportDevError };
 
 // "reload" for what fast refresh cannot express, "apply" for a refreshable
 // change touching what is rendered, "skip" for other pages. decided on the

@@ -18,7 +18,7 @@
 
 **[borgo.luigimicca.com](https://borgo.luigimicca.com)** is the site: the docs to read in order, what is built with it, and the benchmarks. It is a borgo app, and its source is in [site/](site/).
 
-File-based React pages server-rendered by Bun, API routes written in Go. You get the DX — `bunx create-borgo@latest my-app`, drop a file in `pages/`, drop a file in `api/`, one dev command — without the platform. Deployment is one Go binary and one Bun server on any box you control.
+File-based React pages server-rendered by Bun, API routes written in Go, or in TypeScript where you prefer it. You get the DX — `bunx create-borgo@latest my-app`, drop a file in `pages/`, drop a file in `api/`, one dev command — without the platform. Deployment is one Go binary and one Bun server on any box you control.
 
 ## Why borgo?
 

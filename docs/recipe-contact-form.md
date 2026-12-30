@@ -39,19 +39,19 @@ export default function Contact({ submission, sent, actionData }: { submission: 
     <form method="post">
       <CsrfField />
       <input type="hidden" name="submission" value={submission} />
-      <input name="name" defaultValue={actionData?.values?.name} autoComplete="name" required />
-      {fields.name && <p className="error">{fields.name}</p>}
-      <input name="email" type="email" defaultValue={actionData?.values?.email} autoComplete="email" required />
-      {fields.email && <p className="error">{fields.email}</p>}
-      <textarea name="message" defaultValue={actionData?.values?.message} required />
-      {fields.message && <p className="error">{fields.message}</p>}
+      <input name="name" aria-label="Name" aria-invalid={!!fields.name} defaultValue={actionData?.values?.name} autoComplete="name" required />
+      {fields.name && <p className="error" role="alert">{fields.name}</p>}
+      <input name="email" type="email" aria-label="Email" aria-invalid={!!fields.email} defaultValue={actionData?.values?.email} autoComplete="email" required />
+      {fields.email && <p className="error" role="alert">{fields.email}</p>}
+      <textarea name="message" aria-label="Message" aria-invalid={!!fields.message} defaultValue={actionData?.values?.message} required />
+      {fields.message && <p className="error" role="alert">{fields.message}</p>}
       <div className="contact-trap" aria-hidden="true">
         <label>
           Leave this empty <input name="website" tabIndex={-1} autoComplete="off" />
         </label>
       </div>
       <button>Send</button>
-      {(actionData?.error ?? fields.submission) && <p className="error">{actionData?.error ?? fields.submission}</p>}
+      {(actionData?.error ?? fields.submission) && <p className="error" role="alert">{actionData?.error ?? fields.submission}</p>}
     </form>
   );
 }

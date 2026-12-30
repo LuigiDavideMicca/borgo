@@ -430,6 +430,13 @@ func TestAVisitorWhoLeavesEndsTheQuestion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the copy's first bytes may come before the question is sent, and one
+	// that is never sent has nothing to end
+	for end := time.Now().Add(5 * time.Second); s.asked.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the render service was never asked")
+		}
+	}
 	leave()
 	res.Body.Close()
 	select {

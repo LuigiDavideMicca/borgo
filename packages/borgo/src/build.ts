@@ -62,6 +62,7 @@ import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
 import { bridgeDefine, sourceBridge } from "./bridge";
 import { generationsToKeep, recordedFiles, type Generations } from "./generations";
+import { notInBrowser, warnNotRun, type NotRun } from "./not-in-browser";
 import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, readBoundaryIndex, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
 import { writeModules } from "./navigation-modules";
@@ -924,9 +925,17 @@ const RUNTIME_URL_REF =
   /new\s+URL\s*\(\s*(["'])(\.{1,2}\/[^"'\n]*)\1\s*,\s*import\s*\.\s*meta\s*\.\s*url\s*\)/g;
 
 export function runtimeUrlRefs(source: string): string[] {
-  const found: string[] = [];
-  for (const match of source.matchAll(RUNTIME_URL_REF)) found.push(match[2]);
-  return found;
+  return inCode(source, RUNTIME_URL_REF).map((match) => match[2]!);
+}
+
+// what is written in a string asks for nothing: borgo's own refusals say
+// `new URL("./pages", import.meta.url)` to whoever writes a package, and an
+// `import * as` of borgo-framework brought them into a bundle and stopped it
+function inCode(source: string, asked: RegExp): RegExpMatchArray[] {
+  const found = [...source.matchAll(asked)];
+  if (!found.length) return found;
+  const mask = codeMask(source);
+  return found.filter((match) => mask[match.index!] === source[match.index!]);
 }
 
 // `import.meta.dir + "/x.png"`: ssr renders the native on-disk path, the
@@ -936,9 +945,7 @@ const META_PATH_CONCAT =
   /(?:\+\s*import\s*\.\s*meta\s*\.\s*(?:dir|path)\b|import\s*\.\s*meta\s*\.\s*(?:dir|path)\s*\+)/g;
 
 export function metaPathConcats(source: string): number {
-  let n = 0;
-  for (const _ of source.matchAll(META_PATH_CONCAT)) n++;
-  return n;
+  return inCode(source, META_PATH_CONCAT).length;
 }
 
 // `import.meta.url` in a chunk is that chunk's url, so relative specifiers resolve against this
@@ -1351,10 +1358,12 @@ export function layoutFilesOf(pageFiles: readonly string[], layoutsFor: (file: s
 // the record of each package as the last manifest checked it, by name
 let buildSurfaces: { dev: boolean; record: Record<string, string> } | null = null;
 
+export const NO_PAGES = "no pages/ directory here - run borgo from the app root (the folder holding pages/)";
+
 export async function generateManifest(dev = false, imagesConfig?: Promise<ImagesConfig | null>, clientConfig?: ClientConfig | null) {
   const adapterIslands = adapterIslandsOf(clientConfig === undefined ? await readClientConfig() : clientConfig);
   if (!existsSync("pages")) {
-    throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
+    throw new Error(NO_PAGES);
   }
   // before the first generated file: that is what a later boot mistakes for a finished build
   markBuildStarted();
@@ -1971,7 +1980,15 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     }
   }
 
-  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, runtimeImages: !!imagesForPages, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
+  // what is drawn on the server alone, and what the browser is sent beside it: not-in-browser.ts
+  const rootsOf = (file: string) => [file, ...layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`), ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))].map((f) => `pages/${f}`);
+  const all = [...hydrateOf];
+  const still = {
+    drawn: [...all.filter(([, hydrate]) => hydrate === "false").map(([file]) => ({ file, roots: rootsOf(file) })), ...(files.includes("_500.tsx") ? [{ file: "_500.tsx", roots: ["pages/_500.tsx"] }] : [])],
+    sent: [...new Set([...all.filter(([, hydrate]) => hydrate !== "false").flatMap(([file]) => rootsOf(file)), ...islandFiles.map((file) => `islands/${file}`), ...adapterIslands.map((one) => one.file)])],
+  };
+
+  return { still, hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, runtimeImages: !!imagesForPages, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
 }
 
 // packages.ts as the last generateManifest of this process read it: what the
@@ -2005,6 +2022,8 @@ export type BuildResult = {
   preloaded: string[];
   // what client/'s entries were bundled into: entries, their chunks and stylesheets
   clientAssets: Asset[];
+  // what a page that is never hydrated asks of a browser, which borgo dev shows on the page as well
+  notRun?: NotRun[];
   // in an app with a react-compiler.json: how many functions it compiled, wrapped in memo, left
   reactCompiler?: import("./react-compiler").CompilerReport;
 };
@@ -2674,13 +2693,38 @@ function realPath(path: string): string {
   }
 }
 
+type BuildPosition = { file: string; line: number; column?: number; lineText?: string };
+// The place in the file as it was written. A page reaches the bundler as the
+// transpiler left it, imports of React's on top, and the line the bundler
+// counts is one of that text: where the file says something else there, what
+// the message names is looked for in it, and no line is better than a wrong one
+function writtenPlace(position: BuildPosition, message: string): { line: number; column?: number } | null {
+  if (position.lineText === undefined) return position;
+  let lines: string[];
+  try {
+    lines = readFileSync(position.file, "utf8").split(/\r?\n/);
+  } catch {
+    return position;
+  }
+  if (lines[position.line - 1]?.trimEnd() === position.lineText.trimEnd()) return position;
+  const named = /"([^"\n]+)"/.exec(message)?.[1];
+  if (!named) return null;
+  const asked = new RegExp(`\\b(?:from|import|require)\\s*\\(?\\s*(["'])${named.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\\1`);
+  for (const [i, text] of lines.entries()) {
+    const found = asked.exec(text);
+    if (found) return { line: i + 1, column: found.index + found[0].length - named.length - 1 };
+  }
+  return null;
+}
+
 // bun reports file and position separately, and sometimes not at all
 export function formatBuildLog(log: unknown): string {
   const message = log instanceof Error ? log.message : String(log);
   const position = (log as { position?: { file?: string; line?: number; column?: number } }).position;
   const file = position?.file?.replaceAll("\\", "/");
   if (!file) return message;
-  const at = position?.line ? `:${position.line}${position.column ? `:${position.column}` : ""}` : "";
+  const place = position?.line ? writtenPlace(position as BuildPosition, message) : null;
+  const at = place ? `:${place.line}${place.column ? `:${place.column}` : ""}` : "";
   return `${file}${at} ${g.dot} ${message}`;
 }
 
@@ -2953,7 +2997,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const clientConfig = await readClientConfig();
   // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)
   const compiler = existsSync("react-compiler.json") ? await (await import("./react-compiler")).openReactCompiler({ dev, warn: (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`) }) : null;
-  const { hasIslands, hydratedPages, pwa, theme, slots, runtimeImages, remoteImages, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
+  const { still, hasIslands, hydratedPages, pwa, theme, slots, runtimeImages, remoteImages, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
@@ -2966,6 +3010,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry(hasIslands && boundaries.entries.size > 0));
   }
   else forgetBoundaries(genDir);
+  // a hook or a handler that no browser is sent: said beside the build, never in its way
+  const notRun = ahead(notInBrowser(process.cwd(), still.drawn, () => [...still.sent, ...listClientEntries().map((one) => one.file)], islandScopeBuild()));
+  running.push(notRun);
   forgetNavigation(genDir);
   let navigation: NavigationPlan | null = null;
   if (navigationBuild(dev)) navigation = await planNavigation(process.cwd(), drawnAlone, boundaries!.classified.server);
@@ -3426,9 +3473,12 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       css: stylesheet,
     });
   }
+  const stillAsked = await notRun;
+  warnNotRun(stillAsked, islandScopeBuild());
   return {
     assets,
     chunkMap,
+    ...(stillAsked.length ? { notRun: stillAsked } : {}),
     ...(graph ? { graph } : {}),
     names,
     fonts: fontFiles,
@@ -3502,7 +3552,10 @@ async function warnEvaluatingEntries(build: ClientBuild): Promise<void> {
 // took the division path, the backtick in the regex body opened a phantom
 // template, and the mask went blind for the rest of the chunk - both repair
 // passes with it (measured: a shipped chunk the browser refused to parse)
-const REGEX_PRECEDERS = new Set([..."(,=:[!&|?{};+-*%<>^~"]);
+// a } is asked of the brace it closes: after an object's a / divides, after a
+// block's a regex begins
+const REGEX_PRECEDERS = new Set([..."(,=:[!&|?{;+-*%<>^~"]);
+const OBJECT_AFTER = new Set([..."(,=[!&|?+-*/%<^~"]);
 const REGEX_KEYWORDS = new Set([
   "return", "typeof", "instanceof", "in", "of", "new", "void", "delete",
   "case", "do", "else", "yield", "await", "throw",
@@ -3518,6 +3571,10 @@ export function codeMask(js: string): string {
   // `)` is a regex exactly when the paren it closed was one of those heads
   const parens: boolean[] = [];
   let lastParenControl = false;
+  // braces, true for those of an object; a value after a : is one inside of an
+  // object, and a block after a case's
+  const braces: boolean[] = [];
+  let lastBraceObject = false;
   // the last sign closed a ++ or --: a / after it divides - a regex literal
   // cannot be incremented - and reading it as one blinded the mask for the
   // rest of the module (found by hunt 3)
@@ -3525,11 +3582,16 @@ export function codeMask(js: string): string {
   const blank = (from: number, to: number) => {
     for (let k = from; k < Math.min(to, js.length); k++) if (out[k] !== "\n") out[k] = " ";
   };
+  const spread = (at: number) => {
+    while (at > 0 && /\s/.test(js[at - 1]!)) at--;
+    return js.slice(at - 3, at) === "...";
+  };
   const regexCanFollow = () =>
     lastSig === "" ||
     REGEX_PRECEDERS.has(lastSig) ||
     REGEX_KEYWORDS.has(lastWord) ||
-    (lastSig === ")" && lastParenControl);
+    (lastSig === ")" && lastParenControl) ||
+    (lastSig === "}" && !lastBraceObject);
 
   // one position in code context: a literal is consumed and blanked whole,
   // anything else advances; returns the next index
@@ -3583,7 +3645,9 @@ export function codeMask(js: string): string {
     if (WORD_CHAR.test(c)) {
       let j = i + 1;
       while (j < js.length && WORD_CHAR.test(js[j])) j++;
-      lastWord = js.slice(i, j);
+      // x.return, x.of: the name of a member, which a / divides - and not
+      // ...await, which spreads
+      lastWord = lastSig === "." && !spread(i) ? "" : js.slice(i, j);
       lastSig = js[j - 1];
       return j;
     }
@@ -3595,6 +3659,8 @@ export function codeMask(js: string): string {
       afterIncDec = (c === "+" || c === "-") && run % 2 === 0;
       if (c === "(") parens.push(CONTROL_HEADS.has(lastWord));
       else if (c === ")") lastParenControl = parens.pop() ?? false;
+      else if (c === "{") braces.push(OBJECT_AFTER.has(lastSig) || (lastWord !== "do" && lastWord !== "else" && REGEX_KEYWORDS.has(lastWord)) || (lastSig === ":" && (braces.at(-1) ?? false)));
+      else if (c === "}") lastBraceObject = braces.pop() ?? false;
       lastSig = c;
       lastWord = "";
     }

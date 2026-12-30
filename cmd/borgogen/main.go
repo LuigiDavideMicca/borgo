@@ -147,22 +147,7 @@ func run(root string) (err error) {
 		pkg = loadAPI(cfg, root)
 	}
 	if len(pkg.Errors) > 0 {
-		// the driver error (Pos "-") carries the compiler's whole block, and
-		// the per-file errors repeat its lines one by one: joined naively,
-		// every failure printed twice. lines are deduplicated in order, so
-		// each failure is said once whichever shape delivered it
-		seen := map[string]bool{}
-		var lines []string
-		for _, e := range pkg.Errors {
-			for _, line := range strings.Split(e.Error(), "\n") {
-				if line == "" || seen[line] {
-					continue
-				}
-				seen[line] = true
-				lines = append(lines, line)
-			}
-		}
-		fail("%s", strings.Join(lines, "\n"))
+		fail("%s", strings.Join(loadFailures(pkg.Errors, root), "\n"))
 	}
 	dropGeneratedFile(pkg)
 
@@ -600,11 +585,13 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 // blank line before the func): they would otherwise be ignored silently.
 func warnLooseRouteComments(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl) {
 	attached := map[*ast.Comment]bool{}
+	documented := map[*ast.Comment]string{}
 	for _, decl := range decls {
 		if decl.Doc == nil {
 			continue
 		}
 		for _, comment := range decl.Doc.List {
+			documented[comment] = decl.Name.Name
 			if directiveRe.MatchString(comment.Text) {
 				attached[comment] = true
 			}
@@ -617,7 +604,11 @@ func warnLooseRouteComments(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 					continue
 				}
 				pos := pkg.Fset.Position(comment.Pos())
-				fmt.Fprintf(os.Stderr, "borgogen: warning: %s: comment looks like //borgo:route but is not attached to a handler; it was ignored\n", pos)
+				if fn := documented[comment]; fn != "" {
+					fmt.Fprintf(os.Stderr, "borgogen: warning: %s: the route above %s was ignored: write //borgo:route METHOD /path, with no space after // and one before the method\n", pos, fn)
+					continue
+				}
+				fmt.Fprintf(os.Stderr, "borgogen: warning: %s: comment looks like //borgo:route but is not attached to a handler; it was ignored: put it on the line right above the func\n", pos)
 			}
 		}
 	}

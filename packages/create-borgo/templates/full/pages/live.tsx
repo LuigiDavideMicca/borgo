@@ -46,7 +46,7 @@ export default function Live() {
         {present} {present === 1 ? "tab" : "tabs"} connected
       </p>
       <form onSubmit={send}>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Say something" />
+        <input value={text} onChange={(e) => setText(e.target.value)} aria-label="Say something" placeholder="Say something" />
         <button type="submit">Send</button>
       </form>
       <ul>
