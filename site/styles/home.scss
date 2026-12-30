@@ -344,6 +344,8 @@
 .home > .follow {
   position: relative;
   overflow: clip;
+  // the shortest story has room for the whole map: choosing another moves nothing
+  min-height: clamp(700px, 100svh, 1060px);
   display: grid;
   grid-template: "head map" auto "body map" 1fr / minmax(0, 5fr) minmax(0, 7fr);
   column-gap: clamp(24px, 4vw, 64px);
@@ -1129,6 +1131,7 @@
   }
   .home > .follow {
     display: block;
+    min-height: 0;
   }
   .follow-map {
     margin: 28px calc(-1 * var(--gut)) 0;

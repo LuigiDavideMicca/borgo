@@ -130,7 +130,7 @@ const PLACE = {
   bun: { name: "Bun + Intarsio", sign: [252, 338], way: [[209, 502], [209, 478]] },
   api: { name: "Your API, in Go", sign: [448, 142], way: [[426, 306]] },
   db: { name: "Database", sign: [654, 246], way: [[655, 378], [655, 366]] },
-  cache: { name: "Cache", sign: [668, 448], way: [[560, 586], [629, 586], [629, 566]] },
+  cache: { name: "Cache", sign: [669, 446], way: [[560, 586], [629, 586], [629, 566]] },
 } as const satisfies Record<string, { name: string; sign: Point; way: readonly Point[] }>;
 type Place = keyof typeof PLACE;
 
@@ -165,7 +165,7 @@ const PLAN = (() => {
   WAYS.forEach((d, i) => (o += `<path class="road r${i}" d="${d}"/>`));
   const houses: House[] = [
     // the rest of the village, off the ways
-    { x: 262, y: 236, w: 46, h: 38 }, { x: 176, y: 296, w: 42, h: 34 }, { x: 566, y: 200, w: 46, h: 38 }, { x: 726, y: 456, w: 38, h: 34 },
+    { x: 262, y: 236, w: 46, h: 38 }, { x: 176, y: 296, w: 42, h: 34 }, { x: 566, y: 200, w: 46, h: 38 }, { x: 737, y: 452, w: 37, h: 33 },
     { x: 292, y: 610, w: 50, h: 40 }, { x: 206, y: 574, w: 40, h: 34 }, { x: 346, y: 424, w: 40, h: 34 }, { x: 540, y: 660, w: 44, h: 36 },
     // Bun, where pages are made: its yard has a second, yellow house
     { x: 170, y: 470, w: 78, h: 58, door: true, windows: [1, 2] }, { x: 294, y: 470, w: 42, h: 36, kind: "code", door: true, windows: [0, 0] },
