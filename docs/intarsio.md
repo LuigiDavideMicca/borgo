@@ -67,7 +67,9 @@ It is meant to leave no trace:
 - What your components print with `console` is not printed again.
 - Its errors are not shown, and one that takes more than five seconds is stopped.
 
-**Your components run more than once for each page in development.** React does the same in the browser with `<StrictMode>`. A component must not change anything while it is drawn. If one writes a file or a database by itself, without `fetch`, it writes again.
+**Your components run more than once for each page in development.** React does the same in the browser with `<StrictMode>`. A component must not change anything while it is drawn. If one writes a file or a database by itself, without `fetch`, it writes again. If one puts a value in a variable of its module, the second drawing puts another there.
+
+If requests of your app share a batch, a call made in the second drawing may be one that another page waits for. While a request is being answered, borgo sends such a call if it is a `GET`, and refuses it with an error that says so if it is not.
 
 A component may give something else each time and be right: the hour, a random number, a counter. When the two pages differ, borgo draws each of them again several times. If one of them does not come out the same, the component is the reason, and borgo says nothing.
 
