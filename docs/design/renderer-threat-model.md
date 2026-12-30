@@ -274,7 +274,7 @@ React.
 | The request's CSP nonce | made by borgo per request | the `nonce` attribute of streaming scripts |
 | `.borgo/ssr-segments.json` | as trusted as the build output beside it | module source the render process evaluates |
 | The installed `react`, `react-dom`, `oxc-parser` | trusted dependencies | the boot check, the extracted scripts, the parser |
-| Environment (`BORGO_SSR`, `BORGO_SSR_STATIC`, `BORGO_ENGINE`, `BORGO_SSR_STATS`) | the operator | which renderer and which of its modes; a file path written to |
+| Environment (`BORGO_SSR`, `BORGO_SSR_STATIC`, `BORGO_ENGINE`, `BORGO_SSR_STATS`), `--intarsio`, `"borgo"` in `package.json`, `.borgo/engine.json` | the operator and whoever writes the build | which renderer and which of its modes; a file path written to. Never a request: the choice is made before the server listens. `.borgo/engine.json` is read as data, with a closed list of keys and values, and anything else in it stops the start (`BORGO_E2007`); it is outside `public/`, so no browser is served it |
 
 ## Input by input
 
@@ -351,8 +351,7 @@ with a `javascript:` value (React replaces the URL only under the camel-cased
 names it knows). It is not done in 2.0, for three reasons that a decision
 should weigh:
 
-- it would protect only what the renderer writes. `borgo dev`,
-  `BORGO_SSR=react`, a page handed back, and — above all — every render in
+- it would protect only what the renderer writes. `BORGO_SSR=react`, a page handed back, and — above all — every render in
   the browser go through React, which sets the same attribute with
   `setAttribute`. A filter on one of five paths is a difference between
   paths, not a defence;
@@ -1208,8 +1207,8 @@ dropped and so are its records: `layers.written` blanks them (`0`, the index
 kept), so the props of a component that is in no markup are not in
 `self.__b` (`boundaries-dom` and `boundaries-react` tests).
 
-**The same page under `react-dom/server`** (`boundaries-react.ts`): under
-`borgo dev`, with `BORGO_SSR=react`, while the renderer loads, when it is off
+**The same page under `react-dom/server`** (`boundaries-react.ts`): with
+`BORGO_SSR=react`, in the second drawing of `borgo dev`, while the renderer loads, when it is off
 and when it hands a page back, the tree `react-dom/server` is given has a
 stand-in for every server component (which calls it and walks what it
 returns) and for every client component of the table (which records it

@@ -357,6 +357,12 @@ let treeId = 1;
 let treeOverflow = "";
 let curBoundary = null;
 let curNode = null;
+// React's development build says in a failed boundary what failed, and where in the tree (borgo dev --intarsio, whose
+// pages are drawn against that build): the elements being drawn, each with the one around it. Not kept in production
+const DEV = typeof React.captureOwnerStack === "function";
+let path = null; // { up, type }
+// (a task is taken up again from the element that suspended, which steps in once more)
+const around1 = () => (path !== null && curNode !== null && curNode.type === path.type ? path.up : path);
 // hooks state
 // ---- layers (one engine for server components and client components)
 // 0 = classic: everything is hydrated (rounds 1-2). 1 = server layer: never hydrated, no text separators
@@ -720,7 +726,9 @@ function renderNode(node) {
     return;
   }
   if (t === "object" && node !== null && node.$$typeof === REACT_ELEMENT_TYPE && typeof node.type === "string") {
+    if (DEV) path = { up: path, type: node.type };
     renderHost(node.type, node.props);
+    if (DEV) path = path.up;
     return;
   }
   if (node == null || t === "boolean") return;
@@ -734,7 +742,7 @@ function renderNode(node) {
     else renderClient(node.props);
     return;
   }
-  const pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pOut = out, pLen = seg.chunks.length, pNotes = seg.notes.length, pLast = lastText, pLevel = level;
+  const pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pOut = out, pLen = seg.chunks.length, pNotes = seg.notes.length, pLast = lastText, pLevel = level, pPath = path;
   try {
     renderDestructive(node);
     return;
@@ -756,6 +764,7 @@ function renderNode(node) {
     if (wire !== null) level = pLevel;
     if (thrown !== null && typeof thrown === "object" && typeof thrown.then === "function" && !(thrown instanceof Unsupported)) {
       spawn(thrown, ts);
+      path = pPath;
       fmt = pFmt; treeId = pId; treeOverflow = pOv;
       switchTo(pCtx);
       return;
@@ -772,7 +781,7 @@ function spawn(thenable, ts) {
   out = "";
   lastText = false;
   // (nest: the elements open around it now, for a development server's layers.nest - see renderHost)
-  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, waiting, deep, holdId, holdOv, nest: req.nest === null ? null : req.nest.open(), wire, level };
+  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, waiting, deep, holdId, holdOv, nest: req.nest === null ? null : req.nest.open(), wire, level, path: DEV ? around1() : null };
   if (curBoundary !== null) curBoundary.pending++;
   else req.pendingRoot++;
   req.pendingAll++;
@@ -805,8 +814,10 @@ function renderDestructive(node) {
   const tt = node.$$typeof;
   if (tt === REACT_ELEMENT_TYPE) {
     const type = node.type;
+    if (DEV) path = { up: path, type };
     if (typeof type === "string") renderHost(type, node.props);
     else renderComponent(node, type, node.props);
+    if (DEV) path = path.up;
     return;
   }
   // React's own error, in react-dom/server's words: it throws on a portal too, so there is no page to hand back,
@@ -1688,8 +1699,28 @@ function logError(error) {
   const d = req.onError(error, { componentStack: "" });
   return d != null && typeof d === "string" ? d : undefined;
 }
+// ...and what React's development build writes with it: the message, and the two stacks, of the error and of the
+// components. A component's place in its file is said where the error's own stack passed through it, which is the one
+// that threw. React finds the others' by calling each of them once more, outside a render: not done here
+function frame(type, stack) {
+  if (typeof type === "object" && type !== null) type = type.$$typeof === REACT_MEMO_TYPE ? type.type : type.$$typeof === REACT_FORWARD_REF_TYPE ? type.render : type.$$typeof === REACT_LAZY_TYPE ? "Lazy" : "";
+  const name = typeof type === "string" ? type : typeof type === "function" ? type.displayName || type.name : type === REACT_SUSPENSE_TYPE ? "Suspense" : "";
+  if (!name) return "";
+  const line = typeof type === "function" && typeof stack === "string" ? stack.split("\n").find((one) => one.startsWith("    at " + name + " (")) : undefined;
+  return "\n" + (line || "    at " + name + " (<anonymous>)");
+}
+const SWITCHED = "Switched to client rendering because the server rendering errored:\n\n";
+function blame(error, at) {
+  const real = error instanceof Error;
+  let message, components = "";
+  try {
+    message = real ? String(error.message) : typeof error === "object" && error !== null ? (Array.isArray(error) ? "[...]" : "{" + Object.keys(error).join(", ") + "}") : String(error);
+    for (; at !== null; at = at.up) components += frame(at.type, real ? error.stack : null);
+  } catch { message ??= "an error that cannot be read"; }
+  return { msg: SWITCHED + message, stck: real ? SWITCHED + String(error.stack) : "", cstck: components };
+}
 function renderSuspense(props) {
-  const pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary, pHold = holdId, pHoldOv = holdOv, pLevel = level;
+  const pPath = path, pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary, pHold = holdId, pHoldOv = holdOv, pLevel = level;
   // A Suspense a server component wrote, on a page whose boundaries are one tree in the browser (layers.place):
   // it is in that tree too when a boundary stands in it, so that a client component under it that waits later
   // shows this fallback and hides this content, as React does - and when it stands among nodes React is told of
@@ -1698,7 +1729,7 @@ function renderSuspense(props) {
   // is a slot of that tree (sk). What says so in the document is written when the Suspense is, once it is known
   // whether a boundary stands in it (flushBoundary): any other is written as it always was
   const rn = layer === 1 && req.place !== null && !req.nav ? req.place() : 0;
-  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: false, rn, sk: 0, rt: req.tk, mk: false, within: inSlot, waits: props.fallback, at: null, among: (pFmt.scope & 4) !== 0 };
+  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: false, rn, sk: 0, rt: req.tk, mk: false, within: inSlot, waits: props.fallback, why: null, at: null, among: (pFmt.scope & 4) !== 0 };
   if (wire !== null) { wireOpen(1); row = 0; }
   if (rn !== 0) b.at = here(scoped(pFmt, pFmt.scope | 12));
   const content = newSeg(false, false);
@@ -1720,6 +1751,8 @@ function renderSuspense(props) {
     renderNode(props.children);
     content.chunks.push(out);
   } catch (x) {
+    const at = path;
+    path = pPath;
     seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv; holdId = pHold; holdOv = pHoldOv;
     switchTo(pCtx);
     thenState = null; pendingThenState = null; rendering = false;
@@ -1729,6 +1762,7 @@ function renderSuspense(props) {
     b.status = B_ERRORED;
     out = "";
     b.digest = logError(x);
+    if (DEV) b.why = blame(x, at);
     errored = true;
   }
   b.content = content;
@@ -1752,7 +1786,9 @@ function renderSuspense(props) {
   const fb = newSeg(false, false);
   seg = fb;
   fmt = scoped(pFmt, pFmt.scope | 12);
+  if (DEV) path = { up: pPath, type: "Suspense Fallback" };
   renderNode(props.fallback);
+  path = pPath;
   fb.chunks.push(out);
   b.fallback = fb;
   if (wire !== null) level = pLevel;
@@ -2872,7 +2908,9 @@ function flushHeld(b, part) {
 function flushBoundary(b) {
   const among = b.rn !== 0 && !b.nav && (b.within || held);
   if (b.status === B_ERRORED) {
-    const failed = "<!--$!--><template" + (b.digest != null ? ' data-dgst="' + esc(b.digest) + '"' : "") + "></template>";
+    let said = b.digest != null ? ' data-dgst="' + esc(b.digest) + '"' : "";
+    if (b.why !== null) for (const k in b.why) if (b.why[k]) said += " data-" + k + '="' + esc(b.why[k]) + '"';
+    const failed = "<!--$!--><template" + said + "></template>";
     if (among) return "<!--~r" + b.rn + b.rt + "-->" + failed + flushHeld(b, b.fallback) + "<!--/$--><!--~/r" + b.rn + b.rt + "-->";
     return failed + (b.nav ? "" : flushSeg(b.fallback)) + "<!--/$-->";
   }
@@ -2934,7 +2972,7 @@ function flushLate(r) {
   // one flush of everything that completed since the last one, in Fizz's order
   let body = "";
   for (const b of r.erroredQueue) {
-    body += r.script + ">" + (r.sentRX ? '$RX("' : RX_FN) + r.idPrefix + "B:" + b.id.toString(16) + '"' + (b.digest != null ? "," + jsString(b.digest) : "") + ")</script>";
+    body += r.script + ">" + (r.sentRX ? '$RX("' : RX_FN) + r.idPrefix + "B:" + b.id.toString(16) + '"' + (b.digest != null ? "," + jsString(b.digest) : b.why !== null ? ",null" : "") + (b.why !== null ? [b.why.msg, b.why.stck || null, b.why.cstck || null].map((one) => "," + jsString(one)).join("").replace(/(,null)+$/, "") : "") + ")</script>";
     r.sentRX = true;
   }
   r.erroredQueue.length = 0;
@@ -2960,7 +2998,7 @@ function withState(r, fn) {
   if (als && als.ambient() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours
   const prevH = Internals.H, prevD = DOMInternals.d;
-  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sDeep = deep, sBase = base, sHold = holdId, sHoldOv = holdOv, sWire = wire, sLevel = level, sKeyed = keyed, sTaking = taking;
+  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sDeep = deep, sBase = base, sHold = holdId, sHoldOv = holdOv, sWire = wire, sLevel = level, sKeyed = keyed, sTaking = taking, sPath = path;
   if (r.wire !== null || wire !== null) { wire = r.wire; level = 1; keyed = null; taking = false; row = 0; }
   Internals.H = Dispatcher;
   HintDispatcher.f = prevD.f;
@@ -2974,6 +3012,7 @@ function withState(r, fn) {
     Internals.H = prevH;
     DOMInternals.d = prevD;
     rendering = false; tracked = null; thenState = null; pendingThenState = null;
+    path = sPath;
     allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; waiting = sUn; deep = sDeep; base = sBase; holdId = sHold; holdOv = sHoldOv; if (r.wire !== null || sWire !== null) { wire = sWire; level = sLevel; keyed = sKeyed; taking = sTaking; }
   }
 }
@@ -2986,11 +3025,12 @@ function pingTask(r, task) {
   // everything an app keeps in an AsyncLocalStorage would be the other visitor's
   if (r.pinged.length === 1) queueMicrotask(() => { if (!r.dead) r.home(performWork, r); });
 }
-function failBoundary(r, b, error) {
+function failBoundary(r, b, error, at) {
   if (b.status !== B_PENDING) return;
   b.status = B_ERRORED;
   if (b.blocking) { b.blocking = false; r.blockers--; }
   b.digest = logError(error);
+  if (DEV) b.why = blame(error, at);
   if (b.flushed) {
     r.flushedPending--;
     r.erroredQueue.push(b);
@@ -3022,6 +3062,7 @@ function runTask(r, task) {
   pendingThenState = task.ts;
   pendingThenNode = task.node;
   curNode = task.node;
+  path = task.path;
   if (r.wire !== null) { wire = task.wire; level = task.level; keyed = task.node; taking = false; row = 0; }
   if (task.nest) r.nest.resume(task.nest);
   try {
@@ -3040,6 +3081,7 @@ function runTask(r, task) {
       }
     } else r.pendingRoot--;
   } catch (x) {
+    const at = path;
     let thrown = x;
     let ts = null;
     if (x === SUSPENSE_EX) {
@@ -3054,7 +3096,7 @@ function runTask(r, task) {
       // threw and what surrounded it - as React does, whose task carries the last node it entered. The node it
       // was first suspended on may be several steps back (a promise that resolved to <A />, an async A that
       // returned a promise of its own): retried from there, A would be called again at every ping, for ever.
-      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.waiting = waiting; task.deep = deep; task.holdId = holdId; task.holdOv = holdOv; task.wire = wire; task.level = level;
+      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.waiting = waiting; task.deep = deep; task.holdId = holdId; task.holdOv = holdOv; task.wire = wire; task.level = level; task.path = DEV ? around1() : null;
     }
     switchTo(null);
     if (again) {
@@ -3080,7 +3122,7 @@ function runTask(r, task) {
     // A refusal after the shell: the page cannot be handed back any more. Its boundary is left to the client, which
     // renders it (the caller is told through onRefused and sends the route's next requests to react-dom/server). A page
     // with no client code never gets here: it is not streamed at all (noClient, in renderToHtml).
-    if (b !== null && (r.shellSent || !(thrown instanceof Unsupported))) failBoundary(r, b, thrown);
+    if (b !== null && (r.shellSent || !(thrown instanceof Unsupported))) failBoundary(r, b, thrown, at);
     else r.fatal = { error: thrown };
   }
 }
@@ -3257,6 +3299,7 @@ function renderToHtml(element, options) {
     holdOv = "";
     curBoundary = null;
     curNode = null;
+    path = null;
     renderNode(element);
     root.chunks.push(out);
     if (r.pendingAll === 0) renderWaits(r);

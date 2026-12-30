@@ -1,0 +1,76 @@
+# What this Bun has in the places something can be written, sent or started from, and is NOT taken away in the process
+# of the second drawing (src/drawing-seal.ts): somebody looked at each name and found that it only reads, only counts,
+# or stays inside the process. Read by second-drawing.test.ts, which goes red when a Bun brings a name that is neither
+# here nor taken away. Look at what the new one does: if it can change, send or start anything, it goes in the seal.
+# "place: names". "x#" is what an instance of x has.
+#
+# Named, because they are not harmless:
+#   Bun fetch                      cannot be written. A proxy at port 0 holds it, and `Bun` in a file is another
+#   Bun WebView, ModuleGraph       cannot be written. As above; what is imported from "bun" has methods that do nothing
+#   process dlopen, loadExtension  code of the machine: docs/intarsio.md says that it is not held
+#   net/tls/http Server, Socket    can be made: listen and connect are taken from what they are
+#   http.Agent                     asks net and tls for its connections
+#   process setuid and the like    are of the process itself, on Linux and macOS
+#   Bun.build, Bun.file, mmap      are taken away in part: for an output, for S3, for a map others share
+
+modules: _http_common _http_incoming _http_outgoing _stream_duplex _stream_passthrough _stream_readable _stream_transform _stream_wrap _stream_writable _tls_common assert assert/strict async_hooks buffer bun:test bun console constants crypto diagnostics_channel domain events path path/posix path/win32 perf_hooks punycode querystring readline readline/promises stream stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tty url util util/types zlib
+Bun: Archive ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FFI FileSystemRouter Glob Image JSON5 JSONC JSONL MD4 MD5 ModuleGraph SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 TOML Transpiler WebView XML YAML allocUnsafe argv color concatArrayBuffers deepEquals deepMatch deflateSync diff dns embeddedFiles env escapeHTML fetch fileURLToPath gc generateHeapSnapshot gunzipSync gzipSync hash indexOfLine inflateSync inspect jest markdown nanoseconds password pathToFileURL peek plugin randomUUIDv5 randomUUIDv7 readableStreamToArray readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableStreamToFormData readableStreamToJSON readableStreamToText registerMacro resolve resolveSync semver sha shrink sleep sleepSync sliceAnsi stderr stdin stdout stringWidth stripANSI unsafe which wrapAnsi zstdCompress zstdCompressSync zstdDecompress zstdDecompressSync
+Bun.dns: getCacheStats getServers setServers
+Bun.unsafe: arrayBufferToString gcAggressionLevel memoryFootprint mimallocDump setJITPolicy
+Bun.FFI: CString ptr read toArrayBuffer toBuffer viewSource
+Bun.file(): arrayBuffer bytes exists formData image json lastModified size slice stat stream text type
+globalThis: AbortController AbortSignal AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array BigUint64Array Blob Boolean BroadcastChannel Buffer BuildError BuildMessage Bun ByteLengthQueuingStrategy CloseEvent CompressionStream CountQueuingStrategy Crypto CryptoKey CustomEvent DOMException DataView Date DecompressionStream DisposableStack Error ErrorEvent EvalError Event EventTarget File FinalizationRegistry Float16Array Float32Array Float64Array FormData Function HTMLRewriter Headers Int16Array Int32Array Int8Array Intl Iterator JSON Map Math MessageChannel MessageEvent MessagePort Number Object Performance PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver PerformanceObserverEntryList PerformanceResourceTiming PerformanceServerTiming PerformanceTiming Promise Proxy RangeError ReadableByteStreamController ReadableStream ReadableStreamBYOBReader ReadableStreamBYOBRequest ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Reflect RegExp Request ResolveError ResolveMessage Response Set SharedArrayBuffer String SubtleCrypto SuppressedError Symbol SyntaxError Temporal TextDecoder TextDecoderStream TextEncoder TextEncoderStream TransformStream TransformStreamDefaultController TypeError URIError URL URLPattern URLSearchParams Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet WebAssembly WritableStream WritableStreamDefaultController WritableStreamDefaultWriter addEventListener alert atob btoa clearImmediate clearInterval clearTimeout confirm console crypto decodeURI decodeURIComponent dispatchEvent encodeURI encodeURIComponent escape eval global globalThis isFinite isNaN navigator parseFloat parseInt performance postMessage process prompt queueMicrotask removeEventListener reportError self setImmediate setInterval setTimeout structuredClone unescape
+process.report: getReport
+fs: Dir Dirent FileReadStream ReadStream Stats _toUnixTimestamp access accessSync close closeSync constants createReadStream exists existsSync fdatasync fdatasyncSync fstat fstatSync fsync fsyncSync glob globSync lstat lstatSync openAsBlob opendir opendirSync promises read readFile readFileSync readSync readdir readdirSync readlink readlinkSync readv readvSync realpath realpathSync stat statSync statfs statfsSync unwatchFile watch watchFile
+fs/promises: access close constants exists fdatasync fstat fsync glob lstat opendir read readFile readdir readlink readv realpath stat statfs watch
+bun:sqlite: SQLiteError Statement constants
+node:sqlite: Session Statement StatementSync constants
+net: BlockList Server Socket SocketAddress Stream _normalizeArgs _setSimultaneousAccepts createServer getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6 setDefaultAutoSelectFamily setDefaultAutoSelectFamilyAttemptTimeout
+tls: SecureContext Server TLSSocket checkServerIdentity convertALPNProtocols createSecureContext createServer getCACertificates getCiphers parseCertString rootCertificates setDefaultCACertificates
+http: Agent CloseEvent IncomingMessage METHODS MessageEvent OutgoingMessage STATUS_CODES Server ServerResponse _connectionListener createServer globalAgent setGlobalProxyFromEnv setMaxIdleHTTPParsers validateHeaderName validateHeaderValue
+https: Agent Server createServer globalAgent
+http2: Http2ServerRequest Http2ServerResponse constants getDefaultSettings getPackedSettings getUnpackedSettings
+dns: Resolver getDefaultResultOrder getServers promises setDefaultResultOrder setServers
+dns/promises: Resolver getDefaultResultOrder getServers setDefaultResultOrder setServers
+cluster: _events disconnect settings setupMaster setupPrimary workers
+worker_threads: BroadcastChannel MessageChannel MessagePort getEnvironmentData isMarkedAsUntransferable markAsUncloneable markAsUntransferable moveMessagePortToContext postMessageToThread receiveMessageOnPort resourceLimits setEnvironmentData
+inspector: Session close console url waitForDebugger
+inspector/promises: Session close console url waitForDebugger
+v8: DefaultDeserializer DefaultSerializer Deserializer GCProfiler Serializer cachedDataVersionTag deserialize getCppHeapStatistics getHeapCodeStatistics getHeapSnapshot getHeapSpaceStatistics getHeapStatistics isStringOneByteRepresentation promiseHooks serialize setFlagsFromString startupSnapshot stopCoverage takeCoverage
+os: arch availableParallelism constants cpus endianness freemem getPriority homedir hostname loadavg machine networkInterfaces platform release tmpdir totalmem type uptime userInfo version
+undici: CloseEvent DecoratorHandler ErrorEvent File FileReader FormData Headers MessageEvent MockAgent MockClient MockPool RedirectHandler Request Response RetryHandler caches createRedirectInterceptor default deleteCookie errors getCookies getGlobalDispatcher getGlobalOrigin getSetCookies interceptors mockErrors parseMIMEType serializeAMimeType setCookie setGlobalDispatcher setGlobalOrigin util
+ws: Receiver Sender extension subprotocol
+node-fetch: AbortError Blob FetchBaseError FetchError File FormData Headers Request Response blobFrom blobFromSync fileFrom fileFromSync isRedirect
+bun:ffi: CString FFIType ptr read toArrayBuffer toBuffer viewSource
+bun:jsc: bytecodeOrderStats callerSourceOrigin codeCoverageForFile describe describeArray deserialize drainMicrotasks edenGC estimateShallowMemoryUsageOf fullGC gcAndSweep generateHeapSnapshotForDebugging getProtectedObjects getRandomSeed heapSize heapStats isRope jscDescribe jscDescribeArray memoryUsage noFTL noInline noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation percentAvailableMemoryInUse profile releaseWeakRefs reoptimizationRetryCount samplingProfilerStackTraces serialize setRandomSeed setTimeZone setTimezone totalCompileTime
+trace_events: getEnabledCategories
+repl: Recoverable _builtinLibs builtinModules isValidSyntax writer
+vm: Module Script SourceTextModule SyntheticModule compileFunction constants createContext createScript isContext measureMemory runInContext runInNewContext runInThisContext
+module: Module SourceMap _cache _debug _extensions _findPath _initPaths _load _nodeModulePaths _pathCache _preloadModules _resolveFilename _resolveLookupPaths _stat builtinModules constants createRequire findSourceMap getCompileCacheDir globalPaths isBuiltin register runMain syncBuiltinESMExports wrap wrapper
+_tls_wrap: Server TLSSocket createServer
+_http_server: Server ServerResponse _connectionListener httpServerPreClose setupConnectionsTracking storeHTTPOptions
+_http_agent: Agent globalAgent shouldUseEnvProxy
+process: getegid geteuid getgid getgroups getuid initgroups setegid seteuid setgid setgroups setuid _debugEnd _fatalException _getActiveHandles _getActiveRequests _linkedBinding _preload_modules _rawDebug _startProfilerIdleNotifier _stopProfilerIdleNotifier _tickCallback abort allowedNodeEnvironmentFlags argv assert availableMemory binding chdir config constrainedMemory cpuUsage cwd dlopen emitWarning execArgv exit features finalization getActiveResourcesInfo getBuiltinModule hasUncaughtExceptionCaptureCallback hrtime loadEnvFile memoryUsage moduleLoadList nextTick openStdin reallyExit ref release report resourceUsage setSourceMapsEnabled setUncaughtExceptionCaptureCallback stderr stdin stdout threadCpuUsage umask unref uptime versions
+Bun.Archive#: blob bytes files
+Bun.Image: clipboardChangeCount fromClipboard hasClipboardImage
+Bun.Image#: avif blob buffer bytes dataurl flip flop heic height jpeg metadata modulate placeholder png resize rotate toBase64 toBuffer webp width
+Bun.ModuleGraph#: dispose
+Bun.WebView: closeAll
+Bun.WebView#: click close goBack goForward press reload resize screenshot scroll scrollTo type
+Bun.Transpiler#: scan scanImports transform transformSync
+Bun.FileSystemRouter#: assetPrefix match origin reload routes style
+bun:sqlite.Database: deserialize setCustomSQLite
+bun:sqlite.Database#: aggregate clearQueryCache close fileControl function handle inTransaction loadExtension onDelete onInsert onUpdate serialize
+bun:sqlite.Statement#: as columnNames columnTypes declaredTypes finalize isFinalized native paramsCount reader readonly safeIntegers toJSON toString
+node:sqlite.DatabaseSync#: aggregate applyChangeset close createSession createTagStore deserialize enableDefensive enableLoadExtension function loadExtension location serialize setAuthorizer
+node:sqlite.StatementSync#: all close columns get iterate run setAllowBareNamedParameters setAllowUnknownNamedParameters setReadBigInts setReturnArrays
+net.Socket#: _destroy _final _getpeername _getsockname _onTimeout _read _reset _unrefTimer _write _writeGeneric _writev address destroySoon end getTypeOfService pause read ref resetAndDestroy resume setKeepAlive setNoDelay setTimeout setTypeOfService unref
+net.Server#: _emitCloseIfDrained address close getConnections getsockname ref unref
+tls.Server#: getTicketKeys setTicketKeys
+tls.TLSSocket#: _destroySSL _emitTLSError _final _releaseControl _start _tlsError disableRenegotiation enableTrace exportKeyingMaterial getCertificate getCipher getEphemeralKeyInfo getFinished getPeerCertificate getPeerFinished getPeerX509Certificate getProtocol getSession getSharedSigalgs getTLSTicket getX509Certificate isSessionReused renegotiate setKeyCert setMaxSendFragment setServername setSession ssl
+http.Server#: _emitCloseIfDrained address close closeAllConnections closeIdleConnections getConnections ref setTimeout unref
+http.Agent#: addRequest createConnection createSocket destroy getName keepSocketAlive removeSocket reuseSocket
+https.Server#: _emitCloseIfDrained addContext address close closeAllConnections closeIdleConnections getConnections getTicketKeys ref setSecureContext setTicketKeys setTimeout unref
+https.Agent#: _cacheSession _evictSession _getSession createConnection getName
+module.Module: Module SourceMap _cache _debug _extensions _findPath _initPaths _load _nodeModulePaths _pathCache _preloadModules _resolveFilename _resolveLookupPaths _stat builtinModules constants createRequire findSourceMap getCompileCacheDir globalPaths isBuiltin register runMain syncBuiltinESMExports wrap wrapper
+module.Module#: _compile require

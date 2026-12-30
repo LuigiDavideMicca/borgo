@@ -16,7 +16,8 @@ import {
 import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
-import { ssrMistake } from "./ssr-string/switches";
+import { askedWords, followBuild, type Asked } from "./engine-record";
+import { holdEngine, INTARSIO_FLAG } from "./ssr-string/switches";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
 import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build";
 
@@ -41,18 +42,8 @@ const badArg = exportArgs?.ok === false ? exportArgs.reason : unknownArg(command
 if (badArg) {
   console.log(`\n  ${banner(command)}\n`);
   console.log(`  ${c.red(g.err)} ${badArg}`);
-  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : command === "start" ? " [--front|--render]" : ""} [--tailwind]\n`);
+  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : command === "start" ? " [--front|--render]" : ""}${["dev", "build", "export"].includes(command!) ? ` [${INTARSIO_FLAG}]` : ""} [--tailwind]\n`);
   process.exit(1);
-}
-
-// BORGO_SSR names a renderer or is a mistake: a build or a start that guessed would run with another renderer
-// than the one somebody wrote down
-if (command === "build" || command === "start") {
-  const mistake = ssrMistake(process.env);
-  if (mistake) {
-    console.error(`\n  ${banner(command)}\n\n  ${c.red(g.err)} ${mistake}\n`);
-    process.exit(1);
-  }
 }
 
 const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} kB`;
@@ -98,6 +89,18 @@ if ((command === "build" || command === "export" || command === "mirror") && !pr
     process.exit(await child.exited);
   }
 }
+
+// the engine of the app, held before anything that asks for it is imported. A mistake stops the command: one that
+// guessed would run with another engine than the one somebody wrote down
+function holdOrStop(found: Asked): void {
+  if ("words" in found) {
+    if (found.said) console.error(`  ${c.yellow("!")} ${found.said}`);
+    return holdEngine(found.words);
+  }
+  console.error(`\n  ${banner(command)}\n\n  ${c.red(g.err)} ${found.mistake}\n`);
+  process.exit(1);
+}
+if (command === "dev" || command === "build" || command === "export") holdOrStop(askedWords(process.argv));
 
 switch (command) {
   case "dev": {
@@ -381,12 +384,15 @@ switch (command) {
     if (rebuildWhy) {
       console.log(`  ${c.terracotta(g.change)} ${rebuildWhy} ${c.dim("- rebuilding for production")}`);
       const rebuildStarted = performance.now();
+      holdOrStop(askedWords(process.argv));
       await build();
       console.log(`  ${c.sage(g.ok)} built in ${c.bold(fmtMs(performance.now() - rebuildStarted))}`);
     } else {
       const { restampBuiltWorker } = await import("./pwa");
       restampBuiltWorker();
     }
+    // the build is there: this process, and each render process beside it, is what that one was made for
+    holdOrStop(followBuild(process.argv));
 
     let reloads: (server: import("bun").Server<unknown>) => Promise<void> = async () => {
       const { APART, refuseReloads } = await import("./reload");
@@ -421,7 +427,7 @@ switch (command) {
       // handed socket nor the descriptor, which is pointed at nothing in it
       const notTheFront = keptFromOthers(process.env);
       const startRender = (port: number, ofBoot: number, more: { flags?: string[]; env?: Record<string, string>; ipc?: (said: unknown) => void } = {}) => {
-        const child = Bun.spawn([process.execPath, ...(more.flags ?? []), join(import.meta.dir, "render-process.ts")], {
+        const child = Bun.spawn([process.execPath, ...(more.flags ?? []), join(import.meta.dir, "render-process.ts"), ...process.argv.filter((arg) => arg === INTARSIO_FLAG)], {
           stdout: "inherit",
           stderr: "inherit",
           windowsHide: true,

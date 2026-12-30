@@ -597,7 +597,7 @@ New in 2.0: [mutations from the browser](mutations.md). An entry of its own, so 
 
 ### `borgo-framework/keep`
 
-New in 2.0, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of `BORGO_ENGINE=2`: a component whose output is kept and used again, and one that is drawn for each visitor on a page that is kept. [Kept components and live parts](kept-components.md) is the guide; the rule and its limits are in [the design note](design/component-cache.md). Refused in what a browser is sent ([`BORGO_E4212`](errors.md#borgo_e4212)).
+New in 2.0, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of [Intarsio](intarsio.md) (`BORGO_ENGINE=2`): a component whose output is kept and used again, and one that is drawn for each visitor on a page that is kept. [Kept components and live parts](kept-components.md) is the guide; the rule and its limits are in [the design note](design/component-cache.md). Refused in what a browser is sent ([`BORGO_E4212`](errors.md#borgo_e4212)).
 
 | Export | What it is for | Stability |
 | --- | --- | --- |
@@ -989,9 +989,9 @@ Run from an app root — the directory holding `pages/`.
 
 | Command | What it does | Stability |
 | --- | --- | --- |
-| `borgo dev` | Starts both servers, watches, fast-refreshes. | stable |
+| `borgo dev` | Starts both servers, watches, fast-refreshes. `--intarsio`, new in 2.0 and taken by `build`, `export` and `check` too: pages are drawn by [Intarsio](intarsio.md#turn-it-on), borgo's own engine. | stable |
 | `borgo build` | Runs `borgogen`, builds client assets into `public/assets/`, compiles the Go binary into `dist/`. | stable |
-| `borgo start` | Runs from build output, supervising both processes. Rebuilds automatically if `public/assets` holds a dev build. Re-execs itself once with `BUN_CONFIG_MAX_HTTP_REQUESTS=16384` and `NODE_ENV=production` when either is unset, keeping a value that was given — the supervisor forwards signals and exits with the child's code. | stable |
+| `borgo start` | Runs from build output, supervising both processes. Since 2.0 pages are drawn by [the engine the build was made with](intarsio.md#a-start-follows-its-build); `--intarsio` is refused when that is another. Rebuilds automatically if `public/assets` holds a dev build. Re-execs itself once with `BUN_CONFIG_MAX_HTTP_REQUESTS=16384` and `NODE_ENV=production` when either is unset, keeping a value that was given — the supervisor forwards signals and exits with the child's code. | stable |
 | `borgo reload` | New in 2.0. Moves the `borgo start` that is serving this folder to the build on disk, [without a restart](deploy.md#a-new-build-without-a-restart). Pages only: a change in Go, or in the routes of `api/*.ts`, is refused with the reason. Exit `0` when the build is served, also when it already was; `1` when it is not. Takes no flags. | stable |
 | `borgo mirror` | New in 1.4. Runs `dist/api` alone as a [mirror](mirror.md) of the origin `BORGO_MIRROR_OF` names, without a render service; exits with its code. `cmd/borgo-mirror` is the same mirror with no app in it. | stable |
 | `borgo export` | Static site into `dist/site/`. New in 1.4: `--language <tag>`, the one language an app whose `i18n.ts` has `localePrefix: "never"` is exported in; such an app is refused without it, and any other app with it. | stable |
@@ -1087,6 +1087,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `islands/*.svelte`, `*.vue`, `*.solid.tsx` | New in 2.0. [Islands of another framework](adapter-islands.md), in an app whose `client.config.ts` lists their adapter. | provisional |
 | `client/*` | New in 1.4. Each `.ts`, `.tsx`, `.js`, `.jsx` or `.mjs` file directly inside is a [client entry](client-entries.md), named after the file: bundled by the build apart from the pages, minified, content-hashed under `/assets/`, its source map inline in dev, and written into the head of the pages that name it in `scripts`. A file starting with `_` or `.`, a `.d.ts` and a folder below are modules the entries import. A name the build cannot use, two files with one name, or a name starting with `client`, `islands-client` or `refresh` stops the build. | stable |
 | `client.config.ts` | New in 1.4. Exports `client = defineClient({ plugins, define, shared, islands })`, imported by the process that builds, at each build: the plugins and `define`s the entries of `client/` are bundled with ([plugins](client-entries.md#plugins-clientconfigts)). | stable |
+| `package.json`, `"borgo"` | New in 2.0. `{ engine?: "intarsio" \| "react", navigation?: boolean }`: [which engine draws the pages](intarsio.md#turn-it-on). Anything else under the key is refused. | stable |
 | `react-compiler.json` | New in 2.0. Turns [React Compiler](react-compiler.md) on for the functions it names: `{ compile?, memo? }`, each an object of files with a list of names. Without the file it is off. | provisional |
 | `api/*.go` | The Go API package. `api/borgo.gen.go` is generated; `*_test.go` is ignored by `borgogen`. | stable |
 | `api/middleware.go` | By convention, where `func Middleware(http.Handler) http.Handler` and an optional `var Matcher []string` live; borgogen finds them anywhere in package `api`. See [middleware and authorization](middleware-and-authorization.md#apimiddlewarego). | stable |

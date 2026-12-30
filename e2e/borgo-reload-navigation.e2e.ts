@@ -15,6 +15,7 @@ const env = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", P
 let dir = "";
 let server: ChildProcess | null = null;
 
+// the variables are the builds' alone: the server follows the build it serves, through each reload
 const run = (args: string[], more = {}) => {
   const done = spawnSync(args[0]!, args.slice(1), { cwd: dir, encoding: "utf8", windowsHide: true, timeout: 200_000, env: { ...env, ...more } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
@@ -50,7 +51,7 @@ test.beforeAll(async () => {
   run(["go", "mod", "tidy"]);
   run(["bun", cli, "build"]);
   const out = openSync(join(tmpdir(), `borgo-reload-nav-${process.pid}.log`), "a");
-  server = spawn("bun", [cli, "start"], { cwd: dir, windowsHide: true, stdio: ["ignore", out, out], env });
+  server = spawn("bun", [cli, "start"], { cwd: dir, windowsHide: true, stdio: ["ignore", out, out], env: { ...env, BORGO_ENGINE: undefined, BORGO_NAVIGATION: undefined } });
   await expect.poll(async () => existsSync(join(dir, ".borgo", "control")) && (await fetch(base + "/readyz").then((r) => r.status, () => 0)), { timeout: 60_000 }).toBe(200);
 });
 

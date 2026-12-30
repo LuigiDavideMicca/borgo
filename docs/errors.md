@@ -50,6 +50,18 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 `BORGO_SSR` is set to something that names no renderer, and `borgo build` and `borgo start` stop rather than pick one. `BORGO_SSR=borgo` asks for borgo's own page renderer, which is opt-in; `BORGO_SSR=react`, or no variable at all, is `react-dom/server` for every page, as in 1.x. The value `string` of the previews is spelled `borgo`. [The page renderer](performance.md#the-page-renderer).
 
+## BORGO_E2005
+
+`"borgo"` in `package.json` says something that is not a setting: another key than `engine` and `navigation`, an engine that is neither `"intarsio"` nor `"react"`, or `"navigation": true` without `"engine": "intarsio"`. The message names what was found. Write `"borgo": { "engine": "intarsio" }`, with `"navigation": true` beside it if you want it, or take the key out. [Turning Intarsio on](intarsio.md#turn-it-on).
+
+## BORGO_E2006
+
+`borgo start` was told of another engine than the one its build was made with: a variable that says something else, or `--intarsio` on a build made without it. A start follows its build, so it needs neither. Take the variable the message names out of the environment of `borgo start`, or run `borgo build` with it. One variable is not refused: `BORGO_SSR=react` starts a build of Intarsio's with `react-dom`'s pages, [without building again](intarsio.md#back-to-react-dom). [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
+
+## BORGO_E2007
+
+`.borgo/engine.json` is damaged, or it is missing from a build that had it: `borgo build` writes there which engine it was made with, and `borgo start` does not guess when it cannot read it. Run `borgo build` again. If the file came with an image or a copy, copy the whole of `.borgo/` from one build. A build made by a pre-release of 2.0 has no such file: build again. [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
+
 ## BORGO_E2101
 
 `borgo.Keep` was given a pattern that names no topic a history can be kept for: empty, `*` alone - every topic of the app, the ones written for one person among them - a star that is not the last character, or a start no topic can have (a comma, padding, more than 128 characters, bytes that are not UTF-8). A pattern is a topic, or the start of one followed by one star: `"feed"`, `"room:*"`. The process stops where `Keep` is called. [Realtime](realtime.md#a-topic-that-can-be-resumed).
@@ -316,7 +328,7 @@ A line of `borgo dev`, once per component and page, not a failure. A client comp
 
 ## BORGO_E4154
 
-A line of the server's log, once per page and reason, not a failure. A page with `"use client"` boundaries was rendered by `react-dom/server` where the page renderer was asked for: the renderer is off (`BORGO_E4201`), the page uses something it does not take (`BORGO_E4202` names it), `BORGO_SSR=react` is set, or the server was started without `BORGO_ENGINE=2` on a build made with it (the line then says `BORGO_SSR=react` too: it is what an unset variable means). The page is the same page — the same markup, the same props sent, every boundary answers — and the browser hydrates it as it does a page of the page renderer; what is lost is the speed of that renderer. Not printed under `borgo dev`, where every page is rendered this way, nor for the first pages of a process, rendered while the page renderer loads. `BORGO_SSR_STATS` counts it per route as `handedBack`. [Client navigation](client-navigation.md#one-page-whatever-renders-it).
+A line of the server's log, once per page and reason, not a failure. A page with `"use client"` boundaries was rendered by `react-dom/server` where the page renderer was asked for: the renderer is off (`BORGO_E4201`), the page uses something it does not take (`BORGO_E4202` names it), `BORGO_SSR=react` is set, or the server was started without `BORGO_ENGINE=2` on a build made with it (the line then says `BORGO_SSR=react` too: it is what an unset variable means). The page is the same page — the same markup, the same props sent, every boundary answers — and the browser hydrates it as it does a page of the page renderer; what is lost is the speed of that renderer. Not printed under `borgo dev` unless it draws with [Intarsio](intarsio.md), nor for the first pages of a process, rendered while the page renderer loads. `BORGO_SSR_STATS` counts it per route as `handedBack`. [Client navigation](client-navigation.md#one-page-whatever-renders-it).
 
 ## BORGO_E4155
 
@@ -417,6 +429,10 @@ A module that reaches a browser bundle imports `borgo-framework/keep`: a page th
 ## BORGO_E4213
 
 Something asked whose page is being drawn - `can()` or `usePermissions()` of [`borgo-framework/permissions`](permissions.md), a component made with `keep()` - where borgo cannot tell, and an answer could be another visitor's. It is refused instead. Borgo can tell in a page it draws, and in code that is in no React render: a guard, a loader, an action, an api route. The message says which of these it is.
+
+## BORGO_E4220
+
+`borgo dev` with [Intarsio](intarsio.md): the page Intarsio drew is not the page `react-dom` draws, and the two must be the same. The line names the page and the place, and shows both sides. This is a fault of borgo's and not of your page: please report it, with the component. Until it is put right, `BORGO_SSR=react` draws the app's pages with `react-dom`. The flag `--intarsio` is heard before the variable, so leave the flag out. Said once per place, until you save a file. Not said of a component that gives something else each time it runs, such as the hour. `BORGO_DEV_COMPARE=0` turns the comparison off. [The second drawing](intarsio.md#the-second-drawing).
 
 - **A render your code starts itself**, for an e-mail or a fragment: any stream or prerender of `react-dom`, `renderToString` of `react-dom/server.node`, a renderer of a package. It is no page of borgo's, and one that waits may go on in the request of somebody else. Ask before it, and pass the answer as a prop: `const may = await can("tasks.delete", id)`, then `renderToReadableStream(<Mail may={may} />)`. The `can` a loader is given, or `usePermissions()` of the page, may be passed itself: it is that request's wherever it is called. A render in which nothing asks is as it was, in a component, a loader, an action or an api route. `renderToString` of `react-dom/server` is over before it returns, belongs to whoever calls it, and may ask.
 - **A React that borgo cannot follow**: at start borgo draws a small page with `react-dom/server` that waits and is gone on with from elsewhere, and looks whether it can still tell whose it is. If it cannot, an app that imports `borgo-framework/permissions` or `borgo-framework/keep` does not start, and the message names the version of React. In one that imports them later, when it is already running, each question is refused, and so is every page that exports `hydrate = false` and that `react-dom/server` would draw. Use the version of React that `borgo-framework` names in its `package.json`.

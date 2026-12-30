@@ -428,6 +428,12 @@ describe("renderPage: nonce and csp", () => {
     expect(res.headers.get("Content-Security-Policy")).toContain("'nonce-t1'");
   });
 
+  test("dev: under a policy of nonces, the reload client of a zero-js page has the page's", async () => {
+    const res = await render(opts({ security: createSecurity(true, { csp: "script-src {nonce}" }) }, true), { route: route({ hydrate: false }) });
+    const nonce = /'nonce-([^']+)'/.exec(res.headers.get("Content-Security-Policy")!)![1];
+    expect(await res.text()).toContain(`<script nonce="${nonce}">window.__BORGO_DEV__=`);
+  });
+
   test("the same nonce is handed to react for its own inline scripts", async () => {
     let given: string | undefined;
     await render(
@@ -843,8 +849,9 @@ describe("prepareShell", () => {
 
   test("dev wires the reload client into zero-js tails and flags the state", () => {
     const s = prepareShell(SHELL, true);
-    expect(s.zeroJsEnd.plain).toContain(DEV_INLINE_CLIENT);
-    expect(s.zeroJsEnd.islands).toContain(DEV_INLINE_CLIENT);
+    const client = DEV_INLINE_CLIENT.replace("<script>", `<script${NONCE_SLOT}>`);
+    expect(s.zeroJsEnd.plain).toContain(client);
+    expect(s.zeroJsEnd.islands).toContain(client);
     expect(s.stateTail).toBe(';window.__BORGO_TITLE__="Shell";window.__BORGO_DEV__=1</script>');
   });
 

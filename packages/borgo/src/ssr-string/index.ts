@@ -101,7 +101,7 @@ export function createStringSsr(
   React: typeof import("react"),
   ReactDOM: unknown,
   renderToReadableStream: Render,
-  options: { statsPrefix?: string; log?: (line: string) => void; now?: () => number } = {},
+  options: { statsPrefix?: string; waits?: () => boolean; log?: (line: string) => void; now?: () => number } = {},
 ): StringSsr {
   const log = options.log ?? ((line: string) => console.error(line));
   const now = options.now ?? Date.now;
@@ -231,14 +231,16 @@ export function createStringSsr(
               null,
               [h(Canary, { key: 1 }), h(Canary, { key: 2 })],
               h(React.Suspense, { fallback: "f" }, h("input", { defaultValue: '"', disabled: true })),
-              // a boundary that fails: react's development build writes its message here, the production build does not
+              // a boundary that fails: react's development build writes its message here, the production build does not, and the renderer as they do
               h(React.Suspense, { fallback: "e" }, h(Fails)),
             ),
           );
         const silent = { onError: () => {} };
         const ours = engine.renderToHtml(tree(), silent);
         const theirs = await new Response(await renderToReadableStream(tree(), silent)).text();
-        if (ours !== theirs) why = "its canary page differs from react-dom/server's";
+        // (React's development build writes the stacks of the error too, which are of whoever called the component)
+        const said = (html: string) => html.replace(/ data-c?stck="[^"]*"/g, "");
+        if (said(ours) !== said(theirs)) why = "its canary page differs from react-dom/server's";
       } catch (e) {
         why = "its canary page threw: " + ((e as Error)?.message ?? String(e));
       }
@@ -259,6 +261,7 @@ export function createStringSsr(
   };
   // The first render starts the boot and does not wait for it: that page, and the ones that arrive while the
   // renderer loads, are react-dom/server's. A timer, so that the page being answered goes out first.
+  // (options.waits: where a page is not one of many, it waits, and none is another renderer's than the rest)
   const warm = () => {
     booted ??= new Promise<void>((resolve) => setTimeout(() => void boot().then(resolve), 1));
   };
@@ -278,6 +281,7 @@ export function createStringSsr(
     return made.body(await renderToReadableStream(made.element, { ...init, identifierPrefix: "b" }));
   };
   async function render(element: unknown, init: Init, routeKey?: string): Promise<Rendered> {
+    if (!decided && options.waits?.()) await (booted ??= boot());
     if (!decided) {
       warm();
       warming++;
@@ -299,7 +303,7 @@ export function createStringSsr(
               c.close();
             },
           });
-          return Object.assign(body, { allReady: Promise.resolve() });
+          return Object.assign(body, { allReady: Promise.resolve(), own: () => true });
         }
         const { shell, rest } = await r;
         count(routeKey, "string");
@@ -327,7 +331,8 @@ export function createStringSsr(
             done();
           },
         });
-        return Object.assign(body, { allReady });
+        // (own: drawn here from its first part to its last. borgo dev draws such a page a second time: second-drawing.ts)
+        return Object.assign(body, { allReady, own: () => rest.refused === undefined });
       } catch (e) {
         if (!(e instanceof engine.Unsupported)) throw e;
         refuse(routeKey, (e as { reason: string }).reason, false);
@@ -357,7 +362,7 @@ export function createStringSsr(
 export function pageRenderer(React: typeof import("react"), ReactDOM: unknown, renderToReadableStream: Render): StringSsr | Render {
   const switches = rendererSwitches();
   if (switches.renderer !== "string") return renderToReadableStream;
-  return createStringSsr(React, ReactDOM, renderToReadableStream, { statsPrefix: switches.statsPrefix });
+  return createStringSsr(React, ReactDOM, renderToReadableStream, { statsPrefix: switches.statsPrefix, waits: () => rendererSwitches().waits });
 }
 
 // later: files loaded as written because their transform was not in the cache yet

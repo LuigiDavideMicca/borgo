@@ -29,7 +29,7 @@ export type DevSession = {
   stop: () => void;
 };
 
-export async function startDev(fixture: string, env: Record<string, string> = {}, prepare: (dir: string) => void = () => {}): Promise<DevSession> {
+export async function startDev(fixture: string, env: Record<string, string> = {}, prepare: (dir: string) => void = () => {}, flags: string[] = []): Promise<DevSession> {
   // under examples/tasks, as the other fixtures are run: its node_modules is the nearest
   const dir = mkdtempSync(join(repo, "examples", "tasks", `borgo-${fixture}-`));
   cpSync(join(repo, "e2e", "fixtures", fixture), dir, { recursive: true });
@@ -41,7 +41,7 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
   const base = `http://127.0.0.1:${port}`;
   let said = "";
   const run = (): ChildProcess => {
-  const child = spawn("bun", [join(repo, "packages", "borgo", "src", "cli.ts"), "dev"], {
+  const child = spawn("bun", [join(repo, "packages", "borgo", "src", "cli.ts"), "dev", ...flags], {
     cwd: dir,
     shell: process.platform === "win32",
     stdio: ["ignore", "pipe", "pipe"],
@@ -73,7 +73,7 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
     const deadline = Date.now() + 120_000;
     for (;;) {
       try {
-        if ((await fetch(base + "/", { signal: AbortSignal.timeout(2_000) })).ok) break;
+        if ((await fetch(base + "/", { signal: AbortSignal.timeout(2_000) })).status < 500) break;
       } catch {}
       if (Date.now() > deadline) {
         stop();

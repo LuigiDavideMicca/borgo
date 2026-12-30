@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { readNavigation } from "../src/navigation-build";
 import { SECRET } from "./fixtures/doors-app";
 import { navigationAppFiles } from "./fixtures/navigation-served-app";
@@ -318,6 +320,10 @@ describe.skipIf(!canServe)("without BORGO_NAVIGATION the address is a document's
     const some = Object.fromEntries(Object.entries(files).filter(([file]) => !/^pages\/(g|t|l|m|w|p|s|cdn|as|jar|docs|slotted|pub)\//.test(file)));
     const built = await buildApp(some, { BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" });
     try {
+      // (a start follows the record of its build: this one's says that it has no navigation)
+      const { recordText } = await import("../src/ssr-string/switches");
+      const words = JSON.parse(readFileSync(join(built.dir, ".borgo/engine.json"), "utf8"));
+      writeFileSync(join(built.dir, ".borgo/engine.json"), recordText({ ...words, BORGO_NAVIGATION: "" })!);
       const app = await startApp(built, { BORGO_NAVIGATION: undefined });
       try {
         const get = async (path: string, headers: Record<string, string> = {}) => {

@@ -41,7 +41,7 @@ describe("a go child is not handed the render half's switches", () => {
 // bun was 1.4.5 - nothing in borgo may ask PATH for a bun to run
 describe("the bun borgo runs is the bun that runs borgo", () => {
   test("borgo dev spawns the render service with process.execPath", () => {
-    expect(source("dev.ts")).toContain("Bun.spawn([process.execPath, serverEntry], {");
+    expect(source("dev.ts")).toContain("Bun.spawn([process.execPath, serverEntry,");
   });
 
   test("no source spawns a bun found on PATH", () => {

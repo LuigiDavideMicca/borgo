@@ -1,6 +1,6 @@
 # The app's environment, typed
 
-What this covers: declaring your application's environment variables once, having the boot refuse when they are missing or malformed, reading them typed, and the wall between what the server knows and what the browser may see. For borgo's *own* variables (`PORT`, `BORGO_*`, session settings) see the [environment reference](deploy.md#environment-reference) — those are validated by the framework with the same discipline, and [declaring them twice is refused](#what-this-is-not).
+What this covers: declaring your application's environment variables once, having the boot refuse when they are missing or malformed, reading them typed, and the wall between what the server knows and what the browser may see. For borgo's *own* variables (`PORT`, `BORGO_*`, session settings) see the [environment reference](deploy.md#environment-reference) — those are validated by the framework with the same discipline (the engine that draws the pages can also be [chosen in `package.json`](intarsio.md#turn-it-on)), and [declaring them twice is refused](#what-this-is-not).
 
 ## Declaring
 

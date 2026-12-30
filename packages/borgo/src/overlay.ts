@@ -2,7 +2,7 @@
 // client lays over a page when the browser's side fails: the same markup,
 // made here from a DevError. Dev only - server.ts and serve-entry.ts reach
 // this file behind their `dev` switch, and the client never imports it.
-import { agentText, devToken, recordError, type DevAudience, type DevError, type DevErrorKind } from "./dev-errors";
+import { DIFF_SIGNS, agentText, devToken, recordError, type DevAudience, type DevError, type DevErrorKind } from "./dev-errors";
 import { wireOverlay } from "./client-overlay";
 
 const escapeHtml = (s: string) =>
@@ -14,6 +14,7 @@ const TITLES: Record<DevErrorKind, string> = {
   rejection: "unhandled rejection",
   hydration: "the page the browser built is not the one the server sent",
   build: "the build failed",
+  difference: "the page Intarsio drew is not the one react-dom draws",
 };
 
 export const OVERLAY_CSS =
@@ -70,7 +71,7 @@ export function overlayPanel(e: DevError, nonce = ""): string {
     parts.push(`</table></div>`);
   }
   if (e.hydration) {
-    parts.push(`<div class="code"><div class="where"><span>what did not match: <span class="add">+ the browser</span>, <span class="del">- the server</span></span></div><pre class="diff">`);
+    parts.push(`<div class="code"><div class="where"><span>what did not match: <span class="add">+ ${DIFF_SIGNS(e.kind).plus}</span>, <span class="del">- ${DIFF_SIGNS(e.kind).minus}</span></span></div><pre class="diff">`);
     for (const line of e.hydration) {
       const sign = /^\s*\+\s/.test(line) ? "add" : /^\s*-\s/.test(line) ? "del" : "";
       parts.push(sign ? `<span class="${sign}">${escapeHtml(line)}</span>\n` : `${escapeHtml(line)}\n`);

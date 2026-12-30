@@ -22,6 +22,7 @@ import { copiesSaid, reactCopies } from "./react-copies";
 import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder } from "./router";
 // @ts-ignore javascript
 import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
+import { askedWords, ENGINE_RECORD, followBuild } from "./engine-record";
 import { rendererSwitches } from "./ssr-string/switches";
 import { BORGO_GO_MODULE, majorSuffix } from "./upgrade";
 
@@ -946,11 +947,19 @@ export function checkReactCopies(d: DoctorEnv, copies: () => string[] = () => re
 
 export function checkPageRenderer(d: DoctorEnv, arch: string = process.arch): Check | null {
   if (!d.exists("node_modules")) return null;
-  // what `borgo start` would decide: there NODE_ENV is production. The renderer is opt-in (BORGO_SSR=borgo, or
-  // BORGO_ENGINE=2 for its server pages): an app that did not ask is told nothing
-  const switches = rendererSwitches({ ...d.env, NODE_ENV: "production" });
-  if (switches.renderer !== "string") return null;
   const name = "page renderer";
+  // what `borgo start` would run with: what the build here was made with, or, before there is one, what is asked
+  // for. The renderer is opt-in: an app that did not ask is told nothing
+  const served = d.readFile(".borgo/build-mode")?.trim() === "production";
+  const asked = askedWords([], d.env, d.readFile("package.json"));
+  const engine = "mistake" in asked || !served ? asked : followBuild([], d.env, d.exists(ENGINE_RECORD) ? (d.readFile(ENGINE_RECORD) ?? "") : null, d.readFile(".borgo/island-scope"));
+  if ("mistake" in engine) {
+    const [, detail, fix, code] = /^(.*): ((?:write|run|set|borgo start) .*) \[(BORGO_E\d+)\]$/s.exec(engine.mistake)!;
+    return { name, ok: false, detail: detail!, fix: fix!, code: code! };
+  }
+  const switches = rendererSwitches({ ...d.env, ...engine.words, NODE_ENV: "production" });
+  if (engine.said) return { name, ok: false, info: true, detail: engine.said.split(". They are")[0]!, fix: "take BORGO_SSR out of the environment for borgo's renderer" };
+  if (switches.renderer !== "string") return null;
   const react = pkgVersion(d, d.resolve("react/package.json"));
   if (!react) return null;
   const unpinned = pinReason(react) as string | null;

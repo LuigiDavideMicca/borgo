@@ -1,5 +1,6 @@
 import { describeParentMismatch, parentGone, readParent } from "./parent-watch";
-import { serve } from "./server";
+import { askedWords } from "./engine-record";
+import { holdEngine } from "./ssr-string/switches";
 import { INTERNAL_KEY_HEADER, decodeChanged, resolveSwitches } from "./util";
 
 // every switch read once, above the try: a value borgo refuses must fail the
@@ -23,6 +24,11 @@ if (import.meta.main) {
   }
 
   try {
+    // read again at each restart: package.json, and the .env files, may say another engine than a moment ago
+    const engine = askedWords(process.argv);
+    if ("mistake" in engine) throw new Error(engine.mistake);
+    holdEngine(engine.words);
+    const { serve } = await import("./server");
     await serve({ dev, switches });
   } catch (error) {
     if (!dev) throw error;
