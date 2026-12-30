@@ -254,3 +254,18 @@ test("a kept component's islands and client components are the page's: hydrated,
   expect(await page.evaluate(() => [...document.querySelectorAll("main label")].every((el) => el.parentElement!.contains((el as HTMLLabelElement).control)))).toBe(true);
   expect(seen).toEqual([]);
 });
+
+test("HTML of the author's own in a late part, however it ends, is where the part stands and nowhere else", async ({ page }) => {
+  await expect(async () => expect((await fetch(engine + "/raw")).headers.get("x-borgo-cache")).toBe("hit")).toPass();
+  const { html } = await get(engine + "/raw");
+  expect(html).toContain('<script type="application/json">');
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (line) => line.type() === "error" && errors.push(line.text()));
+  await page.goto(engine + "/raw");
+  await expect(page.locator("main > #raw > #inside")).toHaveText("1 < 2 \u00e9");
+  await expect(page.locator("main > #raw + #after + #tidy")).toHaveText("a <b> c");
+  // and nothing is left of how they came
+  expect(await page.evaluate(() => [document.querySelectorAll("template, script[type='application/json']").length, document.body.innerText.includes("wait"), document.querySelectorAll("#inside").length])).toEqual([0, false, 1]);
+  expect(errors).toEqual([]);
+});

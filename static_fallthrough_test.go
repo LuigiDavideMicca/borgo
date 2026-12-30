@@ -122,12 +122,12 @@ func TestASharedRenderGetsOnlyTheHeadersItIsGiven(t *testing.T) {
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("X-Forwarded-Proto", "https")
 	anon := anonymised(req)
-	for _, name := range []string{"X-Anything", "Referer", "User-Agent"} {
+	for _, name := range []string{"X-Anything", "Referer"} {
 		if got := anon.Header.Get(name); got != "" {
 			t.Errorf("%s reached the shared render (%d bytes)", name, len(got))
 		}
 	}
-	if anon.Header.Get("Accept") != "text/html" || anon.Header.Get("X-Forwarded-Proto") != "https" {
+	if anon.Header.Get("User-Agent") != sharedUserAgent || anon.Header.Get("Accept") != sharedAccept || anon.Header.Get("X-Forwarded-Proto") != "https" {
 		t.Errorf("a header the shared render is given went missing: %v", anon.Header)
 	}
 }

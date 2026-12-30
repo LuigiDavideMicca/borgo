@@ -440,10 +440,14 @@ A component made with `live()` answered with a `Response`, a redirect most of th
 A page that exports `revalidate` and shows a component made with `live()` is drawn for each request and not kept. Nobody is shown anything wrong; the page costs a whole render each time. The message says why:
 
 - **The rest of the page read its visitor**: the session, a cookie, the country, or a route of the api that read the session. That part is everybody's. Read it in a live component.
-- **The live component needs its page**: it holds a client component or an `<OnlyIfDrawn>`, or it reads a React context that something on the page may provide. The first visitor who meets it is shown the fallback, and from then on the page is drawn whole. Use an `<Island>` for what runs in the browser, and pass the value of a context as a prop.
+- **The live component needs its page**: it holds a client component or an `<OnlyIfDrawn>`, or it reads a React context that something on the page may provide. The first visitor who meets it is shown the fallback, and for the next minute the page is drawn whole for each request. Then it is kept again, since it may have been one visitor's branch that needed it. Use an `<Island>` for what runs in the browser, and pass the value of a context as a prop.
 - **Its fallback could not be replaced**: it stands inside a client component, the `<head>`, an `<svg>`, a `<select>`, or the fallback holds an island.
 - **Its props cannot be kept with the page**: they are what a kept component's may be - text, numbers, booleans, null, arrays and plain objects.
 - **`borgo export`** refuses the page, since a file has nobody to ask.
+
+## BORGO_E4216
+
+A page that exports `revalidate`, and shows no component made with `live()`, read the session while the copy of it was drawn that everybody is given. Nobody is signed in there, so whoever is signed in sees the page of who is not. Nothing of a visitor is in the copy, and the page is kept as before: this is a warning, once for each page. Read the session in a [live component](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors), or in the browser; or drop `revalidate`, and the page is drawn for each request.
 
 ## BORGO_E5001
 

@@ -8,6 +8,7 @@ import { builtApp, servable } from "./built-app";
 
 setDefaultTimeout(120_000);
 
+const KEY = "a-key-of-this-test-".repeat(3);
 const PAGES = ["/", "/kept", "/island", "/form", "/hydrated", "/nowhere"];
 const app = builtApp("live-off", {
   "index.html": `<!DOCTYPE html><html lang="en"><head><title>off</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
@@ -26,7 +27,7 @@ describe.skipIf(!servable)("an app that uses neither", () => {
 
   // what a browser is given of each page, without what is new at each answer
   async function look() {
-    const web = await app.serve();
+    const web = await app.serve({ BORGO_INTERNAL_KEY: KEY });
     try {
       const pages: Record<string, unknown> = {};
       for (const path of PAGES) {
@@ -37,6 +38,11 @@ describe.skipIf(!servable)("an app that uses neither", () => {
         const same = (body: string) => once.reduce<string>((out, one) => (one ? out.replaceAll(one, "~") : out), body).replace(/(<!--~\/?\w+)\.\w+(?=-->)/g, "$1").replace(/__borgo_csrf=[\w.-]+/g, "").replace(/(data-borgo-\w+=")[a-z0-9]{8}\./g, "$1");
         const kept = Object.fromEntries([...headers].filter(([name]) => !/^(date|x-request-id|set-cookie|etag|content-length)$/.test(name)).map(([name, value]) => [name, same(value)]));
         pages[path] = { status, headers: kept, text: same(text) };
+      }
+      // what a front that keeps a copy of another build asks: no page here is posted to
+      for (const [path, build] of [["/", "b"], ["/form", "b"], ["/nowhere", "b"], ["/", ""]] as const) {
+        const res = await fetch(`http://127.0.0.1:${web.renderPort}${path}`, { method: "POST", body: JSON.stringify({ build, nonce: "", parts: [], page: {} }), headers: { "X-Borgo-Live": "1", "X-Borgo-Internal": KEY } });
+        expect([path, res.status, res.headers.get("x-borgo-live"), await res.text()]).toEqual([path, 409, "old", ""]);
       }
       return { pages, metrics: (await web.get("/metrics")).text };
     } finally {

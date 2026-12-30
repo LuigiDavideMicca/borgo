@@ -787,10 +787,15 @@ export const STRICT_RENDER_HEADER = "X-Borgo-Strict";
 // borgo-framework/keep's live(), between the front and this process. On a
 // shared render: how long the frame in front of the page's bytes is. On a
 // request: that it asks for the parts of a kept page. On its answer: "1", they
-// follow; "no", the kept page is not this request's
+// follow; "no", the kept page is not this visitor's; "old", it is not this build's
 export const LIVE_HEADER = "X-Borgo-Live";
 // ...and which headers middleware.ts added, for the kept page to carry
 export const LIVE_ADDED_HEADER = "X-Borgo-Live-Added";
+// on a shared render: a component of it was not kept, so the page is not
+// either, and why. And that a page with a guard has no live component at all:
+// it is not kept whenever it is drawn, and need not be asked again
+export const UNKEPT_HEADER = "X-Borgo-Unkept";
+export const NO_LIVE_HEADER = "X-Borgo-No-Live";
 // on every response in render mode: the go front reloads the page policy
 // table when the stamp changes, i.e. when this process was restarted
 export const BOOT_HEADER = "X-Borgo-Boot";
@@ -1656,6 +1661,8 @@ function serverScripts(
  * the front reads: ["v"] at once, then ["p", n, html], ["x", n] for one that
  * failed or ["b", n] for one that bars the page from being kept, as each is
  * drawn, and ["z", html] - the end of the page, with what the parts need of it.
+ * ["c", html] comes before the first part with a form, once: its cookie, which
+ * a form that is there already is not to wait for the slowest part to have.
  */
 export function renderLive(
   req: Request,
@@ -1671,6 +1678,7 @@ export function renderLive(
   const { csrfCookie, csrfCookieAttrs, cookieToken } = formCookie(req, options);
   const csrfToken = cookieToken || randomToken();
   let formed = false;
+  let cookied = Boolean(cookieToken);
   const site = options.site?.(req) ?? null;
   const language = options.i18n?.(req, route, params) ?? null;
   const [theme, axes] = [options.theme?.(req) ?? null, options.axes?.(req)];
@@ -1685,7 +1693,6 @@ export function renderLive(
     const reacts = islands.rendered > (adapters?.count ?? 0);
     const policy = routeCsp(route).key ? `;window.__BORGO_CSP__=${scriptJson(routeCsp(route).key)}` : "";
     return (
-      (formed && !cookieToken ? cookieScript(csrfCookie, csrfToken, csrfCookieAttrs, nonceAttr) : "") +
       (reacts && !page.reacts && !page.bound ? serverScripts(req, options, { bound: null, reacts, shell, policy, language, site, nonceAttr, redactText }) : "") +
       (adapters?.tail(nonceAttr, redactText) ?? "") +
       (reacts || page.reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain).replaceAll(NONCE_SLOT, nonceAttr)
@@ -1701,6 +1708,10 @@ export function renderLive(
       void Promise.all(
         ask.parts.map(async (part, n) => {
           const drawn = await draw(part, n, around, nonce);
+          if (formed && !cookied) {
+            cookied = true;
+            say("c", cookieScript(csrfCookie, csrfToken, csrfCookieAttrs, nonceAttr));
+          }
           if ("html" in drawn) say("p", n, redactText(drawn.html));
           else say("bar" in drawn ? "b" : "x", n);
         }),
@@ -1953,6 +1964,8 @@ export type RouteMatch = { route: Route; params: RouteParamValues };
 // is the one of who is not signed in. A clone of it says nothing
 function nobodysRequest(req: Request, read: (what: string) => void): Request {
   const own = new Request(req.url, { headers: req.headers });
+  // (the number of the visit that caused it, for borgo's own calls)
+  for (const name of ["traceparent", "tracestate"]) own.headers.delete(name);
   for (const method of ["get", "has"] as const) {
     const real = Headers.prototype[method];
     Object.defineProperty(own.headers, method, {
@@ -2010,6 +2023,8 @@ export function routeLoaders(wiring: {
   sharedRender?: (req: Request) => boolean;
   // told what a loader reads of a visitor in that copy, where nobody is there: null in an app that does not ask (keep-server.ts)
   sharedRead?: (req: Request) => ((what: string) => void) | null;
+  // told that one read the session in it, in any app: who keeps the copy says so, once it is one
+  sharedSession?: (req: Request) => void;
   // the request as the page is told of it: a navigation by data asks for the page's own address (navigation-server.ts)
   told?: (req: Request) => Request;
   // what the request may ask of borgo-framework/permissions
@@ -2058,13 +2073,13 @@ export function routeLoaders(wiring: {
     };
     if (!shared) return ctx;
     const read = wiring.sharedRead?.(req);
+    const noted = (name: "session" | "locals", told: () => void) => {
+      const value = ctx[name];
+      Object.defineProperty(ctx, name, { enumerable: true, configurable: true, get: () => (told(), value) });
+    };
+    noted("session", () => (read?.("the session"), wiring.sharedSession?.(req)));
     if (read) {
-      const noted = (name: "session" | "locals" | "guarded", what: string) => {
-        const value = ctx[name];
-        Object.defineProperty(ctx, name, { enumerable: true, configurable: true, get: () => (read(what), value) });
-      };
-      noted("session", "the session");
-      noted("locals", "the locals of api/middleware.go");
+      noted("locals", () => read("the locals of api/middleware.go"));
       ctx.request = nobodysRequest(ctx.request, read);
     }
     return Object.defineProperty(ctx, "country", {

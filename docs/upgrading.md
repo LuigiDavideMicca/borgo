@@ -112,6 +112,12 @@ What to do: rename the export in each file `borgo doctor` lists, unless a guard 
 
 **`tags` is read on a page without `revalidate`.** It was ignored there; it now says when [a mutation](mutations.md) has the browser read the page again. A value that is not a list of names - an export of yours that means something else - is passed over without a word, and nothing is cached that was not.
 
+**A page with `revalidate` is no longer told whose browser caused its render.** The copy everybody is given was drawn with the `User-Agent` and the `Accept` of the first visitor who asked. Both are constants now.
+
+What says so: nothing. It shows only in a page that prints them, or draws one thing for a phone and another for a desk by the `User-Agent` - and that one gave everybody the first visitor's.
+
+What to do: choose by the size of the screen in CSS, or by the `User-Agent` in the browser, or drop `revalidate`.
+
 **What a page says to the cache is not in the browser's bundle any more**: `tags`, `revalidate`, `languages`, `cacheQuery` and `messages`. One stays where it is used: by the page itself, or by a component, another page or an island that imports it from the page - `import { languages } from "../pages/index"` works as it did. A file of `pages/` that is not a page is not touched.
 
 What says so: the build names each page whose `tags` are still in the bundle since another file imports them, and each page that writes one of the five in a form it cannot take out - `export const { tags } = make()`, `export * from "../lib/cache"`, `tags.push(...)`. These are warnings, and such an app builds and runs as before.

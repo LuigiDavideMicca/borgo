@@ -10,6 +10,7 @@ import (
 	"hash/crc32"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,9 +29,12 @@ import (
 const (
 	// on a shared render: the length of the frame its body begins with. On a
 	// request to the render service: that it asks for parts, which are in its
-	// body. On the answer: "1", they follow; "no", the copy is not this one's
+	// body. On the answer: "1", they follow; "no", this visitor is not given
+	// the copy; "old", it is of another build, and nobody is
 	liveHeader = "X-Borgo-Live"
-	// on that answer: the headers middleware.ts added, by name
+	// on a shared render of a page with a guard: it has no live component
+	noLiveHeader = "X-Borgo-No-Live"
+	// on the answer for parts: the headers middleware.ts added, by name
 	liveAddedHeader = "X-Borgo-Live-Added"
 	// how long the page waits, in all, for parts to stand in their places: from
 	// the request, or from the word of its guards
@@ -298,14 +302,16 @@ const (
 	liveNothing liveVerdict = iota
 	// the parts follow
 	liveLetIn
-	// the copy is not for this request, or of another build
+	// the copy is not for this visitor, whose page is drawn whole
 	liveNo
+	// it is of another build
+	liveOld
 	// something else was: a redirect, a refusal, an error
 	liveOther
 )
 
 type liveEvent struct {
-	part int // -1 for the end of the page
+	part int // -1 for the end of the page, and for the cookie of its forms
 	kind string
 	html string
 }
@@ -329,6 +335,7 @@ type liveAsk struct {
 	seen    []bool
 	line    []byte
 	broken  bool
+	cookied bool
 	paniced any
 }
 
@@ -385,6 +392,8 @@ func (a *liveAsk) WriteHeader(status int) {
 		a.decide(liveLetIn)
 	case said == "no":
 		a.decide(liveNo)
+	case said == "old":
+		a.decide(liveOld)
 	default:
 		if a.guarded {
 			// the answer to this visitor, as it is
@@ -450,6 +459,12 @@ func (a *liveAsk) heard(line []byte) {
 		if json.Unmarshal(said[1], &html) != nil {
 			return
 		}
+	case kind == "c" && len(said) == 2 && !a.cookied:
+		a.cookied = true
+		if json.Unmarshal(said[1], &html) != nil {
+			a.broken = true
+			return
+		}
 	case (kind == "p" && len(said) == 3) || ((kind == "x" || kind == "b") && len(said) == 2):
 		if json.Unmarshal(said[1], &e.part) != nil || e.part < 0 || e.part >= len(a.seen) || a.seen[e.part] || (kind == "p" && json.Unmarshal(said[2], &html) != nil) {
 			a.broken = true
@@ -461,7 +476,7 @@ func (a *liveAsk) heard(line []byte) {
 		return
 	}
 	e.html = html
-	a.events <- e // there is room for each part once, and the end
+	a.events <- e // there is room for each part once, the cookie and the end
 }
 
 // askLive asks, on a goroutine of its own, until ctx is over
@@ -473,7 +488,7 @@ func (i *isr) askLive(ctx context.Context, w http.ResponseWriter, r *http.Reques
 	body, _ := json.Marshal(map[string]any{"build": live.Build, "nonce": nonce, "parts": asks, "page": live.Page})
 	a := &liveAsk{
 		body: body, to: w, guarded: guarded, header: w.Header().Clone(),
-		decided: make(chan struct{}), done: make(chan struct{}), events: make(chan liveEvent, len(parts)+1), seen: make([]bool, len(parts)),
+		decided: make(chan struct{}), done: make(chan struct{}), events: make(chan liveEvent, len(parts)+2), seen: make([]bool, len(parts)),
 	}
 	if a.header == nil {
 		a.header = http.Header{}
@@ -500,8 +515,109 @@ func (i *isr) askLive(ctx context.Context, w http.ResponseWriter, r *http.Reques
 // --- the answer -------------------------------------------------------------
 
 // a late part takes the place of its fallback: between the two comments that
-// carry a word of this answer's
-const liveMove = `(function(k){var s=document.currentScript,t=s.previousSibling,w=document.createTreeWalker(document,128),n;while((n=w.nextNode())&&n.data!==k);if(n){while(n.nextSibling&&n.nextSibling.data!=="/"+k)n.nextSibling.remove();n.replaceWith(t.content)}t.remove();s.remove()})`
+// carry a word of this answer's. One whose markup would not end where the
+// template does (staysIn) comes as a text, and is parsed on its own
+const liveMove = `(function(k,x){var s=document.currentScript,t=s.previousSibling,p=t;if(x){t=document.createElement("template");t.innerHTML=JSON.parse(p.textContent)}var w=document.createTreeWalker(document,128),n;while((n=w.nextNode())&&n.data!==k);if(n){while(n.nextSibling&&n.nextSibling.data!=="/"+k)n.nextSibling.remove();n.replaceWith(t.content)}p.remove();s.remove()})`
+
+// what the text of is not markup, to the end tag of the same name
+var rawTexts = []string{"script", "style", "textarea", "title"}
+
+// staysIn: whether html, written inside a <template>, leaves the parser where
+// it found it. It knows the markup the renderer writes and answers no to all
+// it does not: a comment or a quote left open, a </template> of nobody's, or
+// an element whose text is read by rules of its own. React escapes what it is
+// given; what can be anything is dangerouslySetInnerHTML.
+func staysIn(html string) bool {
+	low, templates, foreign := strings.ToLower(html), 0, false
+	if len(low) != len(html) {
+		return false
+	}
+	for at := 0; ; {
+		next := strings.IndexByte(low[at:], '<')
+		if next < 0 {
+			return templates == 0
+		}
+		at += next + 1
+		rest := low[at:]
+		if after, ok := strings.CutPrefix(rest, "!--"); ok {
+			end := strings.Index(after, "-->")
+			if end < 0 || strings.HasPrefix(after, ">") || strings.HasPrefix(after, "->") || strings.Contains(after[:end], "--!>") {
+				return false
+			}
+			at += 3 + end + 3
+			continue
+		}
+		rest, closes := strings.CutPrefix(rest, "/")
+		if rest == "" || rest[0] < 'a' || rest[0] > 'z' {
+			if closes || rest != "" && (rest[0] == '!' || rest[0] == '?') {
+				return false
+			}
+			continue // a "<" of a text
+		}
+		name := rest[:len(rest)-len(strings.TrimLeft(rest, "abcdefghijklmnopqrstuvwxyz0123456789-:"))]
+		end := tagEnd(rest)
+		if end < 0 {
+			return false
+		}
+		at = len(low) - len(rest) + end
+		switch name {
+		case "svg", "math":
+			foreign = true
+		case "template":
+			if foreign {
+				return false
+			}
+			if !closes {
+				templates++
+			} else if templates--; templates < 0 {
+				return false
+			}
+		case "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext":
+			return false
+		default:
+			if closes || !slices.Contains(rawTexts, name) {
+				break
+			}
+			text, _, ok := strings.Cut(low[at:], "</"+name+">")
+			// (inside an <svg> it would be markup)
+			if !ok || strings.Contains(text, "<") {
+				return false
+			}
+			at += len(text) + len(name) + 3
+		}
+	}
+}
+
+// tagEnd is where the tag that s begins with ends, after its ">", or -1 for
+// one not written as name="value": a quote opens a value there alone
+func tagEnd(s string) int {
+	valued := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '>':
+			return i + 1
+		case '<', '`':
+			return -1
+		case ' ', '\t', '\n', '\r', '\f', '/':
+			valued = false
+		case '=':
+			if before := s[i-1]; valued || !(isUnreserved(before) || before == ':' || before == '@') || i+1 == len(s) || strings.IndexByte(" \t\n\r\f", s[i+1]) >= 0 {
+				return -1
+			}
+			valued = true
+		case '"', '\'':
+			if s[i-1] != '=' {
+				return -1
+			}
+			end := strings.IndexByte(s[i+1:], c)
+			if end < 0 {
+				return -1
+			}
+			i += end + 1
+		}
+	}
+	return -1
+}
 
 // respondLive answers with the kept page and its parts. False when the page is
 // to be drawn whole for this visitor, and nothing was written.
@@ -540,6 +656,10 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 			// (the parts were begun now)
 			budget.Reset(liveInPlace)
 		case liveNo:
+			// one visitor's: a middleware that sends them elsewhere. The copy is
+			// as good as it was for the others
+			return false
+		case liveOld:
 			i.dropCopy(key, entry, 0)
 			return false
 		case liveOther:
@@ -596,11 +716,13 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 
 	came := make([]*liveEvent, len(parts))
 	var tail *liveEvent
-	ended := false
+	ended, cookie := false, ""
 	take := func(e liveEvent, ok bool) int {
 		switch {
 		case !ok:
 			ended = true
+		case e.kind == "c":
+			cookie = e.html
 		case e.part < 0:
 			tail = &e
 		default:
@@ -659,13 +781,25 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 	if fresh != "" {
 		tag = `<script nonce="` + fresh + `">`
 	}
-	for !ended {
+	for {
+		// the form it is for is on the page, or comes next: it does not wait for
+		// the slowest part to be of use
+		out.made.WriteString(cookie)
+		cookie = ""
+		if ended {
+			break
+		}
 		out.flush()
 		select {
 		case e, ok := <-ask.events:
 			if n := take(e, ok); n >= 0 && late[n] && e.kind == "p" {
 				liveCounts.late.Add(1)
-				fmt.Fprintf(&out.made, `<template>%s</template>%s%s("%s%d")</script>`, e.html, tag, liveMove, word, n)
+				if staysIn(e.html) {
+					fmt.Fprintf(&out.made, `<template>%s</template>%s%s("%s%d")</script>`, e.html, tag, liveMove, word, n)
+				} else {
+					said, _ := json.Marshal(e.html) // (it writes < and > as escapes)
+					fmt.Fprintf(&out.made, `<script type="application/json">%s</script>%s%s("%s%d",1)</script>`, said, tag, liveMove, word, n)
+				}
 			}
 		case <-deadline.C:
 			ended = true
@@ -678,7 +812,7 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 			liveCounts.failed.Add(1)
 		}
 	}
-	if ask.said() == liveNo {
+	if ask.said() == liveOld {
 		i.dropCopy(key, entry, 0)
 	}
 	if tail != nil {

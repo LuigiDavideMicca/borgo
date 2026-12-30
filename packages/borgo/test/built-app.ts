@@ -11,7 +11,8 @@ export const servable = existsSync(join(repo, "examples/tasks/node_modules/react
 // what the browser shows once the late parts are in their places: on a busy machine any part may be late
 export function settled(html: string): string {
   let out = html;
-  for (const [all, inside, mark] of html.matchAll(/<template>((?:(?!<template>).)*)<\/template><script[^>]*>\(function\(k\)(?:(?!<\/script>).)*\("(bl:[^"]+)"\)<\/script>/gs)) {
+  for (const [all, plain, text, mark] of html.matchAll(/(?:<template>((?:(?!<template>).)*)<\/template>|<script type="application\/json">((?:(?!<\/script>).)*)<\/script>)<script[^>]*>\(function\(k,x\)(?:(?!<\/script>).)*\("(bl:[^"]+)"(?:,1)?\)<\/script>/gs)) {
+    const inside = plain ?? (JSON.parse(text!) as string);
     const [open, close] = [`<!--${mark}-->`, `<!--/${mark}-->`];
     if (out.split(open).length !== 2) throw new Error(`${open} is not once in the page`);
     out = out.replace(all, "");

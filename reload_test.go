@@ -28,6 +28,7 @@ type oneBuild struct {
 	word, boot, key, bridge string
 	// built with BORGO_NAVIGATION
 	navigation bool
+	guards     atomic.Bool
 	server     *httptest.Server
 	// a page under /held waits here, and so does a shared render of /held-copy
 	hold    chan struct{}
@@ -58,7 +59,7 @@ func newOneBuild(t *testing.T, word, boot string) *oneBuild {
 			if b.table != nil {
 				b.table()
 			}
-			fmt.Fprintf(w, `{"boot":%s,"navigation":%t,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"]},{"pattern":"/held-copy","seconds":60,"tags":["kept"]}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.navigation, b.bridge, b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
+			fmt.Fprintf(w, `{"boot":%s,"navigation":%t,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"],"guarded":%t},{"pattern":"/held-copy","seconds":60,"tags":["kept"]}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.navigation, b.bridge, b.guards.Load(), b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
 			return
 		}
 		b.renders.Add(1)

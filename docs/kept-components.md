@@ -94,11 +94,17 @@ The answer is always `Cache-Control: private, no-store`: a CDN or a [mirror](mir
 
 The page's status and headers have left when it is drawn. So it cannot **redirect** or **set a cookie**, whether it is quick or slow ([`BORGO_E4214`](errors.md#borgo_e4214)). Do that in the page's `guard`, which runs before the first byte. A form with `<CsrfField />` works.
 
-It may hold islands, of React and of other frameworks. It may not hold a `"use client"` component or an `<OnlyIfDrawn>`, nor read a React context that a component of the page provides: it is drawn without the page around it. The first visitor who meets such a part sees its fallback. From then on the page is drawn whole for each request and is not kept, and the log says why ([`BORGO_E4215`](errors.md#borgo_e4215)).
+It may hold islands, of React and of other frameworks. It may not hold a `"use client"` component or an `<OnlyIfDrawn>`, nor read a React context that a component of the page provides: it is drawn without the page around it. The first visitor who meets such a part sees its fallback. For the next minute the page is drawn whole for each request and is not kept, and the log says why ([`BORGO_E4215`](errors.md#borgo_e4215)). Then it is kept again, since it may have been one visitor's branch that needed it.
+
+HTML you write yourself, with `dangerouslySetInnerHTML`, is put in the page as it is, by a part in its place as by any page. In a late part it cannot reach the rest of the page, but a `<script>` in HTML that is not closed properly does not run.
 
 ### The rest of the page is everybody's
 
 On a page with a live part, everything outside it follows the rule of `keep`. If the loader or a component of the kept part reads the session, a cookie, the visitor's country, or calls a route of your api that does, the page is not kept, and the log says what it read. Read it in a live component.
+
+**The props of an island there are everybody's too**: they are in the copy as they were when it was drawn. An island that needs something of the visitor stands in a live component.
+
+A page kept **without** a live part is not held to that rule, and is what it was: drawn as nobody, and the same for all. If its loader reads the session, the log says so once ([`BORGO_E4216`](errors.md#borgo_e4216)), since who is signed in is shown the page of who is not.
 
 ## A kept page behind a guard
 
@@ -108,7 +114,19 @@ A page with a [`guard`](middleware-and-authorization.md), or one that `middlewar
 - Who it does not gets its answer: the redirect, the 403, the 404.
 - If the render service is down or too busy to answer, the visitor gets an error, never the page.
 
-The copy is drawn without running the guard, as nobody. So it holds what *everyone the guard lets in* may see: what differs among them goes in a live component. A loader that reads what the guard handed down (`guarded`) stops the page from being kept, and so does having no live part on it.
+The copy is drawn without running the guard, as nobody. So it holds what *everyone the guard lets in* may see: what differs among them goes in a live component. A loader that reads what the guard handed down (`guarded`) stops the page from being kept, and so does having no live part on it. Then `revalidate` does nothing: take it out, or give the page a live part.
+
+**A guard that decides by the query reads names the page declares.** If the page has [`cacheQuery`](pages-and-routing.md#the-query-of-a-cached-page), the copy was made with those names alone; a guard that lets a visitor in for a parameter that is not among them has let them see a page that never saw it.
+
+The copy is used only for a query that can be read in one way. With a name twice, a name or a space written in another form (`%69d`, `+`), a `;` or a broken escape, the page is drawn whole for that visitor and is not kept.
+
+Copies of pages are also written to [`BORGO_CACHE_DIR`](deploy.md), and those of pages behind a guard with them. The folder is its owner's alone (`0700`). Who can read it can read what your members read, so keep it out of backups that others open.
+
+### When a page gets a guard
+
+A copy made before the page had a guard is not served once the front knows of the guard, nor is one from the disk. `borgo start` and `borgo reload` begin with the new pages at once. If you restart the render service alone, as [two containers](deploy.md#two-containers-the-split) allow, the front asks it every two seconds which start it is of, so for **about two seconds** the old copy may still be answered. Replace the front too if that is too long.
+
+What a CDN or a [mirror](mirror.md) kept is another matter. The page was public, and they were told how long to keep it. When the front sees the guard arrive, it purges the page there, if [purges are set up](cdn.md). `borgo reload` does the same. A front that was itself started again cannot know what an earlier one gave out: call `borgo.Revalidate("/path")` after that deploy, or the old page may be answered from there until its `s-maxage` and `stale-while-revalidate` are over.
 
 Because of that, **the loader of such a page must work with no session**. If it fails when nobody is signed in, the page is drawn for each request.
 
@@ -124,6 +142,7 @@ With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-with
 | Memory of kept pages, with their live parts | `BORGO_CACHE_BYTES`, as any [cached page](pages-and-routing.md#cached-pages) |
 | One kept component | 1 MiB |
 | How long a page waits for its parts in place | 100 ms in all; behind a guard, from its answer |
+| Renders that live parts may hold at once | three in four of `BORGO_MAX_RENDERS`, and one at least. With none free the page is shown with its fallbacks; one behind a guard is answered `503` with `Retry-After` |
 
 `borgo reload` starts with nothing kept. A page the old build kept is finished by the old build.
 

@@ -204,6 +204,12 @@ func Revalidate(path string) error {
 		i.invalidatePath(path)
 	}
 	// and to the cdn, when one is told: after the local drop, never waited on
+	purgePath(path)
+	return nil
+}
+
+// purgePath tells the cdn and the mirrors what Revalidate dropped here
+func purgePath(path string) {
 	if p := revalidatePath(path); strings.HasSuffix(p, "*") {
 		emitPurge(purgeKindPrefix, strings.TrimSuffix(p, "*"))
 		// "/blog/*" drops /blog itself here (pathMatchesKey), and a prefix
@@ -218,7 +224,6 @@ func Revalidate(path string) error {
 	} else {
 		emitPurge(purgeKindPath, p)
 	}
-	return nil
 }
 
 // RevalidateTag drops every cached page that listed the tag in its `tags`

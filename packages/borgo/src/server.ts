@@ -100,6 +100,7 @@ import {
   SHARED_RENDER_HEADER,
   LIVE_HEADER,
   LIVE_ADDED_HEADER,
+  UNKEPT_HEADER,
   STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
@@ -1054,6 +1055,9 @@ export async function serve({
     if (answer instanceof Response) appResponse();
     return answer;
   };
+  // the shared renders whose loaders read the session, and the pages it was said of
+  const sessionInCopy = new WeakSet<Request>();
+  const sessionSaid = new Set<string>();
   const loaders = routeLoaders({
     apiUrl,
     serverError,
@@ -1068,6 +1072,7 @@ export async function serve({
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
     verdictFirst: (req, route) => verdictFirst(req, route),
     sharedRead: (req) => (keeping?.watches ? (what) => keeping.read(req, what) : null),
+    sharedSession: (req) => void sessionInCopy.add(req),
     told: (req) => navigation?.told(req) ?? req,
     permissionsFor,
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
@@ -1742,6 +1747,12 @@ export async function serve({
     else if (slot) headers.set(RENDER_ERRORED_HEADER, slot);
     const framed = shared && keeping?.watches ? keeping.frame(new TextDecoder().decode(body), verdictFirst(req, route)) : null;
     keeping?.seal(headers);
+    // nothing leaks, and the page is not what its author sees when signed in. One that ends in a redirect,
+    // or is not kept for another reason, is said by who does not keep it
+    if (shared && !framed && res.status === 200 && sessionInCopy.has(req) && !headers.has(UNKEPT_HEADER) && !headers.has(PRIVATE_RENDER_HEADER) && !sessionSaid.has(route.file)) {
+      sessionSaid.add(route.file);
+      console.error(`  ${c.red(g.err)} pages/${route.file} read the session while rendering the copy the cache shares with every visitor: nobody is signed in there, so whoever is sees the page of who is not. Read it in a live component (borgo-framework/keep), or in the browser, or drop revalidate from the page [BORGO_E4216]`);
+    }
     if (!framed) return new Response(body, { status: res.status, headers });
     const head = new TextEncoder().encode(framed.head);
     headers.set(LIVE_HEADER, String(head.length));
@@ -1759,15 +1770,19 @@ export async function serve({
     for (const name of [LIVE_HEADER, SHARED_RENDER_HEADER, "content-length", "content-type"]) headers.delete(name);
     // (what the front was given with the copy, which has a size it is not kept over)
     const said = req.body && (await readBodyWithin(req.body, LIVE_ASK_LIMIT));
-    if (!said) return notThisPage();
-    const ask = JSON.parse(new TextDecoder().decode(said)) as LiveAsk & { build: string };
+    const ask = said ? keeping!.asked(new TextDecoder().decode(said)) : null;
+    if (!ask || ask.build !== builtAs) return notThisBuild();
     const own = new Request(req.url, { headers, signal: req.signal });
     partsAsked.set(own, ask);
     return page(own);
   };
-  const notThisPage = () => new Response(null, { status: 409, headers: { [LIVE_HEADER]: "no", "Cache-Control": "private, no-store" } });
+  // two answers, and the front does two things: this visitor's page is another, and the copy stays
+  // for the rest; or the copy is of no use to anybody here, and goes
+  const notTheParts = (why: "no" | "old") => new Response(null, { status: 409, headers: { [LIVE_HEADER]: why, "Cache-Control": "private, no-store" } });
+  const notThisPage = () => notTheParts("no");
+  const notThisBuild = () => notTheParts("old");
   async function answerParts(req: Request, route: Route, params: RouteParamValues, ask: LiveAsk & { build: string }): Promise<Response> {
-    if (!keeping || ask.build !== builtAs) return notThisPage();
+    if (!keeping) return notThisBuild();
     // the page's guards, and its layouts', as they run in front of it: what
     // they answer is the answer, and the front has sent nothing yet
     const cookies: string[] = [];
@@ -1785,10 +1800,11 @@ export async function serve({
   // the go front asks this to report the render service as reachable; it
   // stays out of the request log, as it always did
   const bootTime = Date.now();
+  // (and which boot answers, for a front that no page tells: renderClient.look)
   const healthz = () =>
     Response.json(
       { status: "ok", uptime: (Date.now() - bootTime) / 1000 },
-      dev && bundleMs !== null ? { headers: { [BUNDLE_MS_HEADER]: String(Math.round(bundleMs)) } } : undefined,
+      { headers: { ...(render ? { [BOOT_HEADER]: String(bootStamp) } : {}), ...(dev && bundleMs !== null ? { [BUNDLE_MS_HEADER]: String(Math.round(bundleMs)) } : {}) } },
     );
 
   function logRequest(req: Request, path: string, status: number, ms: number) {
@@ -1859,6 +1875,8 @@ export async function serve({
       if (render && internalKeyRejects(req, switches.internalKey)) {
         return proofAnswer(req, url.pathname, switches.internalKey, bootStamp, server.port) ?? new Response("forbidden", { status: 403 });
       }
+      // a question for live parts (withParts has taken those it answers): this build has none, and it is no post to a page
+      if (render && req.method === "POST" && req.headers.has(LIVE_HEADER)) return notThisBuild();
       // read, and nobody's to see: a loader that hands the headers of its
       // request on would hand on the key of both halves
       if (render) req.headers.delete(INTERNAL_KEY_HEADER);

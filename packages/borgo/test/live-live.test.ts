@@ -346,8 +346,13 @@ describe.skipIf(!servable)("live components, served", () => {
       return { status: res.status, live: res.headers.get("x-borgo-live"), text: await res.text() };
     };
     const { build } = JSON.parse(await Bun.file(`${app.dir}/.borgo/build-output.json`).text().catch(() => "{}"));
-    expect(await door(`${build}x`)).toEqual({ status: 409, live: "no", text: "" });
-    expect(await door("")).toEqual({ status: 409, live: "no", text: "" });
+    expect(await door(`${build}x`)).toEqual({ status: 409, live: "old", text: "" });
+    expect(await door("")).toEqual({ status: 409, live: "old", text: "" });
+    // (a question that is not whole is no error of the app's, and no page)
+    for (const body of ["", "{", "null", JSON.stringify({ build, parts: [null] })]) {
+      const res = await fetch(`http://127.0.0.1:${web.renderPort}/part`, { method: "POST", body, headers: { "X-Borgo-Live": "1", "X-Borgo-Internal": KEY } });
+      expect([body, res.status, res.headers.get("x-borgo-live"), await res.text()]).toEqual([body, 409, "old", ""]);
+    }
     // (and one of this build is answered)
     const own = await door(build);
     expect([own.status, own.live, own.text]).toEqual([200, "1", expect.stringContaining("menu")]);

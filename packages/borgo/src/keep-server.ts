@@ -14,7 +14,7 @@ import { carryProps, decodeProps, encodeProps, keepKey, KeepRefusal } from "./ke
 import { KEEP_COPY_BYTES, KeepStore, purgedBy, PurgeCount, type Copy, type Hole, type Purge } from "./keep-store";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
 import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, outOfFill, type Watching } from "./keep-watch";
-import { cookieLost, drawLive, liveParts, liveProps, namesAbove, type DrawnPart, type LivePart, type LivePlaces, type LiveRefusal, type PageEnd } from "./live-server";
+import { cookieLost, drawLive, liveParts, liveProps, namesAbove, readLiveAsk, type DrawnPart, type LiveAsk, type LivePart, type LivePlaces, type LiveRefusal, type PageEnd } from "./live-server";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import { nobodysPermissions, permissionsOf } from "./given-permissions";
@@ -27,10 +27,8 @@ import type { LoaderContext, Route } from "./router";
 import { placeFact } from "./tenants";
 import { SITE_HEADER, type Site } from "./sites";
 import { TENANT_HEADER, tenantName } from "./tenants-server";
-import { countryFrom, envInt, localsFrom, onceFor, pageAddress, requestApiClient, sessionFrom, SESSION_HEADER, LOCALS_HEADER, SHARED_RENDER_HEADER, STRICT_RENDER_HEADER } from "./util";
+import { countryFrom, envInt, localsFrom, onceFor, pageAddress, requestApiClient, sessionFrom, SESSION_HEADER, LOCALS_HEADER, NO_LIVE_HEADER, SHARED_RENDER_HEADER, STRICT_RENDER_HEADER, UNKEPT_HEADER } from "./util";
 
-/** On a shared render: a component of it was not kept, so the page is not either. */
-export const UNKEPT_HEADER = "X-Borgo-Unkept";
 /** On a shared render: for how many milliseconds what is in it is good, and its tags. */
 export const KEPT_HEADER = "X-Borgo-Kept";
 /** How many purges the front has seen: purgelog.go. */
@@ -126,7 +124,9 @@ type Asking = {
   read?: string;
   // the parts of a kept page are drawn, for the visitor of this request
   parts?: boolean;
-  guarded?: boolean;
+  // a live component was met, wherever it was drawn; and none was, on a page that needs one
+  live?: boolean;
+  noLive?: boolean;
 };
 type Owner = Asking | Watching;
 // one fill, and everybody who waits for it
@@ -189,6 +189,8 @@ export type KeepServer = {
   ending(end: PageEnd): string;
   /** The page as the front keeps it with its live parts; null where it has none, or is not to be kept. */
   frame(html: string, guarded: boolean): { head: string; html: string } | null;
+  /** What the front asks for, or null for what is no question of its. */
+  asked(text: string): (LiveAsk & { build: string }) | null;
   /** One part of a kept page, for the visitor of the request in hand. */
   part(part: LivePart, n: number, around: (element: Element) => Node, nonce: string): Promise<DrawnPart>;
 };
@@ -960,6 +962,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       const at = (owner as Asking | null) ?? asking.here();
       if (!at) throw new Error(`${where(one)}: ${lost() ?? "it is drawn outside a request [BORGO_E4211]"}`);
       if (asking.ambient() !== at) at.astray = true;
+      at.live = true;
       const props = liveProps(given);
       if (props instanceof KeepRefusal && dev) throw new Error(`${where(one)}: ${props.message}. Fix: ${props.fix} [BORGO_E4215]`);
       if (!render && at.req.headers.get(STRICT_RENDER_HEADER) === "1") {
@@ -971,12 +974,12 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         props instanceof KeepRefusal ? props.message
         : !around || !engine ? "was drawn by react-dom/server"
         : around.wire ? "is drawn whole in an answer to a navigation"
-        : lives.barred.get(one.name) ?? (!around.plain || around.fmt.mode === 4 || around.fmt.mode === 5 || around.fmt.scope & 1
+        : lives.barred(one.name) ?? (!around.plain || around.fmt.mode === 4 || around.fmt.mode === 5 || around.fmt.scope & 1
           ? "stands inside a client component, the head, or an <svg>, <math>, <select> or <noscript>, where its fallback could not be replaced"
           : null);
       if (why === null) return livePlace(one, fine, props as string, at, engine!, around!, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R);
       at.unkept ??= `${one.name}, which is live, ${why}`;
-      if (!around?.wire && around && !lives.barred.has(one.name)) once(`live\n${one.name}\n${why}`, `borgo: ${where(one)} ${why}. The page it stands on is drawn for each request, and not kept [BORGO_E4215]`);
+      if (!around?.wire && around && !lives.barred(one.name)) once(`live\n${one.name}\n${why}`, `borgo: ${where(one)} ${why}. The page it stands on is drawn for each request, and not kept [BORGO_E4215]`);
       return liveInPlace(one, fine, at);
     },
     draw(kept, given) {
@@ -1067,7 +1070,10 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (!at) return null;
       if (!at.places) {
         // (what a guard decides is kept for a page that was made for it, and says so by its live part)
-        if (guarded) at.unkept ??= "a guard decides who sees the page, and it has no live component to be asked with";
+        if (guarded && !at.live) {
+          at.noLive = true;
+          at.unkept = "a guard decides who sees the page, and it has no live component to be asked with";
+        }
         return null;
       }
       if (at.read) {
@@ -1081,6 +1087,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       at.unkept = framed;
       return null;
     },
+    asked: readLiveAsk,
     async part(part, n, around, nonce) {
       const at = asking.here();
       if (!at) return { failed: true };
@@ -1094,6 +1101,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       // the page is good for as long as the shortest of them, and is made from what they are
       const tags = encodeURIComponent(JSON.stringify([...(at.tags ?? [])]));
       if (tags.length > TAGS_BYTES) at.unkept ??= `its components have more than ${TAGS_BYTES} bytes of tags`;
+      if (at.noLive) headers.set(NO_LIVE_HEADER, "1");
       // a header's value is of visible characters
       if (at.unkept) headers.set(UNKEPT_HEADER, at.unkept.replace(/[^\x20-\x7e]/g, "?").slice(0, 300));
       else if (at.until !== undefined) headers.set(KEPT_HEADER, `${at.until === Infinity ? "-" : Math.max(0, Math.floor(at.until - Date.now()))};${tags}`);

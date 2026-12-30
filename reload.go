@@ -298,6 +298,7 @@ func (b *frontBuilds) serve(g *servedBuild) {
 	frontIsrMu.Unlock()
 	if old != nil {
 		close(old.gone)
+		go g.policies.follow(old.policies, b.current.Load, g)
 	}
 }
 

@@ -34,6 +34,19 @@ const where = (one: Live) => `<${one.name}>${one.file ? ` (${one.file})` : ""}`;
 
 export class LiveRefusal extends Error {}
 
+const BAR_MS = 60_000;
+
+/** The front's question, when it is whole. */
+export function readLiveAsk(text: string): (LiveAsk & { build: string }) | null {
+  try {
+    const ask = JSON.parse(text) as LiveAsk & { build: string };
+    const parts = Array.isArray(ask?.parts) && ask.parts.every((one) => one && typeof one.name === "string" && typeof one.props === "string" && Number.isInteger(one.mode) && Number.isInteger(one.scope) && Array.isArray(one.above));
+    return parts && typeof ask.build === "string" && typeof ask.nonce === "string" && ask.page && typeof ask.page === "object" ? ask : null;
+  } catch {
+    return null;
+  }
+}
+
 // the contexts borgo itself provides on every page: a part is given its own of each
 export function borgosContexts(): Set<unknown> {
   const { react: _, ...contexts } = csrfRuntime() ?? { react: null };
@@ -83,10 +96,15 @@ export function liveParts(deps: {
   once: (key: string, line: string) => void;
   report: (error: unknown, req: Request) => void;
 }) {
-  // what a render found out can only be drawn with its page: no page is kept with it from here on
-  const barred = new Map<string, string>();
+  // what a render found out can only be drawn with its page: no page is kept with it for a while.
+  // Not for good: it may have been one visitor's branch, and the others' page is as good as it was
+  const barred = new Map<string, { why: string; until: number }>();
   return {
-    barred,
+    barred(name: string): string | undefined {
+      const said = barred.get(name);
+      if (said && said.until <= Date.now()) barred.delete(name);
+      else return said?.why;
+    },
 
     // The page as the front keeps it: where each part stands in its bytes. The
     // marks hold a word nobody could know when the page's own texts were
@@ -165,8 +183,8 @@ export function liveParts(deps: {
       } catch (error) {
         if (!bar && engine && error instanceof engine.Unsupported) bar = `holds ${error.reason}, which the renderer does not take`;
         if (bar) {
-          barred.set(part.name, bar);
-          deps.once(`live\n${part.name}`, `borgo: ${one ? where(one) : part.name} ${bar}. The page it stands on is drawn whole for each request, and not kept [BORGO_E4215]`);
+          barred.set(part.name, { why: bar, until: Date.now() + BAR_MS });
+          deps.once(`live\n${part.name}`, `borgo: ${one ? where(one) : part.name} ${bar}. The page it stands on is drawn whole for each request for the next ${BAR_MS / 1000} seconds, and is not kept meanwhile [BORGO_E4215]`);
           return { bar };
         }
         // (that one is in the log already, with its reason)

@@ -52,6 +52,11 @@ type bridgeCheck struct {
 	own          string
 	policies     *policySource
 	grace, every time.Duration
+	// asks which boot of the render service answers (renderClient.look), and
+	// how often: what a new one says of its pages is known here that late,
+	// with no visitor to bring the word
+	look      func()
+	lookEvery time.Duration
 	since        atomic.Int64 // when the two were first seen apart; 0 while they are not
 	log, again   sparseLog
 }
@@ -63,7 +68,7 @@ func newBridgeCheck(policies *policySource) *bridgeCheck {
 }
 
 func bridgeCheckOf(policies *policySource) *bridgeCheck {
-	return &bridgeCheck{own: bridge, policies: policies, grace: bridgeGrace, every: bridgeEvery, log: sparseLog{every: time.Minute}, again: sparseLog{every: time.Minute}}
+	return &bridgeCheck{own: bridge, policies: policies, grace: bridgeGrace, every: bridgeEvery, lookEvery: 2 * bridgeEvery, log: sparseLog{every: time.Minute}, again: sparseLog{every: time.Minute}}
 }
 
 // start makes it the front's
@@ -77,10 +82,18 @@ func (b *bridgeCheck) start() {
 // watch reads the table again while the two are apart, so that they are found
 // together again with no request waiting for it, and before the grace is over
 // when a deploy took less. It ends with the front, or at the next one
+//
+// And while pages are kept, it looks for another boot, whose table may say
+// that one of them has a guard: it is read then, and not at the next visit
 func (b *bridgeCheck) watch() {
+	looked := time.Now()
 	for frontBridge.Load() == b {
 		if b.since.Load() != 0 {
 			b.policies.reread()
+		} else if b.look != nil && time.Since(looked) >= b.lookEvery && b.policies.keepsPages() {
+			b.look()
+			b.policies.routes()
+			looked = time.Now()
 		}
 		time.Sleep(b.every)
 	}

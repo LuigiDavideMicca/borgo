@@ -381,7 +381,7 @@ func TestLivePartsWithTheRenderServiceDown(t *testing.T) {
 func TestACopyOfAnotherBuildIsDropped(t *testing.T) {
 	s := &liveService{html: liveHTML, frame: liveFrame(liveHTML, "FALLBACK-A", "FALLBACK-B")}
 	s.answer = func(w http.ResponseWriter, _ *http.Request, _ func(string)) {
-		w.Header().Set(liveHeader, "no")
+		w.Header().Set(liveHeader, "old")
 		w.WriteHeader(http.StatusConflict)
 	}
 	pages, front, _ := liveFront(t, s)
@@ -562,7 +562,7 @@ func TestTheVerdictIsTheAnswerAsItIs(t *testing.T) {
 			io.WriteString(w, "TWO")
 		}, []string{"HTTP/1.1 200", "TWO"}},
 		"another build": {func(w http.ResponseWriter, _ *http.Request, _ func(string)) {
-			w.Header().Set(liveHeader, "no")
+			w.Header().Set(liveHeader, "old")
 			w.WriteHeader(409)
 		}, []string{"HTTP/1.1 200", "whole for a=1"}},
 	} {

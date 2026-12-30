@@ -1032,6 +1032,30 @@ func (f *front) draw(w http.ResponseWriter, r *http.Request) {
 	traceOf(r).hopDone()
 }
 
+// livePlaces is how many places of the gate the live parts of kept pages may
+// hold at once: three in four, and one at least. A page with a slow part holds
+// its place for as long as the part takes, and the rest of the site is drawn
+// in what is left. 0 without a gate
+func livePlaces(gate *renderGate) int {
+	if gate == nil {
+		return 0
+	}
+	return max(1, cap(gate.slots)*3/4)
+}
+
+// liveParts is draw for the live parts of a kept page, within their places.
+// With none free nothing is said (respondLive): the page is shown with its
+// fallbacks, and one whose guard was to be asked is a 503 to come back after
+func (f *front) liveParts(places *renderGate) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !places.enter(r.Context().Done()) {
+			return
+		}
+		defer places.leave()
+		f.draw(w, r)
+	}
+}
+
 // renderPlaceKey carries the way to give back the place of a request that
 // asked to upgrade
 type renderPlaceKey struct{}
@@ -1096,6 +1120,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
 	opts.served.whenServing(func() { frontPolicies.Store(policies) })
 	rc.bridge = bridgeCheckOf(policies)
+	rc.bridge.look = rc.look
 	opts.served.whenServing(rc.bridge.start)
 	opts.served.holds(policies, rc, transport)
 	// and it is told the boot stamp of every shared render too, not only of
@@ -1334,7 +1359,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	}
 	self = f
 	if opts.isr != nil {
-		opts.isr.parts, opts.isr.partsWait = f.draw, timeout
+		opts.isr.parts, opts.isr.partsWait = f.liveParts(newRenderGate(livePlaces(gate), wait)), timeout
+		policies.onTable = opts.isr.newTable
 	}
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is

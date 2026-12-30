@@ -323,6 +323,17 @@ About **3,200 lines** without step 9, and as many of tests. Steps 1 to 4 are use
 
 **Files shared with `2.0/navigation`.** Both change `front.go`, `isr.go`, `isr_front.go`, `server.ts`, `util.ts`, `internal.ts`, `boundaries.ts`, `build.ts` and, most of all, `ssr-string/engine.js`, where that branch adds more than 600 lines. New code goes in files of its own: `keep.ts`, `keep-key.ts`, `keep-watch.ts`, `live.ts`, `purgelog.go`, `keepmark.go`, `isr_live.go`. Steps 1 to 3 touch the shared files in a few lines; steps 4, 5 and 7 should start after that branch is merged.
 
+## What the review of steps 4 to 6 changed
+
+- **The key of a guarded page and its guard read one query.** A copy is used, and made, only for a query and a path in the one form that both halves read alike (`plainQuery`); any other is a whole draw. `testdata/query-readings.json` holds what Bun reads of some two thousand queries, and Go is held to it.
+- **A copy says it was made for a guard**, and a page that has one is answered from no other. The front looks for another start of the render service every two seconds, drops what was everybody's and is not any more, and purges it further out.
+- **The shared render is told constants for the browser.** What reaches it is a list, with a test that names every header.
+- **`no` and `old` are two answers.** `no` is one visitor's (a middleware that shows another page) and the copy stays. `old` is another build's, or a question that is not whole, and the copy goes.
+- **A part that needs its page bars it for a minute**, not until the process ends.
+- **Live parts have three places in four**, and the cookie of a form leaves with the form and not with the slowest part.
+- **A late part whose markup would not end with its `<template>` is sent as a text** and parsed on its own (`staysIn`, which says no to whatever it does not know).
+- **A guarded page with nothing live is asked once**, until its data or the build changes.
+
 ## Decisions
 
 Taken on 29 December 2026.
