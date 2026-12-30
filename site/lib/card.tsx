@@ -45,7 +45,10 @@ export function Card({ eyebrow, title, sub }: CardText) {
       }}
     >
       <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", height: 440, padding: "0 72px" }}>
-        <div style={{ display: "flex", fontSize: 30, fontWeight: 600, color: INK_2 }}>{eyebrow}</div>
+        <div style={{ display: "flex", alignItems: "center", fontSize: 32, fontWeight: 600, color: INK_2 }}>
+          <img src="/logo.svg" width={60} height={60} style={{ marginRight: 18 }} />
+          {eyebrow}
+        </div>
         <div style={{ display: "flex", fontSize: size, fontWeight: 600, letterSpacing: -2.5, lineHeight: 1.02, maxWidth: 940, marginTop: 16 }}>{title}</div>
         <div style={{ display: "flex", fontSize: 31, color: INK_2, marginTop: 24, lineHeight: 1.3 }}>{sub}</div>
       </div>

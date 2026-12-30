@@ -358,7 +358,7 @@ kbd {
   text-decoration-thickness: 1px;
   text-underline-offset: 0.25em;
 }
-.btn[disabled] {
+.btn[data-busy] {
   opacity: 0.65;
   cursor: progress;
 }

@@ -1,0 +1,46 @@
+// Every measured figure of the pages that are written by hand, in this one
+// file: measure again, change it here, and the home, "New in 2.0" and
+// "Intarsio" say the new one. The figures of /benchmarks are not here: they are
+// read from bench/results (lib/bench.ts).
+
+/** one page of the benchmark app, drawn by react-dom/server and by Intarsio: docs/performance.md, "The page renderer" */
+export const ENGINE = {
+  day: "24 December 2026",
+  connections: 64,
+  rounds: 27,
+  // pages a second, and what the median visitor waits, in milliseconds; the
+  // lowest and the highest round beside each
+  pages: { react: 2856, intarsio: 4748, reactRange: [1732, 3255], intarsioRange: [2103, 5314] },
+  wait: { react: 20.5, intarsio: 12.0 },
+  // at half the load react-dom/server can carry, the slowest request in a thousand
+  halfLoad: { react: 26.0, intarsio: 26.1 },
+} as const;
+
+/** what a home page transfers until it has loaded, and how much of it is code, in kB: one run each, 1440 x 900, an empty cache */
+export const HOMES_DAY = "30 December 2026";
+export const HOMES: ReadonlyArray<readonly [name: string, total: number, code: number]> = [
+  ["borgo", 155, 78],
+  ["SolidStart", 310, 98],
+  ["Astro", 338, 9],
+  ["Nuxt", 1363, 827],
+  ["Next.js", 1623, 1104],
+];
+
+/** an empty page with one API call, 8 visitors at once: how many fewer pages a second 2.0 serves than 1.7, in percent */
+export const EMPTY_PAGE_SLOWER = 3;
+
+/** how many times as many static files a second Elysia serves: bench/results */
+export const STATIC_FILES = "more than three times as many";
+
+/** a server page with one client component, in kB gzipped: docs/client-navigation.md, "use client" in a server page */
+export const SENT = {
+  // React and everything else, for the page's first visit
+  all: 76.3,
+  // what borgo adds of its own: it finds the pieces and hands them to React
+  finder: 7.1,
+  // the same page hydrated whole
+  whole: 80.0,
+} as const;
+
+/** the npm package, in MB */
+export const PACKAGE = { before: 0.47, now: 2.2, parser: 6 } as const;

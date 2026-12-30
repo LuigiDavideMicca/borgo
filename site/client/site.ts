@@ -2,7 +2,10 @@
 // handful of listeners on the document, so a page that ships no page
 // JavaScript still copies a command and says what it weighed. A client entry: borgo
 // bundles it, names it by its hash and loads it where pages/_layout.tsx asks
-// for it, under the page's nonce. The colours are theme.ts's, not this file's.
+// for it, under the page's nonce. The colours are borgo's too:
+// setTheme writes the cookie of theme.ts and repaints the page.
+import { setTheme, type Theme } from "borgo-framework";
+
 const doc = document;
 
 doc.addEventListener("click", (e) => {
@@ -36,6 +39,42 @@ doc.addEventListener("click", (e) => {
     return;
   }
 });
+
+// the three colours, in the header: the form of components/ThemeToggle.tsx,
+// answered here instead of by /_theme. The buttons follow <html>, whoever paints it
+function colours() {
+  const form = doc.querySelector<HTMLFormElement>("form.theme");
+  if (!form) return;
+  const root = doc.documentElement;
+  const mark = () => {
+    for (const button of form.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.value === root.dataset.theme));
+  };
+  form.addEventListener("submit", (e) => {
+    const chosen = (e.submitter as HTMLButtonElement | null)?.value;
+    if (!chosen) return;
+    e.preventDefault();
+    setTheme(chosen as Theme);
+  });
+  new MutationObserver(mark).observe(root, { attributeFilter: ["data-theme"] });
+  // a page the browser kept while another one was read: the choice may be newer
+  addEventListener("pageshow", (e: PageTransitionEvent) => {
+    const kept = e.persisted && /(?:^|; )borgo_theme=(\w+)/.exec(doc.cookie)?.[1];
+    if (kept && kept !== root.dataset.theme) setTheme(kept as Theme);
+  });
+}
+
+// "You choose the pieces that move", for a finger: a touched piece of the code
+// stays lit until another is, or it is touched again. A mouse and the keyboard
+// need no script for it (styles/home.scss)
+function choose() {
+  const scene = doc.querySelector<HTMLElement>(".pick");
+  scene?.addEventListener("click", (e) => {
+    const piece = (e.target as Element).closest<HTMLElement>("[data-lights]")?.dataset.lights;
+    if (!piece) return;
+    if (scene.dataset.lit === piece) delete scene.dataset.lit;
+    else scene.dataset.lit = piece;
+  });
+}
 
 // a copy button on every block of code in the docs, added here so that the
 // rendered html stays plain
@@ -102,7 +141,7 @@ function weigh() {
       line.textContent = "Your browser does not say what this page weighed.";
       return;
     }
-    // an island, or a "use client" component of a server page
+    // an island, a "use client" component of a server page, or the colours
     const live = doc.querySelectorAll("[data-borgo-island]").length + doc.querySelectorAll("[data-live-piece]").length;
     const pieces = live === 0 ? "No piece of it runs in your browser" : live === 1 ? "One piece of it runs in your browser" : `${live} pieces of it run in your browser`;
     const had = sent < all * 0.9 ? ` Your browser already had ${sent < 1000 ? "nearly all" : kB(all - sent)} of it.` : "";
@@ -144,7 +183,9 @@ function spy() {
 }
 
 // a module script runs once the document is parsed
+colours();
 dress();
+choose();
 light();
 weigh();
 spy();

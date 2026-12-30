@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { href, Island } from "borgo-framework";
+import { href } from "borgo-framework";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import {
   AUTHOR,
   AUTHOR_GITHUB,
@@ -66,7 +67,7 @@ export function Nav({ version, here }: { version: string; here: string }) {
             GitHub
           </a>
           {/* light, dark, or as the system says: theme.ts, and a form that works with JavaScript off */}
-          <Island name="ThemeToggle" />
+          <ThemeToggle />
         </nav>
       </div>
     </header>

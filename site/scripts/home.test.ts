@@ -37,7 +37,8 @@ describe("the home page's example", () => {
 
 test("one yellow house for each live piece of the page", () => {
   const islands = new Set([...(page + read("components/Chrome.tsx")).matchAll(/<Island\s+name="(\w+)"/g)].map((m) => m[1]));
-  // the search is the page's one client component outside <Island>
+  // beside the islands: the search, a client component, and the colours, a form with a few lines of client/site.ts
+  const others = [read("components/TeamSearch.tsx"), read("components/ThemeToggle.tsx")].join("").match(/data-live-piece=""/g)!;
   expect(HOUSES.code).toBe(LIVE.length);
-  expect(islands.size + 1).toBe(LIVE.length);
+  expect(islands.size + others.length).toBe(LIVE.length);
 });

@@ -316,20 +316,36 @@
 }
 // pointing at a piece of the code, or at its line below, lights the piece of
 // the running page it draws, and the other way round
+@mixin lit($piece, $edge) {
+  [data-piece]:not([data-piece="#{$piece}"]) {
+    opacity: 0.4;
+  }
+  [data-piece="#{$piece}"] {
+    box-shadow: 0 0 0 4px $edge;
+  }
+  button[data-lights="#{$piece}"] {
+    box-shadow: 0 0 0 2px $edge;
+  }
+  .lit[data-lights="#{$piece}"]:not([data-lights="client"]) {
+    background: color-mix(in srgb, #{$edge} 13%, transparent);
+  }
+}
 @each $piece, $edge in (client: var(--hot), server: var(--roof), page: var(--roof)) {
-  .pick:has([data-lights="#{$piece}"]:is(:hover, :focus-visible), [data-lights="#{$piece}"] :focus-visible, [data-piece="#{$piece}"]:hover, [data-piece="#{$piece}"] :focus-visible) {
-    [data-piece]:not([data-piece="#{$piece}"]) {
-      opacity: 0.4;
+  @media (hover: hover) {
+    .pick:has([data-lights="#{$piece}"]:is(:hover, :focus-visible), [data-lights="#{$piece}"] :focus-visible, [data-piece="#{$piece}"]:hover, [data-piece="#{$piece}"] :focus-visible) {
+      @include lit($piece, $edge);
     }
-    [data-piece="#{$piece}"] {
-      box-shadow: 0 0 0 4px $edge;
+  }
+  // a finger cannot point: what it touched last stays lit (client/site.ts)
+  @media (hover: none) {
+    .pick[data-lit="#{$piece}"] {
+      @include lit($piece, $edge);
     }
-    button[data-lights="#{$piece}"] {
-      box-shadow: 0 0 0 2px $edge;
-    }
-    .lit[data-lights="#{$piece}"]:not([data-lights="client"]) {
-      background: color-mix(in srgb, #{$edge} 13%, transparent);
-    }
+  }
+}
+@media (hover: none) {
+  .pick [data-lights] {
+    cursor: pointer;
   }
 }
 .app h3[data-piece] {
@@ -1191,7 +1207,7 @@
     line-height: 1.55;
   }
   .home > section {
-    padding-block: 36px;
+    padding-block: 34px;
   }
   .home h2 + p {
     font-size: 17px;

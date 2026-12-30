@@ -45,7 +45,7 @@ export default function Pulse({ borgo, go, here, up }: { borgo: string; go: stri
       <span className="pulse-dot" aria-hidden="true" />
       <p>
         <b>{live ? "Live" : "When this page was drawn"}:</b> borgo {borgo} on {go.replace(/^go/, "Go ")}, up for <span className="pulse-up">{span(beat.up)}</span>,{" "}
-        {readers} {readers === 1 ? "reader" : "readers"} on this site.
+        {readers} {readers === 1 ? "reader" : "readers"} here now.
       </p>
     </div>
   );

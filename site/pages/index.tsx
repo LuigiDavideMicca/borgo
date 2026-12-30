@@ -5,6 +5,7 @@ import piazzaShot from "@/images/showcase/piazza-front.png";
 import { BuildingOf, HOUSES, LastHill, LIVE, Plan, Scene } from "@/components/Scene";
 import { Team } from "@/components/Team";
 import { PLACES } from "@/components/walls";
+import { EMPTY_PAGE_SLOWER, ENGINE, HOMES, HOMES_DAY, STATIC_FILES } from "@/lib/figures";
 import { version } from "@/lib/version";
 import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SPONSOR, doc, seo } from "@/lib/site";
 
@@ -56,6 +57,7 @@ export const head = (_: Props, ctx: HeadContext): Head => {
 };
 
 const fmt = (n: number) => n.toLocaleString("en-US");
+const share = (part: number, whole: number) => `${Math.round((part / whole) * 1000) / 10}%`;
 
 const Out = ({ to, children }: { to: string; children: ReactNode }) => (
   <a href={to} rel="noopener">
@@ -105,16 +107,6 @@ const STORIES: Array<{ title: string; steps: Array<[where: string, what: ReactNo
       ["Cache", <>One call, <code>borgo.RevalidateTag</code>, and the copies that are now old are thrown away.</>],
     ],
   },
-];
-
-// what each home page transfers on a first visit, and how much of it is code:
-// measured on 30 December 2026, one run each, 1440 x 900, an empty cache
-const HOMES: Array<[name: string, total: number, code: number]> = [
-  ["borgo", 155, 78],
-  ["SolidStart", 310, 98],
-  ["Astro", 338, 9],
-  ["Nuxt", 1363, 827],
-  ["Next.js", 1623, 1104],
 ];
 
 const NOT: Array<[need: string, say: ReactNode]> = [
@@ -175,7 +167,7 @@ export default function Home({ status }: Props) {
           <h2 id="modes-h">You choose the pieces that move</h2>
           <p>
             The list is made on the server, and its code stays there. The search box says <code>"use client"</code>, so the browser gets its code too, and
-            nothing else. Try it, and point at the code to see which piece it draws.
+            nothing else. Try it. Then choose a line of the code, and see which piece it draws.
           </p>
         </div>
         <Team />
@@ -258,13 +250,13 @@ export default function Home({ status }: Props) {
                   <noscript>
                     <p>The form needs JavaScript, because its answer is JSON.</p>
                   </noscript>
-                  <Island name="Gate" />
+                  <Island name="Gate" client="visible" />
                 </div>
               )}
             </div>
           ))}
           <div className="follow-live">
-            <Island name="Pulse" props={{ borgo: status.borgo, go: status.go, here: status.here, up: status.up }} />
+            <Island name="Pulse" client="visible" props={{ borgo: status.borgo, go: status.go, here: status.here, up: status.up }} />
           </div>
         </div>
       </section>
@@ -318,16 +310,16 @@ export default function Home({ status }: Props) {
           <ul className="beams">
             <li data-own="">
               <span>Intarsio</span>
-              <b style={{ width: "100%" }}>4,748</b>
+              <b style={{ width: "100%" }}>{fmt(ENGINE.pages.intarsio)}</b>
             </li>
             <li>
               <span>react-dom/server</span>
-              <b style={{ width: "60.2%" }}>2,856</b>
+              <b style={{ width: share(ENGINE.pages.react, ENGINE.pages.intarsio) }}>{fmt(ENGINE.pages.react)}</b>
             </li>
           </ul>
           <p>
-            One page of our benchmark app with 64 connections pushing. The median visitor waits 12.0 ms instead of 20.5. Medians of 27 rounds, on one laptop that was
-            busy with other work. <a href={doc("performance", "the-page-renderer")}>The ranges, and the rows where the two are level</a>
+            One page of our benchmark app with {ENGINE.connections} connections pushing. The median visitor waits {ENGINE.wait.intarsio.toFixed(1)} ms instead of{" "}
+            {ENGINE.wait.react}. Medians of {ENGINE.rounds} rounds, on one laptop that was busy with other work. <a href={doc("performance", "the-page-renderer")}>The ranges, and the rows where the two are level</a>
           </p>
         </div>
         <div className="weights">
@@ -336,29 +328,29 @@ export default function Home({ status }: Props) {
             {HOMES.map(([name, total, code]) => (
               <li key={name} data-own={name === "borgo" ? "" : undefined}>
                 <span>{name}</span>
-                <b style={{ width: `${Math.round((total / 1623) * 1000) / 10}%` }}>
-                  <i style={{ width: `${Math.round((code / total) * 1000) / 10}%` }} />
+                <b style={{ width: share(total, Math.max(...HOMES.map((h) => h[1]))) }}>
+                  <i style={{ width: share(code, total) }} />
                   <em>{fmt(total)}</em>
                 </b>
               </li>
             ))}
           </ul>
           <p>
-            <span className="key">The strip along the bottom is code.</span> A first visit to each site on 30 December 2026: one run, 1440 × 900, nothing in the cache. borgo's
-            figure is this page, on 2.0. What it weighed for you is written at its foot.
+            <span className="key">The strip along the bottom is code.</span> A first visit to each site on {HOMES_DAY}: one run, 1440 × 900, nothing in the cache, counted at load.
+            borgo's figure is this page: the line at its foot counts on in your browser, as pictures arrive.
           </p>
         </div>
         <div className="slower">
           <h3>Where borgo is slower, or heavier</h3>
           <ul>
             <li>
-              <b>Static files.</b> Elysia serves more than three times as many a second in <a href={href("/benchmarks")}>our own runs</a>.
+              <b>Static files.</b> Elysia serves {STATIC_FILES} a second in <a href={href("/benchmarks")}>our own runs</a>.
             </li>
             <li>
-              <b>An empty page with one API call.</b> With 8 visitors at once, 2.0 serves about 3% fewer pages a second than 1.7.
+              <b>An empty page with one API call.</b> With 8 visitors at once, 2.0 serves about {EMPTY_PAGE_SLOWER}% fewer pages a second than 1.7.
             </li>
             <li>
-              <b>Code on the home page.</b> {HOMES[0]![2]} kB here, 9 kB at Astro. React is most of it.
+              <b>Code on the home page.</b> {HOMES[0]![2]} kB here, {HOMES.find((h) => h[0] === "Astro")![2]} kB at Astro. React is most of it.
             </li>
           </ul>
           <p>

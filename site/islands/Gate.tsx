@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "borgo-framework";
 
 type Answer = { status: number; body: unknown };
@@ -11,6 +11,16 @@ export default function Gate() {
   const [fields, setFields] = useState<Record<string, string>>({});
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [busy, setBusy] = useState(false);
+  // this code may arrive after the visitor has begun to type: until it is here
+  // the button waits, and what was typed is kept
+  const [ready, setReady] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const typed = form.current!.querySelectorAll("input");
+    setName(typed[0]!.value);
+    setFrom(typed[1]!.value);
+    setReady(true);
+  }, []);
 
   async function knock(e: FormEvent) {
     e.preventDefault();
@@ -42,7 +52,7 @@ export default function Gate() {
   const ok = answer?.status === 200;
   return (
     <div className="gate">
-      <form onSubmit={knock} noValidate className="gate-form">
+      <form ref={form} onSubmit={knock} noValidate className="gate-form">
         <label>
           <span>Your name</span>
           <input value={name} onChange={(e) => setName(e.target.value)} aria-invalid={fields.name ? true : undefined} aria-describedby={fields.name ? "gate-name" : undefined} autoComplete="off" placeholder="Olga" />
@@ -61,7 +71,7 @@ export default function Gate() {
             </small>
           )}
         </label>
-        <button type="submit" className="btn primary" disabled={busy}>
+        <button type="submit" className="btn primary" disabled={busy || !ready} data-busy={busy ? "" : undefined}>
           {busy ? "Knocking…" : "Knock at the gate"}
         </button>
         <p className="gate-hint">Leave a field empty, or say you come from Vercel, and see what Go answers.</p>
