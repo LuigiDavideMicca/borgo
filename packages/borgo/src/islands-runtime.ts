@@ -41,21 +41,27 @@ export function mountIslands({ names, load }: MountIslandsOptions): AskIslands {
   const wanted = new Map<Element, IslandRow>();
   let react: IslandsReact | undefined;
   let coming: Promise<void> | undefined;
+  let failed = false;
   let spoken: I18nPayload | undefined;
 
   const start = () => {
     for (const [el, row] of wanted) {
       wanted.delete(el);
-      // (one that left the page meanwhile is found again if it comes back)
-      if (!el.isConnected) met.delete(el);
-      else {
+      if (left(el)) continue;
+      // (thrown in here it would be a rejection, and the end of the others)
+      try {
         const root = react!.start(el, row, drawn.has(el));
         if (globalThis.__BORGO_NAVIGATION__) roots.set(el, root);
+      } catch (error) {
+        reportError(error);
       }
     }
   };
-  // a download that fails is said, and asked for again by the next island that wants it, or when the network is back:
-  // what the server drew stays
+  // One that is out of the page: in an app that navigates by data it is found again if it comes back. In another nobody
+  // looks for it again, and it is taken over where it is: it was matched to its row while it was in the page
+  const left = (el: Element) => globalThis.__BORGO_NAVIGATION__ && !el.isConnected && met.delete(el);
+  // a download that fails is said, once, and asked for again by the next island that wants it, or when the network is
+  // back: what the server drew stays
   const fetch = () =>
     (coming ??= load().then(
       (file) => {
@@ -65,13 +71,14 @@ export function mountIslands({ names, load }: MountIslandsOptions): AskIslands {
       },
       (error) => {
         coming = undefined;
-        addEventListener("online", () => wanted.size && void fetch(), { once: true });
-        console.error("borgo: the islands of this page could not be loaded", error);
-        reportError(error);
+        if (failed) return;
+        failed = true;
+        addEventListener("online", () => wanted.size && void fetch());
+        reportError(new Error("borgo: the islands of this page could not be loaded: no network, or a deploy took their files (docs/deploy.md)", { cause: error }));
       },
     ));
   const want = (el: Element, row: IslandRow) => {
-    if (!el.isConnected) return void met.delete(el);
+    if (left(el)) return;
     wanted.set(el, row);
     if (react) start();
     else void fetch();

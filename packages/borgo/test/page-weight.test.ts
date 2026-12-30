@@ -32,10 +32,11 @@ const WEIGHTS: Record<string, { now: Weight; then: Weight }> = {
   "[lang]/hello": { now: { gzip: 83665, files: 4 }, then: { gzip: 84050, files: 3 + SPLIT } },
   // 1.7.0: 74948; 2.0 before what an app does not use was taken out: 75807
   // (with an island that is live: the loader, what import() is made of, the islands' own file, React - each linked in the
-  // document. The 507 B are what it costs that a page like the next one downloads no React)
-  island: { now: { gzip: 75455, files: 4 }, then: { gzip: 74948 + 520, files: 2 + SPLIT + 1 } },
+  // document. The 565 B are what it costs that a page like the next one downloads no React, and 58 of them what is said, once,
+  // when React does not come)
+  island: { now: { gzip: 75513, files: 4 }, then: { gzip: 74948 + 570, files: 2 + SPLIT + 1 } },
   // with visible islands alone, before one is near: React was downloaded here too
-  waiting: { now: { gzip: 1678, files: 2 }, then: { gzip: 74948, files: 2 } },
+  waiting: { now: { gzip: 1736, files: 2 }, then: { gzip: 74948, files: 2 } },
 };
 // a name the minifier chose otherwise moves the gzip of a file by some bytes with no change in it
 const MARGIN = 24;

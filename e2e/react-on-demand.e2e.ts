@@ -165,19 +165,40 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
       await page.goto(`${base}/far`);
       await settle(page);
       expect(asked).toEqual([]);
-      const failed = page.waitForEvent("console", (one) => one.text().includes("the islands of this page could not be loaded"));
+      const failed = page.waitForEvent("pageerror", (one) => one.message.includes("the islands of this page could not be loaded"));
       await page.locator("#one").scrollIntoViewIfNeeded();
       await failed;
       down = false;
       await page.locator("#two").scrollIntoViewIfNeeded();
       await works(page, "two");
       await works(page, "one");
+      // React's own file, which the one asked for imports. A browser may keep that it failed (Safari does): the page
+      // is the server's until it is loaded again, and the failure is said once
+      const second = await there.newPage();
+      const wrong: string[] = [];
+      second.on("pageerror", (one) => wrong.push(one.message));
+      down = true;
+      await second.route(/\/assets\/.*\.js$/, async (route) => {
+        const answer = await route.fetch();
+        return down && /Minified React error/.test(await answer.text()) ? route.abort() : route.fulfill({ response: answer });
+      });
+      await second.goto(`${base}/now`);
+      await expect.poll(() => wrong.length).toBe(1);
+      down = false;
+      for (let i = 0; i < 3; i++) await second.evaluate(() => dispatchEvent(new Event("online")));
+      await settle(second);
+      await second.locator("#one").click();
+      // (docs/client-navigation.md says so)
+      await expect(second.locator("#one")).toHaveText(name === "webkit" ? "one 0" : "one 1");
+      expect(wrong.length).toBe(1);
+      await second.reload();
+      await works(second, "one");
     } finally {
       await there.close();
     }
   });
 
-  test("one that is taken out of the page while React comes is not started, nor in the way of the others", async ({ page }) => {
+  test("one that is taken out of the page while React comes, and put back later, is live", async ({ page }) => {
     const seen = await asks(page);
     let free = () => {};
     const held = new Promise<void>((done) => (free = done));
@@ -191,9 +212,16 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
     free();
     await page.locator("#two").scrollIntoViewIfNeeded();
     await works(page, "two");
-    expect(await page.evaluate(() => Object.keys((self as unknown as { gone: Element }).gone).length)).toBe(0);
-    // it comes back only by being looked for, and no page of this kind looks: it is markup
+    await page.evaluate(() => document.querySelector("h1")!.after((self as unknown as { gone: Element }).gone));
+    await works(page, "one");
     expect(seen.wrong).toEqual([]);
+  });
+
+  // (a file of the build before, put beside this one's: docs/deploy.md)
+  test("a script the build did not record is served all the same, and not for a year", async ({ request }) => {
+    writeFileSync(join(dir, "public", "assets", "islands-react-before00.js"), "export {};\n");
+    const answer = await request.get(`${base}/assets/islands-react-before00.js`);
+    expect([answer.status(), answer.headers()["cache-control"]]).toEqual([200, "no-cache"]);
   });
 
   test("the files are asked for under the policy of the page: its nonce is on every link", async ({ request }) => {

@@ -51,6 +51,20 @@ describe("what the server says", () => {
     expect(eager(["toString", "load"])).toBe(true);
   });
 
+  // (a page is written in JavaScript too: the base drew it, and the browser took what is neither of the two for "load")
+  test("a client that is no text is read as load, on the page and in a copy of it", () => {
+    for (const client of [null, undefined, false, 0, {}, ["visible"], () => {}] as unknown[]) {
+      const told = new PageIslands(() => "k3y");
+      told.row("i0", "Label", client as string, '{"text":"one"}');
+      told.see(new TextEncoder().encode(`<div data-borgo-iid="i0" data-borgo-key="${told.key}"></div>`));
+      const tail = told.tail((text) => text);
+      expect([String(client), tail.eager, table(tail.table)]).toEqual([String(client), true, { i0: ["Label", "load", { text: "one" }] }]);
+      // a page the front kept before this one was built has the row as it was
+      const row = `"i0":["Label",${JSON.stringify(client) ?? null},{}]`;
+      expect([row, new PageIslands(() => "k3y", { key: "k3y", rows: [["i0", row]] }).tail((text) => text).eager]).toEqual([row, true]);
+    }
+  });
+
   test("a page with no island has no key, no table and no tag", () => {
     let minted = 0;
     const told = new PageIslands(() => `${minted++}`);
@@ -342,41 +356,83 @@ describe("what the browser mounts", () => {
     for (const body of [forged(), forged(' data-borgo-iid="i0" data-borgo-key="x"') + far, forged(' data-borgo-iid="i0" data-borgo-key="k3y"') + ours]) expect(waiting(body).files.length).toBe(0);
   });
 
-  test("one that is no longer in the page as React comes is not started, and is once it is back and asked for", async () => {
-    const { ask, log, comes } = waiting(ours);
-    const el = document.querySelector("[data-borgo-iid]")!;
-    el.remove();
-    await comes();
-    expect(log).toEqual([]);
-    document.body.append(el);
-    ask(), ask();
-    expect(log).toEqual(["start one"]);
+  test("one that is out of the page as React comes is started all the same, since nobody looks for it again: but in an app that navigates by data, which does", async () => {
+    for (const by of ["document", "data"]) {
+      if (by === "data") globalThis.__BORGO_NAVIGATION__ = true;
+      try {
+        const { ask, log, comes } = waiting(ours);
+        const el = document.querySelector("[data-borgo-iid]")!;
+        el.remove();
+        await comes();
+        expect([by, log]).toEqual([by, by === "data" ? [] : ["start one"]]);
+        document.body.append(el);
+        ask(), ask();
+        expect([by, log]).toEqual([by, ["start one"]]);
+      } finally {
+        delete (globalThis as { __BORGO_NAVIGATION__?: boolean }).__BORGO_NAVIGATION__;
+      }
+    }
   });
 
-  test("a download that fails is said, and asked for again when the network is back, for those that wait", async () => {
-    const { log, files, comes } = waiting(ours);
+  const reports = async (run: (reported: Error[]) => Promise<void>) => {
     const real = globalThis.reportError;
-    const reported: unknown[] = [];
+    const reported: Error[] = [];
     globalThis.reportError = (error) => void reported.push(error);
     try {
-      files[0]!.reject(new Error("gone"));
-      await Bun.sleep(0);
+      await run(reported);
     } finally {
       globalThis.reportError = real;
     }
-    expect([said.join(), reported.length, files.length]).toEqual([expect.stringContaining("the islands of this page could not be loaded"), 1, 1]);
-    self.dispatchEvent(new Event("online"));
-    await comes(1);
-    self.dispatchEvent(new Event("online"));
-    expect([log, files.length]).toEqual([["start one"], 2]);
-  });
+  };
+
+  test("a download that fails is said once with what may be the cause, and asked for again by one listener when the network is back, for those that wait", () =>
+    reports(async (reported) => {
+      const { log, files, seen, comes } = waiting(far);
+      const add = spyOn(globalThis, "addEventListener");
+      const gone = new Error("gone");
+      // every island that comes near asks again, and is not one more thing to say
+      for (const n of [0, 1]) {
+        seen[n * 2 + 1]!.arrive();
+        files[n]!.reject(gone);
+        await Bun.sleep(0);
+      }
+      expect([files.length, reported.length, add.mock.calls.filter(([type]) => type === "online").length]).toEqual([2, 1, 1]);
+      add.mockRestore();
+      expect(reported[0]!.message).toMatch(/^borgo: the islands of this page could not be loaded.*network.*deploy/);
+      expect(reported[0]!.cause).toBe(gone);
+      self.dispatchEvent(new Event("online"));
+      self.dispatchEvent(new Event("online"));
+      expect(files.length).toBe(3);
+      await comes(2);
+      self.dispatchEvent(new Event("online"));
+      expect([log, files.length]).toEqual([["start one", "start two"], 3]);
+    }));
+
+  // (an <img name="cookie"> of the page's own, which stands in front of document.cookie, is one that throws)
+  test("one that cannot be started is said as any error of the page is, and is in nobody's way", () =>
+    reports(async (reported) => {
+      const both = far.replaceAll('"visible"', '"load"');
+      const { log, files } = waiting(both);
+      const rejected: unknown[] = [];
+      const on = (error: unknown) => void rejected.push(error);
+      process.on("unhandledRejection", on);
+      const start = (_: Element, [, , props]: [string, string, unknown]) => {
+        if ((props as { text: string }).text === "one") throw new Error("no cookie");
+        log.push("start two");
+        return { unmount() {} };
+      };
+      files[0]!.resolve({ react: { start, language() {} } });
+      await Bun.sleep(5);
+      process.off("unhandledRejection", on);
+      expect([log, reported.map((one) => one.message), rejected]).toEqual([["start two"], ["no cookie"], []]);
+    }));
 
   test("nothing is downloaded for one that has left the page, for another framework's, or for nobody when the network is back", async () => {
+    globalThis.__BORGO_NAVIGATION__ = true;
     const gone = waiting(far);
     document.body.replaceChildren();
     gone.seen[1]!.arrive();
     expect(gone.files.length).toBe(0);
-    globalThis.__BORGO_NAVIGATION__ = true;
     const real = globalThis.reportError;
     globalThis.reportError = () => {};
     try {
