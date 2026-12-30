@@ -3,7 +3,7 @@
 import type { createElement as CreateElement } from "react";
 import type { hydrateRoot as HydrateRoot } from "react-dom/client";
 import { withCsrf, withI18n, withSite } from "./internal";
-import { islandsIn, readIslandTable, type IslandRow } from "./island-table";
+import { eachIsland, readIslandTable, type IslandRow } from "./island-table";
 import { csrfToken, pageLanguage, pageSite } from "./page-state";
 
 export type MountIslandsOptions = {
@@ -38,7 +38,7 @@ export function mountIslands({ createElement, hydrateRoot, islands, given }: Mou
     observer.observe(el);
   };
   const look = () => {
-    if (page) for (const [el, row] of islandsIn(document, page, islands)) mount(el, row);
+    if (page) eachIsland(document, page, islands, mount);
     given?.(mount);
   };
   look();

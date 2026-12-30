@@ -3,7 +3,7 @@
 // hydrates. No React here, and nothing of an app without adapters imports it: a
 // subpath of its own (borgo-framework/adapter-islands, internal), since a module the pages' bundle
 // reads and drops still moves the names its minifier gives.
-import { find, islandsIn, MARKER, readIslandTable, type IslandRow, type IslandTable } from "./island-table";
+import { eachIsland, find, MARKER, readIslandTable, type IslandRow, type IslandTable } from "./island-table";
 import type { createElement as CreateElement, useEffect as UseEffect, useId as UseId, useRef as UseRef } from "react";
 
 // an island as one render drew it, told to the document around it
@@ -17,8 +17,8 @@ export { readIslandTable, type IslandTable };
 // of its markers, whether <head> can still take what one brings, and the row
 // of its table each one is
 export type IslandWatch = (() => void) & {
-  react?: { key: string | null; next: () => string; row: (id: string, name: string, client: string, props: string) => void };
-  adapter?: { key: string | null; mine: () => void; drawn: (island: DrawnIsland) => boolean; row: (id: string, name: string, client: string, props: string) => void };
+  react?: { key: string | null; next: (place?: string) => string; row: (id: string, name: string, client: string, props: string) => void };
+  adapter?: { key: string | null; next: (place: string) => string; mine: () => void; drawn: (island: DrawnIsland) => boolean; row: (id: string, name: string, client: string, props: string) => void };
 };
 
 const ofDocument = <K extends "head" | "styleSheets">(name: K): Document[K] => Reflect.get(Document.prototype, name, document);
@@ -178,9 +178,9 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
     },
     mountAll(root, page) {
       if (!page) return;
-      for (const [el, [name, client, props], id] of islandsIn(root, page, table)) {
+      eachIsland(root, page, table, (el, [name, client, props], id) => {
         if (!live.has(el) && !theirs(el)) mount(el, name, JSON.stringify(props), client, id);
-      }
+      });
     },
     unmountAll(root) {
       for (const [el, island] of [...live]) if (Node.prototype.contains.call(root, el)) island.unmount();

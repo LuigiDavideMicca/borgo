@@ -2,33 +2,66 @@
 // reads it): the key, the rows, and what <Island> draws for one of React's.
 import type { createElement as CreateElement, ReactNode } from "react";
 import type { IslandWatch } from "./adapter-islands";
+import { createHash } from "node:crypto";
 import { csrfRuntime } from "./internal";
 
 // JSON as the text of a <script>: nothing in it ends the element (util.ts, scriptJson, whose text is not made yet)
+// A page that is written to a file (borgo export): the same page is the same bytes at every export, so its key is made
+// of them, with the key itself left blank. It is drawn with a random one all the same, which is what is replaced: with a
+// word known before, text of a stranger's could hold it, and be given the key
+export function fileKey(html: string): string {
+  // (borgo's own tags are the last)
+  const key = [...html.matchAll(/<script type="module"[^>]* data-borgo-loader="([0-9a-f]{32})"/g)].at(-1)?.[1];
+  if (!key || !html.includes(`<script type="application/json" data-borgo-islands="${key}">`)) return html;
+  const pieces = html.split(key);
+  return pieces.join(createHash("sha256").update(pieces.join("\0")).digest("hex").slice(0, 32));
+}
+
 const inScript = (json: string) => json.replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 
 // a row, as JSON: `props` is the text of them already
 export const rowJson = (id: string, name: string, client: string, props: string): string => `${JSON.stringify(id)}:[${JSON.stringify(name)},${JSON.stringify(client)},${props}]`;
 
+// The ids of the islands of one document, or of one answer to a navigation: where an island stands (React's useId, or
+// "" where none is asked for) and the number of the drawing there. The place is not enough: the skeleton of a part and
+// the content it stands for have one, and so have the children two client components show later; one of them may be
+// thrown away, and its props are nobody's to read. ("N" is in no useId, whose digits are 0-9 and a-v)
+export class IslandIds {
+  private drawn = new Map<string, number>();
+  next(place = ""): string {
+    const at = place.replace(/[^A-Za-z0-9]/g, "");
+    const n = this.drawn.get(at) ?? 0;
+    this.drawn.set(at, n + 1);
+    return at ? (n ? `${at}N${n}` : at) : `i${n}`;
+  }
+}
+
+// (a row for an id that has one would be the wrong props in one of two markers: neither has any)
+export const oneRow = <T>(rows: Map<string, T | null>, id: string, name: string, row: T): void => {
+  if (rows.has(id)) console.error(`borgo: two islands "${name}" were drawn with the id ${id}, and neither is mounted. This is a fault of borgo's: please report it`);
+  rows.set(id, rows.has(id) ? null : row);
+};
+
+// (what is kept of the last piece, for a marker cut in two)
+const LONGEST = 4_096;
+const IID = "data-borgo-iid";
+
 // The islands of one document, of every framework: one key and one table
-export class PageIslands {
+export class PageIslands extends IslandIds {
   private made = "";
-  private count = 0;
-  private rows = new Map<string, string>();
+  private rows = new Map<string, string | null>();
   private sent = new Set<string>();
   private rest = "";
-  constructor(private mint: () => string) {}
+  constructor(private mint: () => string) {
+    super();
+  }
   // (made by the first island: a page with none has none)
   get key(): string {
     return (this.made ||= this.mint());
   }
-  // the id of an island that has no id scope to be known by. Not useId: it would move the ids React counts after it,
-  // which the browser's root counts from the start. No useId's begins so
-  next(): string {
-    return `i${this.count++}`;
-  }
   row(id: string, name: string, client: string, props: string): void {
-    this.rows.set(id, rowJson(id, name, client, props));
+    if (id.length > LONGEST / 2) console.error(`borgo: the island "${name}" stands too deep in the page to be mounted: its id has ${id.length} characters`);
+    oneRow(this.rows, id, name, rowJson(id, name, client, props));
   }
   // What is sent, piece by piece. A row is written for a marker that was in it: an island that was drawn and thrown
   // away - a part that failed after it, a drawing that was begun again - is told to nobody
@@ -36,13 +69,18 @@ export class PageIslands {
     if (!this.made) return;
     const text = this.rest + Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
     // (as markup writes it, or as data does: the children a client component has not shown are in the page's script)
-    for (const [, id] of text.matchAll(new RegExp(`data-borgo-iid\\W+(\\w+)\\W+data-borgo-key\\W+${this.made}\\b`, "g"))) this.sent.add(id!);
-    // (a marker may be cut between two pieces: an id is short)
-    this.rest = text.slice(-300);
+    let read = 0;
+    for (const met of text.matchAll(new RegExp(`${IID}\\W+(\\w+)\\W+data-borgo-key\\W+${this.made}\\b`, "g"))) {
+      this.sent.add(met[1]!);
+      read = met.index + met[0].length;
+    }
+    // a marker may be cut between two pieces: from where the last one begins, or in its first word
+    const begins = text.lastIndexOf(IID);
+    this.rest = text.slice(Math.max(read, text.length - LONGEST, begins < read ? text.length - IID.length : begins));
   }
   // the table, and what the tag of an entry that reads it carries; nothing on a page without an island
   tail(redact: (text: string) => string): { table: string; tag: string } {
-    const rows = [...this.rows].filter(([id]) => this.sent.has(id)).map(([, row]) => row);
+    const rows = [...this.rows].filter(([id]) => this.sent.has(id)).flatMap(([, row]) => row ?? []);
     if (!rows.length) return { table: "", tag: "" };
     return {
       table: `<script type="application/json" data-borgo-islands="${this.key}">${redact(inScript(`{${rows.join(",")}}`))}</script>`,
@@ -75,7 +113,10 @@ export function islandServerElement(React: { createElement: typeof CreateElement
     const watch = context ? (React.useContext(context as never) as IslandWatch | null) : null;
     const scoped = scoping();
     if (!watch?.react && !scoped) return h(type, props, ...children);
-    const iid = scoped ? React.useId().replace(/[^A-Za-z0-9]/g, "") : watch!.react!.next();
+    // (not useId where there is no scope: it would move the ids React counts after it, which the browser's root counts from
+    // the start)
+    const place = scoped ? React.useId() : "";
+    const iid = watch?.react ? watch.react.next(place) : place.replace(/[^A-Za-z0-9]/g, "");
     const key = watch?.react?.key;
     watch?.react?.row(iid, name, props!["data-borgo-client"] as string, JSON.stringify(children[0]?.props ?? {}));
     let inner: unknown[] = children;

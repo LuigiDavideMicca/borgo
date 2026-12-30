@@ -689,6 +689,22 @@ describe("a page with an island and a boundary", () => {
     }
   });
 
+  test("islands among children two client components show later are each its own, though their places have one name", async () => {
+    const isle = (label: string) => h(Island, { name: "Counter", props: { label } });
+    const page = () => h(Layout, null, h(Gate, { allowed: false }, isle("alpha"), isle("beta")), h(Gate, { allowed: false }, isle("gamma")));
+    for (const by of [islandsByEngine, islandsByReact]) {
+      const served = await by(page);
+      expect(new Set(served.html.match(/data-borgo-iid\W+\w+/g)).size).toBe(3);
+      said.length = reported.length = 0;
+      const roots = await openBoth(served);
+      await press(".unlock");
+      await press(".counter button");
+      expect(counts()).toEqual({ alpha: "1", beta: "1", gamma: "1" });
+      expect(roots.length).toBe(3);
+      expect(reported).toEqual([]);
+    }
+  });
+
   test("a page whose islands' entry has not run when server children are shown loses nothing: the entry finds them in the document", async () => {
     const served = await islandsByEngine(() => h(Layout, null, h(Gate, { allowed: false }, h(Island, { name: "Counter", props: { label: "hidden" } }))));
     registerIslands(islands, h);

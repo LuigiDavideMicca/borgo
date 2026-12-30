@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { createElement as CreateElement, use as Use, useContext as UseContext, useId as UseId } from "react";
 import { markerOf, refuseNotData, type DrawnIsland, type IslandWatch } from "./adapter-islands";
 import { csrfRuntime } from "./internal";
-import { rowJson, type PageIslands } from "./island-server";
+import { IslandIds, oneRow, rowJson, type PageIslands } from "./island-server";
 
 export const ADAPTERS_INDEX = "adapter-islands.json";
 export const ADAPTERS_SERVER = "adapter-islands.server.js";
@@ -61,6 +61,10 @@ export class DocumentIslands {
   mine() {
     this.count++;
   }
+  // (on a page React hydrates the marker is React's, and its id the one of its place)
+  next(place: string): string {
+    return this.page?.next(place) ?? place;
+  }
   drawn({ css, js, head }: DrawnIsland): boolean {
     this.any = true;
     if (!this.early) return css.every((name) => this.css.has(name));
@@ -96,13 +100,15 @@ export class DocumentIslands {
 // marker is known by its id, as in a document, and only an island that is in the line is told: one that was drawn and
 // thrown away, or that waits, is not
 export class AnswerIslands {
-  private drawn = new Map<string, { name: string; row: string; react?: true }>();
-  private keep = (react?: true) => (id: string, name: string, client: string, props: string) => void this.drawn.set(id, { name, row: rowJson(id, name, client, props), react });
+  private drawn = new Map<string, { name: string; row: string; react?: true } | null>();
+  private ids = new IslandIds();
+  private next = (place?: string) => this.ids.next(place);
+  private keep = (react?: true) => (id: string, name: string, client: string, props: string) => oneRow(this.drawn, id, name, { name, row: rowJson(id, name, client, props), react });
   readonly watch: IslandWatch = Object.assign(() => {}, {
-    // (an island of an answer always has an id scope: nobody is asked for a number)
-    react: { key: null, next: () => "", row: this.keep(true) },
+    react: { key: null, next: this.next, row: this.keep(true) },
     adapter: {
       key: null,
+      next: this.next,
       mine: () => {},
       // (its stylesheets are the line's to say)
       drawn: () => true,
@@ -146,6 +152,8 @@ export function adapterServerElement(
 ): typeof CreateElement {
   // a render that waits is taken up again from its element: what it waits for is the element's
   const waiting = new WeakMap<object, Promise<{ html: string; head?: string }>>();
+  // (and its id, which the html that is waited for has in it)
+  const ids = new WeakMap<object, string>();
   // what a server half says of its props, in development: once each
   const said = new Set<string>();
   const warned = (name: string) => (message: string) => {
@@ -157,9 +165,11 @@ export function adapterServerElement(
 
   function Marker(given: { marker: Record<string, string>; props: unknown }) {
     const { marker, props } = given;
-    const id = markerOf(marker, useId())["data-borgo-iid"];
+    const place = useId();
     const name = marker["data-borgo-island"]!;
     const watch = useContext(csrfRuntime()!.island) as IslandWatch | null;
+    const id = ids.get(given) ?? markerOf(marker, watch?.adapter?.next(place) ?? place)["data-borgo-iid"];
+    ids.set(given, id);
     refuseNotData(name, props);
     const json = JSON.stringify(props ?? {});
     let drawn: { html: string; head?: string } = { html: "" };

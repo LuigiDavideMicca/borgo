@@ -216,6 +216,35 @@ describe("an app with one of each", () => {
     expect(readFileSync(join(dir, ".borgo/adapter-islands.server.js"), "utf8")).not.toMatch(/from\s*"(svelte|vue|solid-js)/);
   });
 
+  // (React's useId is the place in the tree: a skeleton and the content it stands for have one)
+  test("the island of a skeleton and the one of its content are two, whichever is drawn last, thrown away or not", async () => {
+    const pair = (text: string, beside: React.ReactNode) => React.createElement(React.Fragment, null, h("S", { text }), beside);
+    const Boom = (): never => {
+      throw new Error("denied");
+    };
+    // the island is drawn at once and what stands beside it waits; or all of it waits, and what is beside it may throw
+    for (const [first, boom] of [[false, false], [false, true], [true, false], [true, true]] as const) {
+      const ready = Bun.sleep(20);
+      const beside = boom ? React.createElement(Boom) : React.createElement("i", null, "ok");
+      const Slow = () => (React.use(ready), beside);
+      const Whole = () => (React.use(ready), pair("part", beside));
+      const told = new PageIslands(() => "k3y");
+      const watch: IslandWatch = () => {};
+      watch.react = told;
+      watch.adapter = new DocumentIslands(loaded.index, "/assets/", told);
+      const page = React.createElement("main", null, React.createElement(React.Suspense, { fallback: pair("skeleton", React.createElement("b")) }, first ? pair("part", React.createElement(Slow)) : React.createElement(Whole)));
+      const stream = await renderToReadableStream(withIslandWatch(page, watch), { onError() {} });
+      let html = "";
+      for await (const chunk of stream as never as AsyncIterable<Uint8Array>) told.see(chunk), (html += new TextDecoder().decode(chunk));
+      const rows = JSON.parse(/">(.*)<\/script>$/.exec(told.tail((text) => text).table)![1]!) as Record<string, [string, string, { text: string }]>;
+      // each marker sent has the props what is drawn in it was drawn with
+      const sent = [...html.matchAll(/data-borgo-iid="(\w+)"[^>]*>.*?(skeleton|part)/g)].map((m) => [m[1]!, m[2]!]);
+      expect([first, boom, Object.entries(rows).map(([id, row]) => [id, row[2].text]).sort()]).toEqual([first, boom, sent.sort()]);
+      if (!first) expect(JSON.stringify(rows).includes("part")).toBe(!boom);
+      expect(JSON.stringify(rows)).toContain("skeleton");
+    }
+  });
+
   test("one that throws is told and left empty, and the page goes on", async () => {
     failures.length = 0;
     const html = await draw(React.createElement("main", null, h("V", { text: "boom" }), h("V", { text: "after" })));

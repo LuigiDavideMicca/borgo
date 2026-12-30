@@ -538,6 +538,44 @@ test("among the server children of a client component, shown at once or later", 
   expect(errors).toEqual([]);
 });
 
+for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's renderer", () => engine]] as const) {
+  test(`${renderer} › an island has the props it was drawn with, and one that was thrown away is not told: a skeleton and its content in one place`, async ({ page }) => {
+    for (const name of ["Word", "Late"]) {
+      for (const when of ["denied", "late", "first"]) {
+        const url = `${served().base}/same/${name}-${when}`;
+        const html = await (await fetch(url)).text();
+        const rows = Object.values(JSON.parse(/data-borgo-islands="\w+">([^<]*)/.exec(html)![1]!) as Record<string, [string, string, { text: string }]>).map(([, , props]) => props.text);
+        expect([name, when, rows.sort()]).toEqual([name, when, when === "denied" ? ["skeleton"] : ["part", "skeleton"]]);
+        await page.goto(url);
+        const button = page.locator("main > [data-borgo-island] button");
+        const word = when === "denied" ? "skeleton" : "part";
+        await expect(async () => {
+          await button.click();
+          await expect(button).toHaveText(new RegExp(`^${word} [1-9]`), { timeout: 200 });
+        }).toPass();
+      }
+    }
+  });
+}
+
+test("islands among children shown later are each its own", async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto(`${engine.base}/later`);
+  await expect(async () => {
+    await page.locator("#toggle").first().click();
+    await expect(page.locator("#second")).toHaveCount(1, { timeout: 200 });
+  }).toPass();
+  await page.locator("#toggle").nth(1).click();
+  for (const [i, text] of ["alpha", "beta", "gamma", "delta"].entries()) {
+    const button = page.locator("[data-borgo-island] button").nth(i);
+    await expect(async () => {
+      await button.click();
+      await expect(button).toHaveText(new RegExp(`^${text} [1-9]`), { timeout: 200 });
+    }).toPass();
+  }
+  expect(errors).toEqual([]);
+});
+
 test("a module named in shared is one for a react island and one of svelte, and env.ts is its client half on both sides", async ({ page, request }) => {
   const errors = watchErrors(page);
   const html = await (await request.get(`${react.base}/shared`)).text();
@@ -591,7 +629,27 @@ test("exported, on another origin for the files", async () => {
   test.setTimeout(200_000);
   const dir = app("export");
   rmSync(join(dir, "pages", "function.tsx"));
-  run(["bun", cli, "export"], dir, { BORGO_ASSET_ORIGIN: "https://cdn.example.test" });
+  // two exports of one site are the same files, the keys of the islands too
+  const files = (known: (text: string) => string) => {
+    const site = join(dir, "dist", "site");
+    return Object.fromEntries((readdirSync(site, { recursive: true, withFileTypes: true })).filter((one) => one.isFile()).map((one) => join(one.parentPath, one.name)).sort().map((file) => [file.slice(site.length), known(readFileSync(file).toString("latin1"))]));
+  };
+  // (a server page has the token of its boundary comments besides, 8 random characters, and a key made of a page that has
+  // one. Nothing else differs)
+  const unmarked = (text: string) => {
+    const [token, key] = [/<!--~p\w+\.(\w+)-->/.exec(text)?.[1], /data-borgo-islands="(\w+)"/.exec(text)?.[1]];
+    return token ? text.replaceAll(token, "TOKEN").replaceAll(key ?? token, "KEY") : text;
+  };
+  for (const env of [{ BORGO_ENGINE: "2" }, {}] as Record<string, string>[]) {
+    const twice = [0, 1].map(() => (run(["bun", cli, "export"], dir, { BORGO_ASSET_ORIGIN: "https://cdn.example.test", ...env }), files(env.BORGO_ENGINE ? unmarked : (text) => text)));
+    expect(Object.keys(twice[1]!)).toEqual(Object.keys(twice[0]!));
+    expect(Object.keys(twice[0]!).filter((file) => twice[0]![file] !== twice[1]![file])).toEqual([]);
+    if (env.BORGO_ENGINE) continue;
+    // React's islands and the others', some of them late, and no two pages with one key
+    const keys = Object.values(twice[0]!).flatMap((text) => /data-borgo-islands="(\w+)"/.exec(text)?.[1] ?? []);
+    expect(keys.length).toBeGreaterThan(4);
+    expect(new Set(keys).size).toBe(keys.length);
+  }
   const html = readFileSync(join(dir, "dist", "site", "static", "index.html"), "utf8");
   expect(html).toMatch(/<script type="application\/json" data-borgo-islands="[0-9a-f]{32}">\{"\w+":\["Svelte","load",\{[^<]*<\/script><script type="module" src="https:\/\/cdn\.example\.test\/assets\/islands-adapters-[a-z0-9]+\.js" data-borgo-loader="[0-9a-f]{32}"/);
   expect(html).toMatch(/<link rel="stylesheet" href="https:\/\/cdn\.example\.test\/assets\/island-Svelte-/);

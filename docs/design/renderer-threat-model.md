@@ -504,7 +504,12 @@ itself puts inside each `<Island>` marker. In that form:
   the tree (`React.useId()` with everything outside `[A-Za-z0-9]` removed; a
   number, `i0`, under `react-dom/server`), and the key of the document,
   random and made for each render. The id is the `prefix` under which the
-  island's ids are written.
+  island's ids are written. A place is not an island: a skeleton and the
+  content it stands for have one place, and so have the children two client
+  components show later. So the second island drawn in a place has the number
+  of its drawing too (`R1N1`), and an id is one island's, sent or thrown away.
+  If two rows of one id came all the same, neither would be written, and the
+  server's log would say it.
 - **Name, `client` and props are said once, in the table** at the end of the
   body, `<script type="application/json" data-borgo-islands=KEY>`: JSON with
   every `<`, U+2028 and U+2029 escaped, so no value ends the element. Its
@@ -517,10 +522,22 @@ itself puts inside each `<Island>` marker. In that form:
   key and an id with a row, and gets the page's props whatever it says. Who
   can read the key can at most keep an island from starting, by a second
   marker of its id. In a copy that is kept and served to many (`revalidate`)
-  the key is the same for all of them, which gives nothing more: what a
-  stranger writes after reading it comes in the next render, with another
-  key. `Object.hasOwn` reads the rows and the islands, so a prototype's names
-  are none.
+  and in a file of `borgo export` the key is the same for all of them, and
+  stays: what a stranger writes after reading it comes in the next render,
+  with another key, but **a script of the page's that inserts stored markup
+  before the islands' entry runs**, with that key and an id in it, leaves
+  those islands as they were drawn, without their events. It mounts nothing
+  and sees nothing; after the entry has run it has no effect. A sanitiser
+  that drops `data-*` closes it, as does inserting after `load`.
+  `Object.hasOwn` reads the rows and the islands, so a prototype's names are
+  none.
+- **A page that is written to a file has the key its bytes make**: 32 hex
+  digits of the SHA-256 of the document with the key left blank, so two
+  exports of one site are the same files. While it is drawn the key is random
+  as for any page, and that word is what is replaced: with one known before,
+  a text of a stranger's could hold it and be given the key. To write the key
+  a stranger would need a text that holds the hash of the page it is in, 128
+  bits.
 - **A page that hydrates whole has no table and loads no islands' entry.**
   React mounts its islands from the page's own tree. If markup brings the
   entry in (it needs a script tag for that), `__BORGO_ROUTE__` is there and

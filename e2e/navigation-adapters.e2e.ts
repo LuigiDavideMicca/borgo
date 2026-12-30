@@ -51,6 +51,8 @@ const FILES: Record<string, string> = {
   "pages/shelf/index.tsx": page("shelf").replace("../components", "../../components"),
   "pages/shelf/one.tsx": `${uses.replace("../components", "../../components")}export const loader = ({ request }: any) => ({ n: new URL(request.url).searchParams.get("n") });\nexport default function Page({ n }: any) {\n  return ${main("one", '<b id="n">{n}</b><Island name="InReact" props={{ text: "mine" + n }} /><Island name="InReact" props={{ text: "still" }} />')};\n}\n`,
   "pages/dead.tsx": page("dead", '<Island name="Fails" /><Island name="InVue" props={{ text: "alive" }} />'),
+  // a skeleton and its content, in one place of the tree
+  "pages/same/[kind].tsx": `${uses.replace("../components", "../../components")}export const loader = ({ params }: any) => { const [name, when] = params.kind.split("-"); return { name, when }; };\nconst wait = (ms: number) => new Promise((r) => setTimeout(r, ms));\nfunction Denied(): never { throw new Error("denied"); }\nasync function Slow(): Promise<any> { await wait(60); return <i>slow</i>; }\nasync function Guarded({ name, denied }: any): Promise<any> { await wait(40); return <><Island name={name} props={{ text: "part" }} />{denied ? <Denied /> : <b>in</b>}</>; }\nexport default function Page({ name, when }: any) {\n  const skeleton = <><Island name={name} props={{ text: "skeleton" }} /><b>…</b></>;\n  return ${main("same", '<Suspense fallback={skeleton}>{when === "first" ? <><Island name={name} props={{ text: "part" }} /><Slow /></> : <Guarded name={name} denied={when === "denied"} />}</Suspense>')};\n}\n`,
   "pages/photos/_layout.tsx": "export default function Layout({ children, modal }: any) {\n  return <section>{children}<aside>{modal}</aside></section>;\n}\n",
   "pages/photos/(@modal)/default.tsx": "export default () => null;\n",
   "pages/photos/index.tsx": page("photos", '<Island name="InVue" props={{ text: "under" }} />').replace("../components", "../../components"),
@@ -267,6 +269,17 @@ test("an answer says of its islands alone, and one that is kept says it with its
   expect(JSON.stringify(late.rows[0])).not.toContain("slow");
   expect(JSON.stringify(late.rows[1])).toContain("slow");
   expect(late.kinds.filter((kind) => /[inw]/.test(kind))).toEqual(["i", "n", "i", "w"]);
+  // a skeleton's island and its content's are two: each marker has the props it was drawn with
+  for (const name of ["InReact", "InSvelte"]) {
+    for (const when of ["denied", "late", "first"]) {
+      const { lines, rows } = await ask(`/same/${name}-${when}`);
+      const told = Object.assign({}, ...rows.map((row) => row[4])) as Record<string, [string, string, { text: string }]>;
+      const drawn = [...JSON.stringify(lines.filter(([kind]) => kind !== "i")).matchAll(/"data-borgo-iid":"(\w+)"\}.*?(skeleton|part|layout)/g)].map(([, id, text]) => [id!, text!]).filter(([, text]) => text !== "layout");
+      expect([name, when, drawn.map(([, text]) => text).sort()]).toEqual([name, when, when === "denied" ? ["skeleton"] : ["part", "skeleton"]]);
+      for (const [id, text] of drawn) expect([name, when, told[id]?.[2].text]).toEqual([name, when, text]);
+      if (when === "denied") expect(JSON.stringify(told)).not.toContain("part");
+    }
+  }
   // one copy for everybody: the token, the rows and the ids in it are of one render
   const [one, two] = [await ask("/kept"), await ask("/kept")];
   expect(two).toEqual(one);

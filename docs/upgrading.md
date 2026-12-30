@@ -228,7 +228,9 @@ On a page with `hydrate = false`, `<Island>` no longer writes its props and `cli
 
 What to do, in an app that reads or writes these attributes itself (they were always internal): `grep -rn 'data-borgo-\(props\|client\)' --include='*.ts*' --include='*.js' --include='*.css' --include='*.scss' .` A test or a script that read an island's props from its marker reads them from what it was given, or from an attribute the island's own component writes; one that waited for `[data-borgo-client="visible"]` looks for the island by name, or by its own markup; CSS on `[data-borgo-island="Name"]` works as before. Markup of your own that posed as a marker, to have borgo mount an island in it, does nothing now: use `<Island>`.
 
-The table has a key, random and new at each render, so two renders of a page with islands are no longer the same bytes, nor are two runs of `borgo export`. A script that compares them leaves `data-borgo-key`, `data-borgo-islands` and `data-borgo-loader` out. A page without islands is what it was.
+The table has a key, random and new at each render, so two renders of a page with islands are no longer the same bytes. A script that compares them leaves `data-borgo-key`, `data-borgo-islands` and `data-borgo-loader` out. Two runs of `borgo export` still write the same files: there the key is made of the page's own bytes. (With `BORGO_ENGINE=2` they differ in the token of the boundary comments, and in the key of a page that has one.) A page without islands is what it was.
+
+A page of yours that inserts stored markup with a script, on a page that is kept (`revalidate`) or exported: do it after `load`, or drop `data-*` from it as a sanitiser does. The key is the same for everybody there, and markup that has it can leave an island without its events ([the case](design/renderer-threat-model.md#server-pages-borgo_engine2-what-of-the-layered-mode-is-reachable)).
 
 ### Islands of other frameworks
 

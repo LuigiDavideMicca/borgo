@@ -5,7 +5,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { Island } from "../src/index";
-import { PageIslands } from "../src/island-server";
+import { fileKey, PageIslands } from "../src/island-server";
 import { registerCsrf, registerIslands } from "../src/internal";
 import { mountIslands } from "../src/islands-runtime";
 import { drawnPage, serverElement } from "./island-page";
@@ -61,6 +61,56 @@ describe("what the server says", () => {
     };
     const [, length] = said(0);
     for (let cut = 0; cut <= length; cut++) expect(said(cut)[0]).toEqual(["i0"]);
+  });
+
+  test("a second row for an id is none for it: neither is written, and it is said", () => {
+    const said: string[] = [];
+    const quiet = spyOn(console, "error").mockImplementation((...all) => void said.push(all.join(" ")));
+    const told = new PageIslands(() => "k3y");
+    for (const text of ["one", "SECRET"]) told.row("R1", "Label", "load", JSON.stringify({ text }));
+    told.row("R2", "Label", "load", "{}");
+    told.see(new TextEncoder().encode(["R1", "R2"].map((id) => `<div data-borgo-iid="${id}" data-borgo-key="${told.key}">`).join("")));
+    expect(Object.keys(table(told.tail((text) => text).table))).toEqual(["R2"]);
+    expect(said.join()).toContain('two islands "Label"');
+    quiet.mockRestore();
+  });
+
+  test("an id of any length is found wherever the bytes are cut, among markers without the key, and one too long to be is said", () => {
+    const ids = ["R" + "a".repeat(260), "R" + "b".repeat(900)];
+    const text = `<p data-borgo-iid="x">${"y".repeat(50)}</p>${ids.map((id) => `<div data-borgo-iid="${id}" data-borgo-key="k3y"></div>`).join("")}<p data-borgo-iid="z">data-borgo-iid`;
+    const bytes = new TextEncoder().encode(text);
+    for (let cut = 0; cut <= bytes.length; cut++) {
+      const told = new PageIslands(() => "k3y");
+      for (const id of ids) told.row(id, "Label", "load", `{"key":"${told.key}"}`);
+      told.see(bytes.subarray(0, cut));
+      told.see(bytes.subarray(cut));
+      if (Object.keys(table(told.tail((t) => t).table)).length !== 2) throw new Error(`lost at ${cut}`);
+    }
+    // byte by byte
+    const told = new PageIslands(() => "k3y");
+    for (const id of ids) told.row(id, "Label", "load", `{"key":"${told.key}"}`);
+    for (const one of bytes) told.see(Uint8Array.of(one));
+    expect(Object.keys(table(told.tail((t) => t).table))).toEqual(ids);
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    told.row("R" + "c".repeat(5000), "Label", "load", "{}");
+    expect(quiet.mock.calls.join()).toContain("stands too deep");
+    quiet.mockRestore();
+  });
+
+  test("a page written to a file has the key its own bytes make, everywhere the key was", () => {
+    const page = (key: string, text = "a") => `<div data-borgo-iid="i0" data-borgo-key="${key}">${text}</div><p>${"0".repeat(32)}</p><script>x({"data-borgo-key":"${key}"})</script><script type="application/json" data-borgo-islands="${key}">{"i0":["A","load",{}]}</script><script type="module" src="/a.js" data-borgo-loader="${key}"></script></body>`;
+    const [a, b] = ["1".repeat(32), "2".repeat(32)];
+    const made = fileKey(page(a));
+    expect(made).toBe(fileKey(page(b)));
+    const key = /data-borgo-islands="([0-9a-f]{32})"/.exec(made)![1]!;
+    expect(made).toBe(page(key));
+    expect([a, b]).not.toContain(key);
+    // another page, another key
+    expect(fileKey(page(a, "b"))).not.toContain(key);
+    // a table of a stranger's, before borgo's: the last is the page's
+    expect(fileKey(`<script type="application/json" data-borgo-islands="${b}"></script>${page(a)}`)).toContain(b);
+    // nothing of borgo's to change
+    for (const none of ["<p>x</p>", `<script type="application/json" data-borgo-islands="${a}"></script>`]) expect(fileKey(none)).toBe(none);
   });
 
   // (server children a client component has not shown are data of the page's script, and past a depth a text in it: util.ts, recordsLiteral)

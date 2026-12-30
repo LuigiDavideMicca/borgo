@@ -33,20 +33,19 @@ export function readIslandTable(from: Document, known?: string): IslandTable | n
 const LOADER = "data-borgo-loader";
 const TABLE = "data-borgo-islands";
 
-// The markers under `root` that are islands of the page, of those in `known` by name
-export function islandsIn(root: Document | Element, { key, rows, taken }: IslandTable, known: object): [el: Element, row: IslandRow, id: string][] {
+// Hands over the markers under `root` that are islands of the page, of those in `known` by name
+export function eachIsland(root: Document | Element, { key, rows, taken }: IslandTable, known: object, mount: (el: Element, row: IslandRow, id: string) => void): void {
   const met = new Map<string, Element | null>();
   for (const el of find(root, `${MARKER}[data-borgo-key="${key}"]`)) {
     const id = el.getAttribute("data-borgo-iid")!;
     // two of one id: one of them is not the server's, and which is not known
     if (Object.hasOwn(rows, id)) met.set(id, met.has(id) ? null : el);
   }
-  return [...met].flatMap(([id, el]) => {
-    const row = rows[id]!;
+  for (const [id, el] of met) {
     // the marker an id was taken in keeps it for as long as it is in the page
     const before = taken.get(id);
-    if (!el || !Object.hasOwn(known, row[0]) || (before && before !== el && before.isConnected)) return [];
+    if (!el || !Object.hasOwn(known, rows[id]![0]) || (before !== el && before?.isConnected)) continue;
     taken.set(id, el);
-    return [[el, row, id]];
-  });
+    mount(el, rows[id]!, id);
+  }
 }
