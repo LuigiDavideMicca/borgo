@@ -161,6 +161,20 @@ describe("borgo routes: the table", () => {
     expect(lazy!.ships.js!.bytes).toBe(6000);
   });
 
+  test("a server page with client components ships their script, one without ships none", () => {
+    const report = routeTable(
+      input({
+        routes: [route("/", "index.tsx", { hydrate: false }), route("/still", "still.tsx", { hydrate: false })],
+        buildMode: "production",
+        boundaries: { "index.tsx": { entry: "b-index-aaaa1111.js", preload: ["chunk-react.js"] } },
+        size: (name) => ({ "b-index-aaaa1111.js": { bytes: 900, gzip: 300 }, "chunk-react.js": { bytes: 5000, gzip: 2000 } })[name] ?? null,
+      }),
+    );
+    expect(report.pages.map((page) => [page.ships.js!.gzip, page.ships.js!.files.length])).toEqual([[2300, 2], [0, 0]]);
+    const lines = formatRoutes(report);
+    expect([lines.find((line) => line.includes("index.tsx")), lines.find((line) => line.includes("still.tsx"))]).toEqual([expect.stringMatching(/2\.2 kB gzip, 2 files$/), expect.stringMatching(/none$/)]);
+  });
+
   test("without a production build on record the bytes are not known: null, never a guess", () => {
     const dev = routeTable(input({ routes: [route("/", "index.tsx")], buildMode: "dev", assetNames: { "client.js": "client.js" } }));
     expect(dev.pages[0]!.ships.js).toBeNull();
