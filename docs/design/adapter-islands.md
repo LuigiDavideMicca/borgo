@@ -63,7 +63,7 @@ type IslandAdapter = {
 | a failing island costs itself | borgo: a server half that throws is logged and leaves an empty marker the browser mounts; a client half that throws leaves the server's HTML |
 | markup of the app cannot start an island of its choice | the table above. It can keep one it has the id and the key of from starting |
 
-React's own islands on a page without a bundle still take their name and props from the marker, as in 1.x.
+React's own islands on a page without a bundle have their rows in the same table, under the same key (`island-table.ts`, `island-server.ts`).
 
 ## Rejected
 

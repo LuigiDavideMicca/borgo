@@ -222,6 +222,14 @@ Four packages beside the core, each to import or not: the root package imports n
 - **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
 - **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
 
+### The marker of an island
+
+On a page with `hydrate = false`, `<Island>` no longer writes its props and `client` in the DOM. They stand once, in a table at the end of the page, and the island is mounted from there: in 1.x a `<div data-borgo-island="…" data-borgo-props="…">` that came with a user's sanitised HTML mounted that island too. `data-borgo-props` is gone everywhere, `data-borgo-client` from the marker on such a page, and `data-borgo-island` stays, as the name alone. A page that names its islands with `<Island>` needs no edit.
+
+What to do, in an app that reads or writes these attributes itself (they were always internal): `grep -rn 'data-borgo-\(props\|client\)' --include='*.ts*' --include='*.js' --include='*.css' --include='*.scss' .` A test or a script that read an island's props from its marker reads them from what it was given, or from an attribute the island's own component writes; one that waited for `[data-borgo-client="visible"]` looks for the island by name, or by its own markup; CSS on `[data-borgo-island="Name"]` works as before. Markup of your own that posed as a marker, to have borgo mount an island in it, does nothing now: use `<Island>`.
+
+The table has a key, random and new at each render, so two renders of a page with islands are no longer the same bytes, nor are two runs of `borgo export`. A script that compares them leaves `data-borgo-key`, `data-borgo-islands` and `data-borgo-loader` out. A page without islands is what it was.
+
 ### Islands of other frameworks
 
 Provisional, and off unless `client.config.ts` lists `adapters`: [an island written in Svelte, Vue or Solid](adapter-islands.md), drawn by the server. Nothing changes for an app without the key: a `.vue` or `.svelte` file it has in `islands/` is read by nobody, as before. With it, such a file directly inside `islands/` is an island, and one that shares its name with a `.tsx` stops the build. The file `.borgo/page-routes.d.ts` then types `<Island name props>` for these islands; React's stay as they were.
