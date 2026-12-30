@@ -249,6 +249,8 @@ for (const [fixture, paths, headers, env, without = []] of [
     test.setTimeout(200_000);
     const app = await startDev(fixture, env, () => {}, ["--intarsio"]);
     try {
+      // (startDev asked without the host of `headers`, and an app of tenants refuses that one before it has any page)
+      await expect.poll(() => status(app.base, paths[0]!, headers), { timeout: 60_000 }).not.toBe(503);
       for (const path of paths) expect([path, await status(app.base, path, headers)]).toEqual([path, 200]);
       await new Promise((r) => setTimeout(r, 1_500));
       expect(app.said()).not.toMatch(/BORGO_E4220|BORGO_E4154|BORGO_E4201/);
