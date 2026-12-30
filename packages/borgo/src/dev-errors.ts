@@ -663,20 +663,32 @@ export const cleanLine = (text: string) => clean(text).replace(/[\t\n]/g, "?");
 export const browserLine = (e: DevError): string =>
   cleanLine(`in the browser: ${IN_BROWSER[e.kind] ? `${IN_BROWSER[e.kind]}: ` : ""}${e.name}: ${e.message.split("\n")[0]}${e.source ? ` (${e.source.file}:${e.source.line})` : ""}`.slice(0, 280)) + (e.route ? ` ${c.dim(cleanLine(e.route.split("?")[0]!))}` : "");
 
-// a page can fail a hundred times a second: so many lines in so long, and then how many more there were
-export function fewLines(say: (line: string) => void, most = 10, wait = 5_000): (text: string) => void {
-  let lines: { said: number; more: number } | null = null;
-  return (text) => {
-    if (!lines) {
-      const mine = (lines = { said: 0, more: 0 });
-      const timer = setTimeout(() => {
-        lines = null;
-        if (mine.more) say(`in the browser: ${mine.more} more error${mine.more > 1 ? "s" : ""}, the last of them on the page`);
-      }, wait);
-      timer.unref?.();
+// Each error is a line once in a row, and a page can fail a hundred times a second: so many lines in so long for one
+// name at one place, and then how many more there were. Another error is another count, and one that got no line has it
+// when it comes again later
+export function fewLines(say: (line: string) => void, most = 10, wait = 5_000): (e: DevError) => void {
+  const windows = new Map<string, { said: number; more: number }>();
+  // (what comes again in a row keeps its id: the last one is enough)
+  let held = 0;
+  return (e) => {
+    if (e.count && e.id !== held) return;
+    const what = `${e.name}${e.source ? ` at ${e.source.file}:${e.source.line}` : e.route ? ` on ${e.route.split("?")[0]}` : ""}`;
+    let mine = windows.get(what);
+    if (!mine) {
+      windows.set(what, (mine = { said: 0, more: 0 }));
+      setTimeout(() => {
+        const { more } = windows.get(what)!;
+        windows.delete(what);
+        if (more) say(cleanLine(`in the browser: ${more} more of ${what}`.slice(0, 280)));
+      }, wait).unref?.();
     }
-    if (lines.said++ < most) say(text);
-    else lines.more++;
+    if (mine.said++ < most) {
+      held = 0;
+      say(browserLine(e));
+    } else {
+      mine.more++;
+      held = e.id;
+    }
   };
 }
 const sayFromBrowser = fewLines((line) => console.error(`  ${c.red(g.err)} ${line}`));
@@ -733,8 +745,8 @@ export async function devTools(req: Request, url: URL, options: DevToolOptions =
       { kind, route: text(body.route, 500) || undefined, reportedBy: "browser" },
     ),
   );
-  // the terminal too: whoever works there does not see the page. Once for each error in a row
-  if (!record.count) sayFromBrowser(browserLine(record));
+  // the terminal too: whoever works there does not see the page
+  sayFromBrowser(record);
   // the token is not among what is answered: whoever asked has it already
   return json({ error: record, text: agentText(record), ...(options.panel ? { html: options.panel(record) } : {}) });
 }
