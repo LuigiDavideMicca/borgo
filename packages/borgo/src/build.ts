@@ -924,9 +924,17 @@ const RUNTIME_URL_REF =
   /new\s+URL\s*\(\s*(["'])(\.{1,2}\/[^"'\n]*)\1\s*,\s*import\s*\.\s*meta\s*\.\s*url\s*\)/g;
 
 export function runtimeUrlRefs(source: string): string[] {
-  const found: string[] = [];
-  for (const match of source.matchAll(RUNTIME_URL_REF)) found.push(match[2]);
-  return found;
+  return inCode(source, RUNTIME_URL_REF).map((match) => match[2]!);
+}
+
+// what is written in a string asks for nothing: borgo's own refusals say
+// `new URL("./pages", import.meta.url)` to whoever writes a package, and an
+// `import * as` of borgo-framework brought them into a bundle and stopped it
+function inCode(source: string, asked: RegExp): RegExpMatchArray[] {
+  const found = [...source.matchAll(asked)];
+  if (!found.length) return found;
+  const mask = codeMask(source);
+  return found.filter((match) => mask[match.index!] === source[match.index!]);
 }
 
 // `import.meta.dir + "/x.png"`: ssr renders the native on-disk path, the
@@ -936,9 +944,7 @@ const META_PATH_CONCAT =
   /(?:\+\s*import\s*\.\s*meta\s*\.\s*(?:dir|path)\b|import\s*\.\s*meta\s*\.\s*(?:dir|path)\s*\+)/g;
 
 export function metaPathConcats(source: string): number {
-  let n = 0;
-  for (const _ of source.matchAll(META_PATH_CONCAT)) n++;
-  return n;
+  return inCode(source, META_PATH_CONCAT).length;
 }
 
 // `import.meta.url` in a chunk is that chunk's url, so relative specifiers resolve against this

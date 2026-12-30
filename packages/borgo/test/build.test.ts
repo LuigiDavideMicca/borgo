@@ -3191,6 +3191,13 @@ describe("the unserved reference read off a real tree", () => {
 // Bun.file(new URL("../package.json", import.meta.url)) - are in no emitted
 // file. The reference app emits none of these: 0 asset outputs and 0 unserved
 // urls across 24 bundles and 413 kB, measured.
+test("a string that shows how a url is written is no url, and the code beside it is", () => {
+  const said = 'throw Error(`write { dir: new URL("./pages", import.meta.url) }, not import.meta.dir + "/pages"`);';
+  expect([runtimeUrlRefs(said), metaPathConcats(said)]).toEqual([[], 0]);
+  const both = `${said}\nconst a = \`\${new URL("./a.png", import.meta.url)}\`, b = import.meta.dir + "/b";`;
+  expect([runtimeUrlRefs(both), metaPathConcats(both)]).toEqual([["./a.png"], 1]);
+});
+
 describe("metaPathConcats", () => {
   const cases: Array<[string, string, number]> = [
     ["a url built from it", 'var s=import.meta.dir+"/x.png";', 1],

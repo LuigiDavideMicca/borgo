@@ -54,6 +54,13 @@ describe("what the frames share a file with", () => {
     ]);
   });
 
+  test("a file of routes, which names borgo-framework/server, is one call of api() in the bundle", () => {
+    const root = folder({ "api/notes.ts": 'import { route } from "borgo-framework/server";\nexport const x = route("GET /api/x", { handler: () => 1 });\n' });
+    const index = "../packages/borgo/src/index.ts";
+    const imports = [{ path: index, kind: "import-statement", original: "borgo-framework" }];
+    expect(appVendors({ inputs: { "api/notes.ts": { imports }, [index]: { imports: [] } }, outputs: {} } as unknown as DevMeta, root)).toEqual([{ path: index, names: ["api"] }]);
+  });
+
   test("a file that cannot be read gives the whole module, never a name missed", () => {
     expect(appVendors(META(true), folder()).every((one) => one.names.join() === "*")).toBe(true);
   });

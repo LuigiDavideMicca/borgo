@@ -92,7 +92,9 @@ export function appVendors(meta: DevMeta, root = process.cwd()): Vendor[] {
     } catch {}
     for (const { path, original, kind } of meta.inputs[file]!.imports) {
       if (kind === "dynamic-import" || !meta.inputs[path] || !isLibrary(path)) continue;
-      const names = original ? importedNames(js, original) : [];
+      let names = original ? importedNames(js, original) : [];
+      // a file of routes: what the bundle holds of it is one call of api() (ts-routes.ts)
+      if (!names.length && original === "borgo-framework" && /^api\/[^/]+\.ts$/.test(file)) names = ["api"];
       const held = taken.get(path) ?? new Set();
       for (const name of names.length ? names : ["*"]) held.add(name);
       taken.set(path, held);
