@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/LuigiDavideMicca/borgo/saml/v2 v2.0.0
 	github.com/LuigiDavideMicca/borgo/v2 v2.0.0
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -27,7 +27,7 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	modernc.org/libc v1.83.4 // indirect
+	modernc.org/libc v1.83.6 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.2 // indirect
 )
