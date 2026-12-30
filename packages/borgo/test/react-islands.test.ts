@@ -295,3 +295,9 @@ describe("what the browser mounts", () => {
 registerCsrf({ createElement: h, createContext: React.createContext, useContext: React.useContext, useSyncExternalStore: React.useSyncExternalStore });
 registerIslands(islands, serverElement);
 const ours = page(isle("one"));
+
+// (the token of a navigation has letters past f, whose number in hex has a letter of its own: j is 6a)
+test("a word is taken out in whichever case its references are written", async () => {
+  const { unsaid } = await import("../src/island-server");
+  for (const written of ["jz0", "&#x6a;z0", "&#x6A;&#X7A;0", "&#x006A&#x7a;&#48;"]) expect(unsaid("jz0")(`a${written}b`)).toBe("a-b");
+});

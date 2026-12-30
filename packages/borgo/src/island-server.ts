@@ -28,7 +28,7 @@ export function fileKeys(html: string): string {
 // every zero before a number, and no semicolon after it. The text may be JSON, where the letter that ends an escape is
 // no letter of a word: an escape is passed over (and in markup, a word after a `\` is another word)
 export function unsaid(word: string): (text: string) => string {
-  const letters = [...word].map((c) => `(?:${c}|&#(?:0*${c.charCodeAt(0)}(?![0-9])|[xX]0*${c.charCodeAt(0).toString(16)}(?![0-9a-fA-F]));?)`).join("");
+  const letters = [...word].map((c) => `(?:${c}|&#(?:0*${c.charCodeAt(0)}(?![0-9])|[xX]0*${c.charCodeAt(0).toString(16).replace(/[a-f]/, (hex) => `[${hex}${hex.toUpperCase()}]`)}(?![0-9a-fA-F]));?)`).join("");
   const said = new RegExp(`\\\\(?:u[0-9a-f]{4}|[^u])|${letters}`, "g");
   return (text) => text.replace(said, (met) => (met[0] === "\\" ? met : "-"));
 }
