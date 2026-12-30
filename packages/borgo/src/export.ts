@@ -23,7 +23,7 @@ import type { Llms } from "./llms";
 import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, routeGuards, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
-import { fileKey } from "./island-server";
+import { fileKeys } from "./island-server";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, STRICT_RENDER_HEADER, withoutRenderEnv } from "./util";
 import { RENDER_ERRORED_HEADER } from "./isr";
 import { PRIVATE_RENDER_HEADER } from "./permission-scope";
@@ -833,7 +833,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal(path, residue);
         mkdirSync(dirname(target), { recursive: true });
-        await Bun.write(target, fileKey(html));
+        await Bun.write(target, fileKeys(html));
         written++;
         // what the render drew decides: an island anywhere in the page ships the
         // islands entry, from this origin or from BORGO_ASSET_ORIGIN, and an
@@ -867,7 +867,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         const html = await res.text();
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal("404", residue);
-        await Bun.write(join(stageDir, "404.html"), fileKey(html));
+        await Bun.write(join(stageDir, "404.html"), fileKeys(html));
         wrote404 = true;
         console.log(
           `  ${c.sage(g.ok)} ${"404".padEnd(16)} ${c.dim(`${g.arrow} ${outDir}/404.html ${g.dot} wire it as your host's error page`)}`,

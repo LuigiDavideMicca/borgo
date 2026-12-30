@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -709,26 +709,38 @@ for (const [name, engineOf] of [["firefox", firefox], ["webkit", webkit]] as con
   });
 }
 
-test("exported, on another origin for the files", async () => {
+test("exported, on another origin for the files", async ({ page }) => {
   test.setTimeout(200_000);
   const dir = app("export");
   rmSync(join(dir, "pages", "function.tsx"));
-  // two exports of one site are the same files, the keys of the islands too
-  const files = (known: (text: string) => string) => {
+  // two exports of one site are the same files, the keys of the islands and the tokens of the boundaries' comments too
+  const files = () => {
     const site = join(dir, "dist", "site");
-    return Object.fromEntries((readdirSync(site, { recursive: true, withFileTypes: true })).filter((one) => one.isFile()).map((one) => join(one.parentPath, one.name)).sort().map((file) => [file.slice(site.length), known(readFileSync(file).toString("latin1"))]));
-  };
-  // (a server page has the token of its boundary comments besides, 8 random characters, and a key made of a page that has
-  // one. Nothing else differs)
-  const unmarked = (text: string) => {
-    const [token, key] = [/<!--~p\w+\.(\w+)-->/.exec(text)?.[1], /data-borgo-islands="(\w+)"/.exec(text)?.[1]];
-    return token ? text.replaceAll(token, "TOKEN").replaceAll(key ?? token, "KEY") : text;
+    return Object.fromEntries((readdirSync(site, { recursive: true, withFileTypes: true })).filter((one) => one.isFile()).map((one) => join(one.parentPath, one.name)).sort().map((file) => [file.slice(site.length), readFileSync(file).toString("latin1")]));
   };
   for (const env of [{ BORGO_ENGINE: "2" }, {}] as Record<string, string>[]) {
-    const twice = [0, 1].map(() => (run(["bun", cli, "export"], dir, { BORGO_ASSET_ORIGIN: "https://cdn.example.test", ...env }), files(env.BORGO_ENGINE ? unmarked : (text) => text)));
+    const twice = [0, 1].map(() => (run(["bun", cli, "export"], dir, { BORGO_ASSET_ORIGIN: "https://cdn.example.test", ...env }), files()));
     expect(Object.keys(twice[1]!)).toEqual(Object.keys(twice[0]!));
     expect(Object.keys(twice[0]!).filter((file) => twice[0]![file] !== twice[1]![file])).toEqual([]);
-    if (env.BORGO_ENGINE) continue;
+    if (env.BORGO_ENGINE) {
+      const tokens = Object.values(twice[0]!).flatMap((text) => /<script>self\.__b=\["([^"]+)"/.exec(text)?.[1] ?? []);
+      expect(tokens.length).toBeGreaterThan(1);
+      expect([new Set(tokens).size, tokens.filter((one) => !/^[0-9a-f]{32}$/.test(one))]).toEqual([tokens.length, []]);
+      // the browser's half takes them as they are: a client component, and the islands it shows later
+      const errors = watchErrors(page);
+      await page.route(/^https:\/\/(?:site|cdn)\.example\.test\//, (route) => {
+        const { host, pathname } = new URL(route.request().url());
+        const file = join(dir, "dist", "site", host.startsWith("site") && !/\.\w+$/.test(pathname) ? `${pathname}/index.html` : pathname);
+        return existsSync(file) ? route.fulfill({ path: file, headers: { "Access-Control-Allow-Origin": "*" } }) : route.fulfill({ status: 404 });
+      });
+      await page.goto("https://site.example.test/toggle");
+      await expect(async () => {
+        await page.locator("#toggle").click({ timeout: 1000 });
+        await expect(page.locator("#toggle")).toHaveText("close", { timeout: 200 });
+      }).toPass({ timeout: 15_000 });
+      await clicks(page, "Solid", 4);
+      expect(errors).toEqual([]);
+    }
     // React's islands and the others', some of them late, and no two pages with one key
     const keys = Object.values(twice[0]!).flatMap((text) => /data-borgo-islands="(\w+)"/.exec(text)?.[1] ?? []);
     expect(keys.length).toBeGreaterThan(4);

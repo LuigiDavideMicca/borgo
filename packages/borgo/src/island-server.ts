@@ -5,15 +5,22 @@ import type { IslandText, IslandWatch } from "./adapter-islands";
 import { createHash } from "node:crypto";
 import { csrfRuntime } from "./internal";
 
-// A page that is written to a file (borgo export): the same page is the same bytes at every export, so its key is made
-// of them, with the key itself left blank. It is drawn with a random one all the same, which is what is replaced: with a
+// A page that is written to a file (borgo export): the same page is the same bytes at every export, so the two random
+// words of a document - the key of its islands, and the token of its boundaries' comments (BORGO_ENGINE=2) - are made of
+// them, with the words themselves left blank. It is drawn with random ones all the same, which is what is replaced: with a
 // word known before, text of a stranger's could hold it, and be given the key
-export function fileKey(html: string): string {
+export function fileKeys(html: string): string {
   // (borgo's own tags are the last)
-  const key = [...html.matchAll(/<script type="module"[^>]* data-borgo-loader="([0-9a-f]{32})"/g)].at(-1)?.[1];
-  if (!key || !html.includes(`<script type="application/json" data-borgo-islands="${key}">`)) return html;
-  const pieces = html.split(key);
-  return pieces.join(createHash("sha256").update(pieces.join("\0")).digest("hex").slice(0, 32));
+  const last = (tags: RegExp) => [...html.matchAll(tags)].at(-1)?.[1];
+  const key = last(/<script type="module"[^>]* data-borgo-loader="([0-9a-f]{32})"/g);
+  const token = last(/<script>self\.__b=(?:\[|JSON\.parse\("\[\\)"([0-9a-z]{8})\\?"/g);
+  const words = [
+    ...(key && html.includes(`<script type="application/json" data-borgo-islands="${key}">`) ? [key] : []),
+    ...(token && html.includes(`.${token}-->`) ? [token] : []),
+  ];
+  if (!words.length) return html;
+  const blank = words.reduce((text, word, n) => text.replaceAll(word, `\0${n}`), html);
+  return words.reduce((text, word, n) => text.replaceAll(word, createHash("sha256").update(`${n}${blank}`).digest("hex").slice(0, 32)), html);
 }
 
 // A word everybody can read, taken out of what is drawn for one: `-` where it was, for with nothing there what is around one

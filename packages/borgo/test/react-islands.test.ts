@@ -5,7 +5,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { Island } from "../src/index";
-import { fileKey, PageIslands } from "../src/island-server";
+import { fileKeys, PageIslands } from "../src/island-server";
 import { registerCsrf, registerIslands } from "../src/internal";
 import { mountIslands } from "../src/islands-runtime";
 import { drawnPage, serverElement } from "./island-page";
@@ -159,17 +159,33 @@ describe("what the server says", () => {
   test("a page written to a file has the key its own bytes make, everywhere the key was", () => {
     const page = (key: string, text = "a") => `<div data-borgo-iid="i0" data-borgo-key="${key}">${text}</div><p>${"0".repeat(32)}</p><script>x({"data-borgo-key":"${key}"})</script><script type="application/json" data-borgo-islands="${key}">{"i0":["A","load",{}]}</script><script type="module" src="/a.js" data-borgo-loader="${key}"></script></body>`;
     const [a, b] = ["1".repeat(32), "2".repeat(32)];
-    const made = fileKey(page(a));
-    expect(made).toBe(fileKey(page(b)));
+    const made = fileKeys(page(a));
+    expect(made).toBe(fileKeys(page(b)));
     const key = /data-borgo-islands="([0-9a-f]{32})"/.exec(made)![1]!;
     expect(made).toBe(page(key));
     expect([a, b]).not.toContain(key);
     // another page, another key
-    expect(fileKey(page(a, "b"))).not.toContain(key);
+    expect(fileKeys(page(a, "b"))).not.toContain(key);
     // a table of a stranger's, before borgo's: the last is the page's
-    expect(fileKey(`${page(b)}${page(a)}`)).toContain(b);
+    expect(fileKeys(`${page(b)}${page(a)}`)).toContain(b);
     // nothing of borgo's to change
-    for (const none of ["<p>x</p>", `<script type="application/json" data-borgo-islands="${a}"></script>`]) expect(fileKey(none)).toBe(none);
+    for (const none of ["<p>x</p>", `<script type="application/json" data-borgo-islands="${a}"></script>`]) expect(fileKeys(none)).toBe(none);
+  });
+
+  test("...and so has the token of its boundaries, with the key and without, in a literal and in a text of one", () => {
+    const key = (of: string) => (of ? `<div data-borgo-key="${of}"></div><script type="application/json" data-borgo-islands="${of}">{}</script><script type="module" src="/a.js" data-borgo-loader="${of}"></script>` : "");
+    const page = (token: string, of: string, deep: boolean, text = "a") => `<!--~p1.${token}--><!--~l0.${token}--><template data-b=~l0.${token}></template>${text}<!--~/p1.${token}--><script>self.__b=${deep ? `JSON.parse("[\\"${token}\\",[]]")` : `["${token}",[]]`}</script>${key(of)}`;
+    for (const deep of [false, true]) for (const [one, two] of [["", ""], ["1".repeat(32), "2".repeat(32)]] as const) {
+      const made = fileKeys(page("aaaaaaaa", one, deep));
+      expect(made).toBe(fileKeys(page("bbbbbbbb", two, deep)));
+      const token = /<!--~p1\.([0-9a-f]{32})-->/.exec(made)![1]!;
+      const named = /data-borgo-islands="([0-9a-f]{32})"/.exec(made)?.[1] ?? "";
+      expect([made, token === named, named === one && one !== ""]).toEqual([page(token, named, deep), false, false]);
+      expect(fileKeys(page("aaaaaaaa", one, deep, "b"))).not.toContain(token);
+      // a script of a stranger's before it
+      expect(fileKeys(`<script>self.__b=["cccccccc",[]]</script>${page("aaaaaaaa", one, deep)}`)).toStartWith('<script>self.__b=["cccccccc",[]]');
+    }
+    for (const none of ['<script>self.__b=["aaaaaaaa"]</script>', "<!--~p1.aaaaaaaa-->"]) expect(fileKeys(none)).toBe(none);
   });
 
   // (server children a client component has not shown are data of the page's script, and past a depth a text in it: util.ts, recordsLiteral)

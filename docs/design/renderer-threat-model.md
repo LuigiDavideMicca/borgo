@@ -566,7 +566,9 @@ itself puts inside each `<Island>` marker. In that form:
   out of them as the key is above, and then its own is replaced by the answer's.
 - **A page that is written to a file has the key its bytes make**: 32 hex
   digits of the SHA-256 of the document with the key left blank, so two
-  exports of one site are the same files. While it is drawn the key is random
+  exports of one site are the same files; and the token of its boundaries'
+  comments is made in the same way (32 digits there, 8 characters in a page
+  that is served). While it is drawn the key is random
   as for any page, and that word is what is replaced: with one known before,
   a text of a stranger's could hold it and be given the key. To write the key
   a stranger would need a text that holds the hash of the page it is in, 128
