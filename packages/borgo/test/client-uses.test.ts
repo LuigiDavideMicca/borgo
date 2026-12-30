@@ -142,6 +142,73 @@ test.skipIf(!existsSync(join(HOST, "node_modules/react")))("a package that asks 
   }
 }, 60_000);
 
+// The pages' bundle is made before that of the "use client" boundaries where the two are apart, so what a package of a
+// boundary asks for is learned after the pages were made without it. The two share no file, or this would be a page
+// whose subscribe is the other's; and where they are one bundle, it is made again as one
+test.skipIf(!existsSync(join(HOST, "node_modules/react"))).each([
+  ["one bundle", false],
+  ["bundles of their own", true],
+])("the pages and the boundaries of an app cannot disagree on it: %s", async (_name, apart) => {
+  const root = mkdtempSync(join(HOST, "borgo-uses-"));
+  const cwd = process.cwd();
+  const engine = process.env.BORGO_ENGINE;
+  const files: Record<string, string> = {
+    "package.json": '{ "name": "uses", "private": true, "type": "module" }',
+    "tsconfig.json": '{ "compilerOptions": { "jsx": "react-jsx", "paths": { "@/*": ["./*"] } } }',
+    "index.html": readFileSync(join(import.meta.dir, "../../create-borgo/templates/base/index.html"), "utf8"),
+    "style.scss": "body { color: red; }\n",
+    "islands/Dot.tsx": 'import { subscribe } from "borgo-framework";\nexport default () => <i onClick={() => subscribe("a", () => {}, { shared: true })}>.</i>;\n',
+    "pages/whole.tsx": 'import { subscribe } from "borgo-framework";\nexport default () => <b onClick={() => subscribe("a", () => {}, { shared: true })}>w</b>;\n',
+    "pages/server.tsx": 'import { Island } from "borgo-framework";\nimport { Listen } from "@/components/Listen";\nexport const hydrate = false;\nexport default () => <main><Listen /><Island name="Dot" /></main>;\n',
+    "components/Listen.tsx": '"use client";\nimport { listen } from "live";\nexport const Listen = () => <button onClick={listen}>listen</button>;\n',
+    "node_modules/live/package.json": '{ "name": "live", "type": "module", "main": "index.js", "peerDependencies": { "borgo-framework": "2" } }',
+    "node_modules/live/index.js": 'import { subscribe } from "borgo-framework";\nexport const listen = () => subscribe("a", () => {}, { shared: true, resume: true });\n',
+    ...(apart ? { "client.config.ts": 'import { defineClient } from "borgo-framework";\nexport const client = defineClient({ islands: true, plugins: [{ name: "none", setup() {} }] });\n' } : {}),
+  };
+  // every file a page may come to load: what each imports, statically or when it is due
+  const reach = (start: string) => {
+    const seen = new Map<string, string>();
+    const take = (name: string) => {
+      if (seen.has(name)) return;
+      seen.set(name, readFileSync(join("public/assets", name), "utf8"));
+      for (const [, next] of seen.get(name)!.matchAll(/"\.\/([A-Za-z0-9_-]+\.js)"/g)) take(next!);
+    };
+    take(start);
+    return seen;
+  };
+  const dials = (of: Map<string, string>) => [...of.values()].filter((js) => js.includes("subscribe: topic "));
+  try {
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), body);
+    }
+    mkdirSync(join(root, "public"));
+    process.chdir(root);
+    process.env.BORGO_ENGINE = "2";
+    await buildAssets(false);
+    const { entries } = JSON.parse(readFileSync(".borgo/build-output.json", "utf8")) as { entries: Record<string, string> };
+    const index = JSON.parse(readFileSync(".borgo/boundaries.json", "utf8")) as Record<string, { entry: string }>;
+    const boundary = reach(index["server.tsx"]!.entry.split("/").pop()!);
+    const others = ["client.js", "islands-client.js"].map((name) => reach(entries[name]!));
+    // one subscribe in each, and the one of the boundary resumes, on a socket of its own and on the shared one
+    for (const of of [boundary, ...others]) expect(dials(of)).toHaveLength(1);
+    expect(dials(boundary)[0]).toContain("&resume=");
+    expect([...boundary.values()].join("")).not.toContain("resume must be written");
+    expect([...boundary].filter(([name]) => name.includes("shared-socket") || name.startsWith("b-")).some(([, js]) => js.includes("resubscribeShared"))).toBe(true);
+    for (const of of others) {
+      if (apart) {
+        expect(dials(of)[0]).toContain("resume must be written");
+        expect([...of.keys()].filter((name) => boundary.has(name))).toEqual([]);
+      } else expect(dials(of)[0]).toBe(dials(boundary)[0]!);
+    }
+  } finally {
+    if (engine === undefined) delete process.env.BORGO_ENGINE;
+    else process.env.BORGO_ENGINE = engine;
+    process.chdir(cwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
 describe("the bundle of an app that uses none of them", () => {
   let brief: typeof whole & { registerCsrf: typeof registerCsrf; registerImageRuntime: typeof registerImageRuntime };
   let text = "";
