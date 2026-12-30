@@ -252,16 +252,19 @@ func TestApartTheKnownTableIsKept(t *testing.T) {
 			t.Cleanup(func() { close(hang) }) // before the server is closed, which waits for it
 			ask("/about")
 			eventually(t, func() bool { return reads.Load() > 1 })
-			begun := time.Now()
+			slowest := time.Duration(0)
 			for range 20 {
 				for path, want := range map[string]int{"/.well-known/acme-challenge/tok": 200, "/assets/none.js": 404, "/about": 503, "/api/hello": 200} {
+					begun := time.Now()
 					if w := ask(path); w.Code != want {
 						t.Fatalf("%s: %d, want %d", path, w.Code, want)
 					}
+					slowest = max(slowest, time.Since(begun))
 				}
 			}
-			if took := time.Since(begun); took > 500*time.Millisecond {
-				t.Errorf("80 requests took %s: one waited for the table", took)
+			// (whoever waits for a table that does not come waits policyFetchWait)
+			if slowest > policyFetchWait/2 {
+				t.Errorf("a request took %s: it waited for the table", slowest)
 			}
 		})
 	}
