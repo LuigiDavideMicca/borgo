@@ -513,7 +513,7 @@ export async function serve({
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
-  const envRead = await appEnvMetas(process.cwd(), { here: !dev });
+  const envRead = await appEnvMetas(process.cwd(), { here: !dev || draws !== undefined });
   const bootEnv = envRead.metas;
   const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);

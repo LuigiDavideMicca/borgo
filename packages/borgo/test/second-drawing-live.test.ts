@@ -60,6 +60,8 @@ func feed(w http.ResponseWriter, r *http.Request) {
 //borgo:route GET /api/open
 func howMany(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, open.Load()) }
 `,
+  // an app with one is not drawn a second time unless its schema is read without a process of its own (server.ts)
+  "env.ts": 'import { defineEnv } from "borgo-framework";\nexport const env = defineEnv({ client: { BORGO_PUBLIC_NAME: { default: "x" } } });\n',
   "bunfig.toml": 'preload = ["./boot.ts"]\n',
   "boot.ts": `import { appendFileSync } from "node:fs";
 Bun.plugin({ name: "word", setup: (build) => build.module("a-word", () => ({ loader: "object", exports: { word: "of a plugin" } })) });
