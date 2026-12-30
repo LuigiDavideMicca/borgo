@@ -522,7 +522,10 @@ func TestNotAByteOfTheCopyBeforeTheVerdict(t *testing.T) {
 			http.NewResponseController(w).Flush() // (the first bytes of a refusal are its own)
 		}
 		time.Sleep(600 * time.Millisecond)
-		bothParts(w, r, line)
+		letIn(w, line)
+		time.Sleep(20 * time.Millisecond)
+		line(`["p",1,"<b>two</b>"]`)
+		line(`["p",0,"<b>one</b>"]`)
 	})
 	socketOf(t, front.URL, "/", "Cookie: a=1\r\n")
 	all, first := socketOf(t, front.URL, "/", "Cookie: a=1\r\n")
