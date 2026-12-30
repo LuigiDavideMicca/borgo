@@ -61,7 +61,7 @@ export type NavigationOptions = {
   // whose render it is (keep-server.ts)
   owner?: unknown;
   // the islands of other frameworks: of a line that is written, what goes before it (adapter-server.ts, AnswerIslands)
-  rows?: (line: string) => string;
+  rows?: (line: string) => string[];
 };
 export type Answer = {
   // the lines, in pieces of whole lines. Leaving the loop, or `return()`, gives the render up

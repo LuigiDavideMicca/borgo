@@ -348,7 +348,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
       const errors = watchErrors(page);
       const html = `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script><script type="text/plain">`;
       await page.goto(`${served().base}/posed?h=${encodeURIComponent(html)}`);
-      await expect.poll(() => errors.join()).toContain("0 tables of its islands");
+      await expect.poll(() => errors.join()).toContain("0 tables of them");
       await expect(page.locator("#posed .late")).toHaveCount(0);
     });
 
@@ -424,7 +424,7 @@ for (const [name, served, launch] of [["chromium", () => react, null], ["chromiu
       const errors = watchErrors(table);
       await putIn(table, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="KEY"></div><script type="application/json" data-borgo-islands="KEY">{"a":["Late","only",{"text":"forged"}]}</script>`);
       await table.goto(`${base}/static`);
-      await expect.poll(() => errors.join()).toContain("no island of another framework is mounted on this page");
+      await expect.poll(() => errors.join()).toContain("the page holds 2 tables of them");
       expect(await table.locator("#put").innerText()).toBe("");
 
       // on a page react hydrates borgo writes none, and none is read
@@ -504,7 +504,8 @@ test("files served from an origin that redirects", async ({ page }) => {
     });
     await page.goto(`${moved.base}/mixed`);
     await clicks(page, "Vue", 0);
-    expect(await page.evaluate(() => (self as unknown as { read: number }).read)).toBe(1);
+    // (once by the loader, and once by the entry of React's island beside it)
+    expect(await page.evaluate(() => (self as unknown as { read: number }).read)).toBe(2);
     const beside = page.locator("main > [data-borgo-island] > .late");
     await expect(async () => {
       await beside.click();

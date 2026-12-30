@@ -93,6 +93,8 @@ const markup = async (url: string) => {
   return html
     .replace(/<script[^>]*>[\s\S]*?<\/script>|<link[^>]*>/g, "")
     .replace(/nonce="[^"]*"/g, "")
+    // the key of its islands, too
+    .replace(/ data-borgo-key="\w+"/g, "")
     .replace(/<meta[^>]*(?:nonce|csrf|build)[^>]*>/g, "")
     // the token of this document in the marks around its client components: another at every answer
     .replace(/(<!--~\/?[a-z]\d+\.)[a-z0-9]{8}-->/g, "$1token-->");

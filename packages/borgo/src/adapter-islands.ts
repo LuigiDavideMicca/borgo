@@ -3,55 +3,25 @@
 // hydrates. No React here, and nothing of an app without adapters imports it: a
 // subpath of its own (borgo-framework/adapter-islands, internal), since a module the pages' bundle
 // reads and drops still moves the names its minifier gives.
+import { find, islandsIn, MARKER, readIslandTable, type IslandRow, type IslandTable } from "./island-table";
 import type { createElement as CreateElement, useEffect as UseEffect, useId as UseId, useRef as UseRef } from "react";
 
 // an island as one render drew it, told to the document around it
 export type DrawnIsland = { css: string[]; js: string[]; head: string };
 
-// What the document hands to its islands, beside the count of them: the key
+export { readIslandTable, type IslandTable };
+
+// What the document hands to its islands, beside the count of them. `react`:
+// on a page that does not hydrate, and nothing inside an island, where a row of
+// one of React's goes and what its marker holds (island-server.ts). `adapter`: the key
 // of its markers, whether <head> can still take what one brings, and the row
 // of its table each one is
 export type IslandWatch = (() => void) & {
+  react?: { key: string | null; next: () => string; row: (id: string, name: string, client: string, props: string) => void };
   adapter?: { key: string | null; mine: () => void; drawn: (island: DrawnIsland) => boolean; row: (id: string, name: string, client: string, props: string) => void };
 };
 
-// What a page that does not hydrate says of its islands, in the last script
-// of its body and nowhere else: by the id of each, its name, when it is taken
-// over, and its props. A marker holds the id. So markup that something put in
-// the page can at most name an island the server drew, with the props it was drawn with
-type IslandRow = [name: string, client: string, props: unknown];
-export type IslandTable = { key: string; rows: Record<string, IslandRow>; taken: Map<string, Element> };
-
-// Asked of the prototype and not of the object: an <img name="querySelectorAll">
-// is a property of the document, and an <input name="contains"> one of its form,
-// that stand in front of the method
-const find = <E extends Element = Element>(root: ParentNode, selector: string): E[] => {
-  const kind = root instanceof Document ? Document : root instanceof DocumentFragment ? DocumentFragment : Element;
-  return [...kind.prototype.querySelectorAll.call(root, selector)] as E[];
-};
 const ofDocument = <K extends "head" | "styleSheets">(name: K): Document[K] => Reflect.get(Document.prototype, name, document);
-
-// The table of a document: the one with the key that the loader's own tag, the
-// last of the page, says. Markup can hold a table, and an open <script> before
-// the real one can swallow it, but it does not know the key. More than one tag,
-// or more than one table of that key, is none: borgo writes one of each.
-// `known`: the key as the answer that brought the document said it outside of
-// it, in a header of borgo's. A document that is fetched runs nothing and asks no
-// policy, so a tag in it proves nothing, and is not looked at
-export function readIslandTable(from: ParentNode, known?: string): IslandTable | null {
-  const tags = known === undefined ? find(from, "script[data-borgo-loader]") : [];
-  if (!tags.length && !known) return null;
-  try {
-    const key = known ?? tags[0]!.getAttribute("data-borgo-loader")!;
-    const found = find(from, 'script[type="application/json"][data-borgo-islands]').filter((one) => one.getAttribute("data-borgo-islands") === key);
-    if (tags.length > 1 || found.length !== 1) throw new Error(`the page holds ${tags.length > 1 ? `${tags.length} tags of the loader` : `${found.length} tables of its islands`}, and borgo writes one`);
-    const rows = JSON.parse(found[0]!.textContent!) as IslandTable["rows"];
-    return { key, rows, taken: new Map() };
-  } catch (error) {
-    console.error("borgo: no island of another framework is mounted on this page", error);
-    return null;
-  }
-}
 
 // what an adapter's client half hands back
 type Mounted = (() => unknown) | { unmount: () => unknown; update?: (props: unknown) => void };
@@ -70,7 +40,7 @@ export type AdapterLoader = {
   // one island, in the element that is its own
   mount: (el: Element, name: string, props: string, client: string, id: string) => AdapterIsland;
   // every island of `table` whose marker is under `root`, that is not mounted yet
-  mountAll: (root: ParentNode, table: IslandTable | null) => void;
+  mountAll: (root: Document | Element, table: IslandTable | null) => void;
   // every mounted island under `root`, before what holds it is taken away
   unmountAll: (root: Node) => void;
   // for a navigation by data (navigation-client.js): the stylesheets of what is drawn next, there before it is
@@ -82,9 +52,6 @@ export type AdapterLoader = {
   // those `goes` says are about to leave
   unmountWhere: (goes: (el: Element) => boolean | void) => void;
 };
-
-// (a <div>, whose properties no child can stand in front of)
-const MARKER = "div[data-borgo-island]";
 
 // where the component stands: the marker, or the element after a stylesheet that came with it
 const inside = (el: Element) => find(el, ":scope>div[data-borgo-at]")[0] ?? el;
@@ -211,20 +178,8 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
     },
     mountAll(root, page) {
       if (!page) return;
-      const found = new Map<string, Element | null>();
-      for (const el of find(root, MARKER)) {
-        const id = el.getAttribute("data-borgo-iid") ?? "";
-        if (el.getAttribute("data-borgo-key") !== page.key || !Object.hasOwn(page.rows, id)) continue;
-        // two of one id: one of them is not the server's, and which is not known
-        found.set(id, found.has(id) ? null : el);
-      }
-      for (const [id, el] of found) {
-        const [name, client, props] = page.rows[id]!;
-        // the marker an id was mounted in keeps it for as long as it is in the page
-        const before = page.taken.get(id);
-        if (!el || !Object.hasOwn(table, name) || live.has(el) || (before && before !== el && before.isConnected) || theirs(el)) continue;
-        page.taken.set(id, el);
-        mount(el, name, JSON.stringify(props), client, id);
+      for (const [el, [name, client, props], id] of islandsIn(root, page, table)) {
+        if (!live.has(el) && !theirs(el)) mount(el, name, JSON.stringify(props), client, id);
       }
     },
     unmountAll(root) {
@@ -235,7 +190,7 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
 
 // (as boundaries.ts has it, islandsShownLater: nothing, or an element a navigation drew, or which elements are about to
 // leave; or a language)
-type Asked = [el?: Element | ((at: Element) => boolean | void), language?: unknown];
+type Asked = [el?: Element | ((at: Element) => boolean | void), language?: unknown, row?: IslandRow];
 type Ask = ((...asked: Asked) => void) & { bare?: boolean };
 type AdapterWindow = { __bi?: Ask; __borgoIslands?: 0 | ({ read: typeof readIslandTable } & Pick<AdapterLoader, "mountAll" | "unmountAll" | "sheets" | "drawn">) };
 
@@ -322,10 +277,10 @@ export function adapterElement({ createElement, useEffect, useId, useRef }: Hook
     const live = useRef<AdapterIsland | null>(null);
     const id = useId();
     const name = marker["data-borgo-island"]!;
-    const json = marker["data-borgo-props"]!;
+    refuseNotData(name, props);
+    const json = JSON.stringify(props ?? {});
     const latest = useRef(json);
     latest.current = json;
-    refuseNotData(name, props);
     useEffect(() => {
       let gone = false;
       load().then(

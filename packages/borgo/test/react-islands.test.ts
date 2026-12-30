@@ -1,0 +1,172 @@
+// The islands of React on a page nothing hydrates: what mounts one is a row of
+// the page's table, and nothing that stands in the page's own markup.
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import * as React from "react";
+import { renderToString } from "react-dom/server";
+import { Island } from "../src/index";
+import { PageIslands } from "../src/island-server";
+import { registerCsrf, registerIslands } from "../src/internal";
+import { mountIslands } from "../src/islands-runtime";
+import { drawnPage, serverElement } from "./island-page";
+
+const h = React.createElement;
+const Label = ({ text }: { text?: string }) => h("b", null, text ?? "none");
+const Outer = () => h("section", null, h(Island, { name: "Label", props: { text: "inner" } }));
+const islands = { Label, Outer };
+const isle = (text: string, more: object = {}) => h(Island, { name: "Label", props: { text }, ...more });
+const page = (...children: React.ReactNode[]) => drawnPage(h("main", null, ...children), renderToString);
+const table = (html: string) => JSON.parse(/<script type="application\/json" data-borgo-islands="k3y">([^<]*)<\/script>/.exec(html)?.[1] ?? "{}") as Record<string, [string, string, Record<string, unknown>]>;
+
+beforeAll(() => {
+  registerCsrf({ createElement: h, createContext: React.createContext, useContext: React.useContext, useSyncExternalStore: React.useSyncExternalStore });
+  registerIslands(islands, serverElement);
+});
+afterAll(() => {
+  registerCsrf(null);
+  registerIslands({}, h);
+});
+
+describe("what the server says", () => {
+  test("the marker holds an id and the key, and the props stand once, in the table", () => {
+    const html = page(isle("one"), isle("two", { client: "visible" }));
+    expect(html).toContain('<div data-borgo-island="Label" data-borgo-iid="i0" data-borgo-key="k3y"><b>one</b></div>');
+    expect(html).not.toContain("data-borgo-props");
+    expect(html).not.toContain("data-borgo-client");
+    expect(table(html)).toEqual({ i0: ["Label", "load", { text: "one" }], i1: ["Label", "visible", { text: "two" }] });
+  });
+
+  test("a page with no island has no key, no table and no tag", () => {
+    let minted = 0;
+    const told = new PageIslands(() => `${minted++}`);
+    told.see(new TextEncoder().encode("<p>plain</p>"));
+    expect([told.tail((text) => text), minted]).toEqual([{ table: "", tag: "" }, 0]);
+  });
+
+  test("an island in an island has no row, and its marker no key", () => {
+    const html = page(h(Island, { name: "Outer" }));
+    expect(Object.values(table(html))).toEqual([["Outer", "load", {}]]);
+    expect(html).toContain('<section><div data-borgo-island="Label" data-borgo-client="load"><b>inner</b></div></section>');
+  });
+
+  test("one that was drawn and not sent is not told, wherever the bytes are cut", () => {
+    const said = (cut: number) => {
+      const told = new PageIslands(() => "k3y");
+      told.row("i0", "Label", "load", '{"text":"sent"}');
+      told.row("i1", "Label", "load", '{"text":"secret"}');
+      const bytes = new TextEncoder().encode(`<div data-borgo-island="Label" data-borgo-iid="i0" data-borgo-key="${told.key}">é</div>`);
+      told.see(bytes.subarray(0, cut));
+      told.see(bytes.subarray(cut));
+      return [Object.keys(table(told.tail((text) => text).table)), bytes.length] as const;
+    };
+    const [, length] = said(0);
+    for (let cut = 0; cut <= length; cut++) expect(said(cut)[0]).toEqual(["i0"]);
+  });
+
+  // (server children a client component has not shown are data of the page's script, and past a depth a text in it: util.ts, recordsLiteral)
+  test("a marker is sent as markup, as data, or as a text of data", () => {
+    const marker = { "data-borgo-island": "Label", "data-borgo-iid": "R2", "data-borgo-key": "k3y" };
+    for (const sent of ['<div data-borgo-iid="R2" data-borgo-key="k3y">', JSON.stringify(marker), JSON.stringify(JSON.stringify(marker))]) {
+      const told = new PageIslands(() => "k3y");
+      told.row("R2", "Label", "load", `{"key":"${told.key}"}`);
+      told.see(new TextEncoder().encode(sent));
+      expect([sent, Object.keys(table(told.tail((text) => text).table))]).toEqual([sent, ["R2"]]);
+    }
+  });
+
+  test("props a stranger shaped are data: they end no script, and come back as they were", () => {
+    const hostile = { "</script>": "</script><script>alert(1)</script>", comment: "<!--<script>", lines: "\u2028\u2029", constructor: "x", toString: 1, big: "x".repeat(1 << 20) };
+    const own = JSON.parse('{"in":{"__proto__":{"polluted":1}}}') as Record<string, unknown>;
+    const html = page(h(Island, { name: "Label", props: hostile }), h(Island, { name: "Label", props: own }));
+    const tail = html.slice(html.indexOf('<script type="application/json"'));
+    expect(tail.match(/<\/script/g)!.length).toBe(2);
+    expect(tail).not.toContain("<!--");
+    expect(tail).not.toMatch(/[\u2028\u2029]/);
+    expect(table(html).i0![2]).toEqual(hostile);
+    expect(JSON.stringify(table(html).i1![2])).toBe('{"in":{"__proto__":{"polluted":1}}}');
+    expect(({} as { polluted?: number }).polluted).toBeUndefined();
+  });
+
+  test("the same props twice are two islands, each with its own", () => {
+    expect(table(page(isle("same"), isle("same")))).toEqual({ i0: ["Label", "load", { text: "same" }], i1: ["Label", "load", { text: "same" }] });
+  });
+});
+
+describe("what the browser mounts", () => {
+  let quiet: ReturnType<typeof spyOn>;
+  const said: string[] = [];
+  beforeAll(() => {
+    GlobalRegistrator.register({ url: "https://app.test/" });
+    quiet = spyOn(console, "error").mockImplementation((...all) => void said.push(all.join(" ")));
+  });
+  afterAll(async () => {
+    quiet.mockRestore();
+    await GlobalRegistrator.unregister();
+  });
+  afterEach(() => {
+    for (const name of ["__BORGO_ROUTE__", "__bq"]) delete (self as never as Record<string, unknown>)[name];
+    said.length = 0;
+  });
+  // (no React root: which elements it is asked for, and with what)
+  const mounted = (body: string, known: object = islands) => {
+    document.body.innerHTML = body;
+    const asked: string[] = [];
+    const makes = ((type: unknown, props: { text?: string } | null) => ({ type, props })) as never;
+    const hydrateRoot = ((el: Element, tree: unknown) => void asked.push(`${el.id || el.getAttribute("data-borgo-iid")} ${/"text":"(\w+)"/.exec(JSON.stringify(tree))?.[1]}`)) as never;
+    const look = mountIslands({ createElement: makes, hydrateRoot, islands: known as never });
+    return { asked, look };
+  };
+  const forged = (more = "") => `<div id="forged" data-borgo-island="Label" data-borgo-client="load" data-borgo-props='{"text":"evil"}'${more}></div>`;
+  // (the trees are looked at, not drawn: no provider around them)
+  beforeAll(() => registerCsrf(null));
+
+  test("the islands the server drew, each once, however often it looks", () => {
+    const { asked, look } = mounted(ours);
+    expect(asked).toEqual(["i0 one"]);
+    look();
+    expect(asked).toEqual(["i0 one"]);
+  });
+
+  test("a marker in the page's markup mounts nothing: with no key, another key, an id with no row, or props of its own", () => {
+    for (const more of ["", ' data-borgo-iid="i0"', ' data-borgo-iid="i0" data-borgo-key="x"', ' data-borgo-iid="i7" data-borgo-key="k3y"', ' data-borgo-iid="toString" data-borgo-key="k3y"', ' data-borgo-iid="__proto__" data-borgo-key="k3y"', ' data-borgo-key="k3y"']) {
+      expect([more, mounted(forged(more) + ours).asked]).toEqual([more, ["i0 one"]]);
+    }
+    expect(mounted(forged()).asked).toEqual([]);
+  });
+
+  test("two markers of one id: neither", () => {
+    expect(mounted(forged(' data-borgo-iid="i0" data-borgo-key="k3y"') + ours).asked).toEqual([]);
+  });
+
+  test("a second marker of an id that is taken stays what it is", () => {
+    const { asked, look } = mounted(ours);
+    document.querySelector("[data-borgo-iid]")!.removeAttribute("data-borgo-key");
+    document.body.insertAdjacentHTML("beforeend", forged(' data-borgo-iid="i0" data-borgo-key="k3y"'));
+    look();
+    expect(asked).toEqual(["i0 one"]);
+  });
+
+  test("a table in the page's markup is nobody's, and a second one of the key is none", () => {
+    const theirs = (key: string) => `<script type="application/json" data-borgo-islands="${key}">{"i0":["Label","load",{"text":"evil"}]}</script>`;
+    expect(mounted(forged(' data-borgo-iid="i0" data-borgo-key="x"') + theirs("x") + ours).asked).toEqual(["i0 one"]);
+    expect(mounted(theirs("k3y") + ours).asked).toEqual([]);
+    expect(said.join()).toContain("the page holds 2 tables");
+    expect(mounted(forged(' data-borgo-iid="i0" data-borgo-key="x"') + theirs("x") + '<script type="text/plain" data-borgo-loader="x"></script>' + ours).asked).toEqual([]);
+  });
+
+  test("a name the app has no island of is not looked up on the object's prototype", () => {
+    expect(mounted(ours.replace('["Label"', '["constructor"')).asked).toEqual([]);
+  });
+
+  test("on a page React hydrates whole, and in one a navigation came to, no table is read", () => {
+    for (const name of ["__BORGO_ROUTE__", "__bq"]) {
+      (self as never as Record<string, unknown>)[name] = "x";
+      expect([name, mounted(ours).asked]).toEqual([name, []]);
+      delete (self as never as Record<string, unknown>)[name];
+    }
+  });
+});
+
+registerCsrf({ createElement: h, createContext: React.createContext, useContext: React.useContext, useSyncExternalStore: React.useSyncExternalStore });
+registerIslands(islands, serverElement);
+const ours = page(isle("one"));

@@ -5,9 +5,11 @@ import { gunzipSync } from "node:zlib";
 import { Island } from "../src/index";
 import { registerCsrf, registerIslands } from "../src/internal";
 import type { PageModule, Route } from "../src/router";
+import { serverElement } from "./island-page";
 import { originSaid } from "../src/runtime";
 import {
   DEV_INLINE_CLIENT,
+  ISLANDS_SLOT,
   NONCE_SLOT,
   createSecurity,
   markShellScripts,
@@ -769,6 +771,71 @@ describe("renderPage: an island is found wherever it renders", () => {
     expect(body.indexOf('src="/assets/islands-client.js"')).toBeGreaterThan(marker);
   });
 
+  test("what is mounted is said once, in a table after the last part, under a key of this document that the entry's tag says", async () => {
+    registerIslands({ Toggle: () => createElement("button", null, "toggle") }, serverElement);
+    try {
+      let resolve!: () => void;
+      const ready = new Promise<void>((r) => (resolve = r));
+      const late = createElement(Island, { name: "Toggle", props: { late: "</script>" }, client: "visible" });
+      const Late = () => (use(ready), late);
+      const tree = () => createElement("main", null, island(), createElement(Suspense, { fallback: createElement("p", null, "wait") }, createElement(Late)));
+      const first = await render(reactOpts(tree()), { route: zeroJs });
+      setTimeout(resolve, 20);
+      const body = await first.text();
+      const [, key, rows] = /<script type="application\/json" data-borgo-islands="([^"]+)">([^<]*)<\/script>/.exec(body)!;
+      expect(JSON.parse(rows!)).toEqual({ i0: ["Toggle", "load", {}], i1: ["Toggle", "visible", { late: "</script>" }] });
+      expect(body).toContain(`<script nonce="t1" type="module" src="/assets/islands-client.js" data-borgo-loader="${key}"></script>`);
+      expect(body.split(`data-borgo-key="${key}"`).length).toBe(3);
+      expect(body.indexOf("data-borgo-islands=")).toBeGreaterThan(body.lastIndexOf("data-borgo-key="));
+      expect(body).not.toMatch(/data-borgo-props|data-borgo-client|borgo-islands\x01/);
+      // (sent in one piece)
+      expect(await (await render(reactOpts(createElement("main", null, island())), { route: zeroJs })).text()).toContain('>{"i0":["Toggle","load",{}]}</script>');
+      // a page that hydrates has neither key nor table
+      const whole = await (await render(reactOpts(createElement("main", null, island())), { route: route({}) })).text();
+      expect(whole).toContain('<div data-borgo-island="Toggle" data-borgo-client="load">');
+      expect(whole).not.toMatch(/data-borgo-(key|iid|islands|loader|props)/);
+      expect(await (await render(reactOpts(createElement("main", null, "plain")), { route: zeroJs })).text()).not.toContain("data-borgo");
+    } finally {
+      registerIslands({ Toggle: () => createElement("button", null, "toggle") }, createElement);
+    }
+  });
+
+  test("an island among children that wait has its row: they are in the page's script, and not in its markup", async () => {
+    registerIslands({ Toggle: () => createElement("button", null, "toggle") }, serverElement);
+    try {
+      // (an element that is drawn, taken off the markup and sent as a record, as boundaries.ts does)
+      let made = "";
+      const o = reactOpts(createElement("main", null, island()));
+      const res = await render({
+        ...o,
+        renderToStream: async (element, init) => {
+          made = await new Response((await renderToReadableStream(element, init)) as never).text();
+          return chunks("<main></main>") as never;
+        },
+        boundaries: () => ({ records: [[["", "div"], Object.fromEntries([...made.matchAll(/ (data-borgo-[a-z]+)="([^"]*)"/g)].map(([, name, value]) => [name, value]))]], entry: "/assets/b.js", preload: [] }) as never,
+      }, { route: zeroJs });
+      const body = await res.text();
+      expect(body).toContain('"data-borgo-iid":"i0"');
+      expect(body).toContain('>{"i0":["Toggle","load",{}]}</script>');
+    } finally {
+      registerIslands({ Toggle: () => createElement("button", null, "toggle") }, createElement);
+    }
+  });
+
+  test("a reader who goes away while a part is awaited ends the render at once", async () => {
+    let ended = 0;
+    const parts = [encoder.encode("<main>")];
+    const waits = { [Symbol.asyncIterator]: () => ({ next: () => (parts.length ? Promise.resolve({ done: false, value: parts.shift()! }) : new Promise(() => {})), return: async () => (ended++, { done: true, value: undefined }) }), allReady: new Promise(() => {}) };
+    const res = await render(opts({ renderToStream: async () => waits as never }), { route: zeroJs });
+    const reader = res.body!.getReader();
+    await reader.read();
+    await reader.read();
+    void reader.read();
+    await Bun.sleep(5);
+    await reader.cancel();
+    expect(ended).toBe(1);
+  });
+
   test("a zero-js page that renders no island ships no script at all", async () => {
     const body = await (await render(reactOpts(createElement("main", null, createElement("h1", null, "plain"))), { route: zeroJs })).text();
     expect(body).not.toContain("<script");
@@ -834,7 +901,7 @@ describe("prepareShell", () => {
     const s = prepareShell(SHELL, false);
     expect(s.zeroJsEnd.plain).toBe("</div></body></html>");
     expect(s.zeroJsEnd.islands).toBe(
-      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client.js"></script></body></html>`,
+      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client.js"${ISLANDS_SLOT}></script></body></html>`,
     );
   });
 
@@ -914,7 +981,7 @@ describe("prepareShell", () => {
     const s = prepareShell(SHELL, false, HASHED);
     expect(s.zeroJsEnd.plain).toBe("</div></body></html>");
     expect(s.zeroJsEnd.islands).toBe(
-      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client-p5d0n9ga.js"></script></body></html>`,
+      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client-p5d0n9ga.js"${ISLANDS_SLOT}></script></body></html>`,
     );
   });
 

@@ -7,6 +7,7 @@ import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
 import { jarAfter } from "./cookie-jar";
 import { writeGoEnv } from "./env-go";
+import { PageIslands } from "./island-server";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { routeCsp, withCsp } from "./csp";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
@@ -1305,6 +1306,8 @@ function readAttributes(src: string, i: number): { to: number; attrs: TagAttr[] 
 }
 
 // where a <script> of index.html takes the nonce of the render it is part of
+// where the tag of the islands' entry says the key of the page's islands
+export const ISLANDS_SLOT = String.fromCharCode(1) + "borgo-islands" + String.fromCharCode(1);
 export const NONCE_SLOT = String.fromCharCode(1) + "borgo-nonce" + String.fromCharCode(1);
 
 // every <script> start tag of the shell, with the slot after its name. Read
@@ -1419,7 +1422,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   const islandsSrc = names["islands-client.js"] ?? "islands-client.js";
   const clientInStart = start.match(clientScriptRe)?.[0];
   const zeroJsTail = (islands: boolean) => {
-    const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "";
+    const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"${ISLANDS_SLOT}></script>` : "";
     const inline = dev ? DEV_INLINE_CLIENT.replace("window.__BORGO_DEV__=1;", () => `window.__BORGO_DEV__=${devMark};`).replace("<script>", `<script${NONCE_SLOT}>`) : "";
     if (!clientInStart) return end.replace(PROPS_SLOT, inline).replace(clientScriptRe, entry);
     // nothing to take the place of here: the islands' entry goes where the
@@ -1530,8 +1533,8 @@ export type RenderPageOptions = {
   // tags of its head, each carrying this render's nonce
   entryTags?: (route: Route, nonceAttr: string, preloaded: ReadonlySet<string>) => string;
   // the islands of other frameworks, in an app that has any: those of one
-  // document, whose markers carry `key` where it does not hydrate
-  adapterIslands?: (key: string | null) => import("./adapter-server").DocumentIslands;
+  // document, which are told of `page` where it does not hydrate
+  adapterIslands?: (page: PageIslands | null) => import("./adapter-server").DocumentIslands;
   // the theme the visitor's cookie asks for, in an app with theme.ts: on
   // <html> from the first byte, and what useTheme reads on the server
   theme?: (req: Request) => Theme | null;
@@ -1611,6 +1614,21 @@ const gatherBody = async (chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array
   return Buffer.concat(parts);
 };
 
+// (not a generator: its return() would wait for the part under way, and a reader who goes away ends the render)
+const seen = (chunks: AsyncIterable<Uint8Array>, told: PageIslands): AsyncIterable<Uint8Array> => ({
+  [Symbol.asyncIterator]() {
+    const parts = chunks[Symbol.asyncIterator]();
+    return {
+      async next() {
+        const part = await parts.next();
+        if (!part.done) told.see(part.value);
+        return part;
+      },
+      return: async () => (await parts.return?.()) ?? { done: true, value: undefined },
+    };
+  },
+});
+
 export async function renderPage(
   req: Request,
   route: Route,
@@ -1675,8 +1693,11 @@ export async function renderPage(
   // component either of them draws. Read when the stream has ended, which
   // is after every suspense boundary has resolved
   const islands = { rendered: 0 };
-  const adapters = options.adapterIslands?.(route.module.hydrate === false ? randomToken() : null);
+  // what is mounted on a page that does not hydrate, and with what: said once, at its end (island-table.ts)
+  const told = route.module.hydrate === false ? new PageIslands(randomToken) : null;
+  const adapters = options.adapterIslands?.(told);
   const watch: import("./adapter-islands").IslandWatch = () => void islands.rendered++;
+  if (told) watch.react = told;
   if (adapters) watch.adapter = adapters;
   const tree = withCsrf(
     around(withIslandWatch(compose(route, props), watch)),
@@ -1742,7 +1763,11 @@ export async function renderPage(
       const roads = !bound && reacts && options.nav ? options.navEntry : undefined;
       const tab = (bound || roads) && options.nav ? navScript(options.nav()) + policy + shell.stateTail.slice(0, -"</script>".length) : undefined;
       const said = reacts || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : tab && options.origin ? originScript(options.origin, nonceAttr) : "") : "";
-      return said + (bound ? boundaryTail(tab ? { ...bound, nav: tab } : bound, nonceAttr, redactText) : roads ? `<script${nonceAttr}>${tab!.slice(1)}</script><script type="module" src="${escapeHtml(roads)}"${nonceAttr}></script>` : "") + (adapters?.tail(nonceAttr, redactText) ?? "") + fill(reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+      const roadsHtml = bound ? boundaryTail(tab ? { ...bound, nav: tab } : bound, nonceAttr, redactText) : roads ? `<script${nonceAttr}>${tab!.slice(1)}</script><script type="module" src="${escapeHtml(roads)}"${nonceAttr}></script>` : "";
+      // (the children that wait are in it, with the markers of their islands)
+      told!.see(encoder.encode(roadsHtml));
+      const { table, tag } = told!.tail(redactText);
+      return said + roadsHtml + table + (adapters?.tail(nonceAttr, tag) ?? "") + fill(reacts ? shell.zeroJsEnd.islands.replace(ISLANDS_SLOT, tag) : shell.zeroJsEnd.plain);
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head
@@ -1805,6 +1830,7 @@ export async function renderPage(
   // costs the fast path, never correctness
   if (await fulfilledNow(stream.allReady)) {
     const rendered = await (stream.whole ? stream.whole() : gatherBody(stream));
+    told?.see(rendered);
     const document = Buffer.concat([encoder.encode(start), rendered, encoder.encode(lateCookie() + end())]);
     const sent = gzip ? Bun.gzipSync(document) : document;
     headers.set("Content-Length", String(sent.byteLength));
@@ -1812,7 +1838,7 @@ export async function renderPage(
   }
 
   // react-dom's bun build misbehaves under a manual reader pump
-  const body = documentStream(start, stream, () => lateCookie() + end());
+  const body = documentStream(start, told ? seen(stream, told) : stream, () => lateCookie() + end());
   // no length: a stream's is unknown up front
   return new Response(gzip ? gzipStream(body) : body, { status, headers });
 }

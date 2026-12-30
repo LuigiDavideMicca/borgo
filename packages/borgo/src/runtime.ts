@@ -2,6 +2,7 @@
 // of names and nothing else, each from the module that holds it: the entry of a
 // page of islands and the entry of the hydrated pages then ship only their own.
 export { mountIslands, type MountIslandsOptions } from "./islands-runtime";
+export type { IslandRow } from "./island-table";
 export { adoptLanguage, pageLanguage, pageSite, propsPathEnabled, setPageLanguage } from "./page-state";
 export { devUpdatePlan } from "./dev-client";
 export {
