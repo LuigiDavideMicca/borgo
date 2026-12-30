@@ -233,7 +233,7 @@ export default () => <main><h1>kept</h1><Three /><Three /></main>;
   "lib/live.tsx": `import { Island } from "borgo-framework";
 import { live } from "borgo-framework/keep";
 import { useId } from "react";
-const Both = ({ start }: { start: number }) => <div id={useId()}><Island name="React" props={{ label: `of ${start}` }} /><Island name="Svelte" props={{ label: { text: "live", tags: [] }, start }} /></div>;
+const Both = ({ start }: { start: number }) => <div id={useId()}><Island name="React" props={{ label: "of " + start }} /><Island name="Svelte" props={{ label: { text: "live", tags: [] }, start }} /></div>;
 export const Soon = live("soon", { fallback: null }, () => <Both start={10} />);
 export const Later = live("later", { fallback: <p>wait</p> }, async () => { await new Promise((r) => setTimeout(r, 600)); return <Both start={20} />; });
 `,
