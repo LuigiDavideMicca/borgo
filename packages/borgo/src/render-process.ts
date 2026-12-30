@@ -13,10 +13,11 @@ import { holdEngine } from "./ssr-string/switches";
 
 if (import.meta.main) {
   // a stop is the first process's to handle: it goes on until the front has
-  // drained, and this one renders the pages in flight until then
-  process.on("SIGINT", () => {});
-  process.on("SIGTERM", () => {});
-  watchParent(Number(process.env.BORGO_PARENT_PID || 0), () => process.exit(0));
+  // drained, and this one renders the pages in flight until then. Started by
+  // nobody who says so, there is nobody else to end it
+  const parent = Number(process.env.BORGO_PARENT_PID || 0);
+  if (parent) for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {});
+  watchParent(parent, () => process.exit(0));
   const boot = Number(process.env.BORGO_RENDER_BOOT) || undefined;
   // started by borgo reload, on a build that borgo start has checked: it is
   // that one or nothing, and what goes wrong is told and not only logged

@@ -55,9 +55,11 @@ export const redirects = defineRedirects([
     "pages/s/part.tsx": `import { Suspense } from "react";\nasync function Bad(): Promise<any> {\n  await new Promise((done) => setTimeout(done, 30));\n  throw new Error("${SECRET} of a part");\n}\n${page("<Suspense fallback={<i>waiting</i>}><Bad /></Suspense>")}`,
     // where a visitor who leaves is seen: whoever is asked for after that says so
     "pages/s/slow.tsx": `import { Suspense } from "react";\nimport { ran } from "../../lib/doors";\nconst after = (ms: number) => new Promise((done) => setTimeout(done, ms));\nasync function Last() {\n  await after(400);\n  ran("slow.last");\n  return <b>last</b>;\n}\nasync function First() {\n  await after(400);\n  ran("slow.first");\n  return <i>first<Suspense fallback="more"><Last /></Suspense></i>;\n}\n${page("<h1>slow</h1><Suspense fallback={<i>waiting</i>}><First /></Suspense>")}`,
-    // the folder of the app on the server, in the page and in a part that comes later
-    "pages/s/where.tsx": page("<h1>at {process.cwd()}/x</h1>"),
-    "pages/s/where-late.tsx": `import { Suspense } from "react";\nasync function Late() {\n  await new Promise((done) => setTimeout(done, 60));\n  return <b>late, {process.cwd()}/x</b>;\n}\n${page("<h1>at {process.cwd()}/x</h1><Suspense fallback={<i>waiting</i>}><Late /></Suspense>")}`,
+    // the folder of the app on the server, in the page and in a part that comes later. As a file url, which is taken out on
+    // every system: a folder alone can be an address of the site where there are no drives, and stays (localPathNeedles)
+    "lib/folder.ts": `export const folder = () => "file://" + (process.platform === "win32" ? "/" : "") + process.cwd().replaceAll("\\\\", "/");\n`,
+    "pages/s/where.tsx": page("<h1>at {folder()}/x</h1>", `import { folder } from "../../lib/folder";\n`),
+    "pages/s/where-late.tsx": `import { Suspense } from "react";\nimport { folder } from "../../lib/folder";\nasync function Late() {\n  await new Promise((done) => setTimeout(done, 60));\n  return <b>late, {folder()}/x</b>;\n}\n${page("<h1>at {folder()}/x</h1><Suspense fallback={<i>waiting</i>}><Late /></Suspense>")}`,
     "pages/form.tsx": `import { CsrfField, type ActionContext } from "borgo-framework";\nexport const action = async ({ request }: ActionContext) => ({ q: String((await request.formData()).get("q")) });\n${page('<form method="post"><CsrfField /><input name="q" /><button>send</button><i>{props.actionData?.q}</i></form>')}`,
     // what a loader is told of the address: the page's own, whatever it was asked for
     "pages/s/address.tsx": page("<h1>{props.at}</h1>", 'import type { LoaderContext } from "borgo-framework";\nexport const loader = ({ request }: LoaderContext) => ({ at: new URL(request.url).pathname + new URL(request.url).search });\n'),

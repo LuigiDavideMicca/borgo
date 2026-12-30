@@ -650,11 +650,13 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 			<-ask.done
 		}()
 	}
-	h := w.Header()
 	if guarded {
 		// not a byte of the copy, and not its status, before the guards let
-		// this visitor in
+		// this visitor in. Until then w is the ask's, which may answer on it
 		<-ask.decided
+	}
+	h := w.Header()
+	if guarded {
 		switch ask.verdict {
 		case liveLetIn:
 			// (the parts were begun now)
