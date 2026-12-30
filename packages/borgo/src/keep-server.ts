@@ -489,7 +489,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       watch.adapter = { key: null, next: (place) => this.told.next(place), mine: () => void this.islands--, drawn: () => true, row: () => {} };
       watch.held = (island) => {
         if (island.failed) throw this.notKept("the server half of an <Island> in it failed");
-        return h(Island, { island });
+        return h(Island, { island, missed: () => this.notKept("an <Island> of another framework stands inside one of React's") });
       };
       return withIslandWatch(element as Node, watch);
     }
@@ -584,8 +584,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     return outOfFill;
   };
 
-  // where an island of another framework stands in a fill
-  const Island = (_: { island: Extract<Hole, { island: unknown }>["island"] }) => null;
+  // where an island of another framework stands in a fill. It is a hole and is not drawn, but in an island of React's,
+  // where the renderer asks for none
+  const Island = ({ missed }: { island: Extract<Hole, { island: unknown }>["island"]; missed: () => NotKept }) => raise(missed());
   // on a page: a copy that holds islands. The page counts those of React and is told their rows; and what stands for an
   // id has the number of this drawing, for a skeleton and its content may hold one copy in one place
   const Copied = ({ engine, copy, id }: { engine: Engine; copy: Copy; id: string }) => {

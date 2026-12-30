@@ -40,12 +40,13 @@ const renders: Record<string, AdapterRender> = {
     if (broken) throw new Error("no");
     return { html: `<h2 id="${id}">${props.text}</h2>`, head: `<meta name="${id}">` };
   }) as never,
-  Vue: (async (props: { text: string }) => (await Bun.sleep(1), { html: `<i>${props.text}</i>` })) as never,
+  Vue: (async (props: { text: string }, { id }: { id: string }) => (await Bun.sleep(1), { html: `<i id="${id}-v">${props.text}</i>` })) as never,
 };
 const index = { js: "loader.js", preload: [], islands: { Svelte: { js: ["svelte.js"], css: ["svelte.css"] }, Vue: { js: ["vue.js"], css: [] } } };
 const Scope = ({ children }: { prefix: string; children?: unknown }) => children as never;
 const scoped = islandServerElement(React as never, () => engine.scoping(), Scope);
-registerIslands({ Field, Tongue, Svelte: () => null, Vue: () => null } as never, adapterServerElement(React, { index, renders }, { base: "/assets/", failed: () => {} }, scoped));
+const Nest = ({ text }: { text: string }) => <div><b>{text}</b><Island name="Svelte" props={{ text }} /></div>;
+registerIslands({ Field, Tongue, Nest, Svelte: () => null, Vue: () => null } as never, adapterServerElement(React, { index, renders }, { base: "/assets/", failed: () => {} }, scoped));
 
 // --- each case, kept and in its place ----------------------------------------
 let drawn = 0;
@@ -76,6 +77,7 @@ const refusals: [string, React.ComponentType<any>, string][] = [
   ["a client component in a Suspense", keep("h.suspense", { revalidate: 60 }, () => <React.Suspense fallback="wait"><Like id={1} /></React.Suspense>), "the client component Like stands inside a <Suspense>"],
   ["a client component in a <select>", keep("h.select", { revalidate: 60 }, () => <select defaultValue="b"><Choice /></select>), "the client component Choice stands inside a <select>"],
   ["<OnlyIfDrawn>", keep("h.guard", { revalidate: 60 }, () => <OnlyIfDrawn><b>x</b></OnlyIfDrawn>), "it holds an <OnlyIfDrawn>"],
+  ["an island of another framework in one of React's", keep("h.nested", { revalidate: 60 }, () => <section>one<Island name="Nest" props={{ text: "in" }} /></section>), "an <Island> of another framework stands inside one of React's"],
   ["an island that failed", keep("h.fails", { revalidate: 60 }, () => <Island name="Svelte" props={{ text: "sv" }} />), "the server half of an <Island> in it failed"],
 ];
 
@@ -171,6 +173,15 @@ test("the islands of a kept component have a row on every page it stands on, for
     expect(body.split('data-borgo-key="').length).toBe(5);
   }
   expect(lines).toEqual([]);
+});
+
+test("an island of another framework that waits keeps the id its html was made with", async () => {
+  for (const One of [cases.adapter.Plain, cases.adapter.Kept]) {
+    const { raw } = await page(<><One /><One /></>);
+    const own = [...raw.matchAll(/data-borgo-iid="(\w+)"[^>]*><i id="(\w+)-v">/g)].map(([, id, inner]) => [id, inner]);
+    expect(own.length).toBe(2);
+    for (const [id, inner] of own) expect(inner).toBe(id!);
+  }
 });
 
 test("a copy in a skeleton and in the content it stands for is two islands", async () => {

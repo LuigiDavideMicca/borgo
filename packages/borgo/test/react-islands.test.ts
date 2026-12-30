@@ -124,7 +124,7 @@ describe("what the server says", () => {
     // another page, another key
     expect(fileKey(page(a, "b"))).not.toContain(key);
     // a table of a stranger's, before borgo's: the last is the page's
-    expect(fileKey(`<script type="application/json" data-borgo-islands="${b}"></script>${page(a)}`)).toContain(b);
+    expect(fileKey(`${page(b)}${page(a)}`)).toContain(b);
     // nothing of borgo's to change
     for (const none of ["<p>x</p>", `<script type="application/json" data-borgo-islands="${a}"></script>`]) expect(fileKey(none)).toBe(none);
   });

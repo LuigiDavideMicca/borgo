@@ -51,7 +51,7 @@ A kept component may hold an [`<Island>`](client-navigation.md#islands), an [isl
 
 **The props of such an island are what the first draw saw.** They are part of the copy, so everybody who is given the copy is given them, and the rule above holds for them as for any text: an island that needs the visitor's name needs `per: ["visitor"]`, or to stand beside the kept component.
 
-It is drawn in its place each time, with a line in the log, when it holds an `<OnlyIfDrawn>`, a client component with server children or one inside a `<Suspense>`, or when it stands in a client component, a `<select>` or the head.
+It is drawn in its place each time, with a line in the log, when it holds an `<OnlyIfDrawn>`, an island of another framework inside one of React's, a client component with server children or one inside a `<Suspense>`, or when it stands in a client component, a `<select>` or the head.
 
 ## `live`: a part of a kept page that is each visitor's
 
