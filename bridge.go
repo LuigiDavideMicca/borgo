@@ -55,10 +55,10 @@ type bridgeCheck struct {
 	// asks which boot of the render service answers (renderClient.look), and
 	// how often: what a new one says of its pages is known here that late,
 	// with no visitor to bring the word
-	look      func()
-	lookEvery time.Duration
-	since        atomic.Int64 // when the two were first seen apart; 0 while they are not
-	log, again   sparseLog
+	look       func()
+	lookEvery  time.Duration
+	since      atomic.Int64 // when the two were first seen apart; 0 while they are not
+	log, again sparseLog
 }
 
 func newBridgeCheck(policies *policySource) *bridgeCheck {
