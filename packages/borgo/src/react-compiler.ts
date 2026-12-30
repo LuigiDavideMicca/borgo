@@ -46,7 +46,7 @@ export function checkSelection(value: unknown): Selection {
     if (key !== "compile" && key !== "memo") throw refused(` has "${key}", which is neither "compile" nor "memo"`);
     if (!plain(files)) throw refused(`: ${key} is an object of files, each with a list of names: { "lib/table.tsx": ["Table"] }`);
     for (const [file, names] of Object.entries(files)) {
-      if (!/\.tsx?$/.test(file) || file.endsWith(".d.ts") || file.includes("\\") || isAbsolute(file) || posix(join(file)) !== file) {
+      if (!/\.tsx?$/.test(file) || file.endsWith(".d.ts") || file.includes("\\") || isAbsolute(file) || /^[A-Za-z]:/.test(file) || posix(join(file)) !== file) {
         throw refused(`: ${key} names "${file}" - a file is its path from the app's root, with / and its .ts or .tsx: "lib/table.tsx"`);
       }
       if (!Array.isArray(names) || !names.every((name) => typeof name === "string" && name !== "")) throw refused(`: ${key}["${file}"] is a list of names: ["Table"]`);
