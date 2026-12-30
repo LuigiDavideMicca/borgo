@@ -311,7 +311,8 @@ func (m *Migrator) trySQLite(ctx context.Context, whateverItsSize bool) Trial {
 	}
 	var pages, size int64
 	var keys int
-	if err := conn.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err == nil {
+	err = conn.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages)
+	if err == nil {
 		err = conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&size)
 	}
 	if err == nil {

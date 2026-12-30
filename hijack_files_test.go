@@ -332,7 +332,10 @@ func TestADownloadIsCutForAReaderThatStoppedAndNotForASlowOne(t *testing.T) {
 	io.ReadFull(stalled, make([]byte, 4096))
 	select {
 	case took := <-ended:
-		if took > timeout+5*time.Second {
+		// a timeout from the last piece the system took, and it takes pieces
+		// for a while into a send queue it goes on growing: 7.2 and 7.6 s
+		// in all on Windows Server, 2 on Windows 11
+		if took > timeout+10*time.Second {
 			t.Errorf("the stalled download was held %s", took)
 		}
 	case <-time.After(timeout + 15*time.Second):

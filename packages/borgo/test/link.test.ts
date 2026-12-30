@@ -348,11 +348,19 @@ describe("the two sockets", () => {
     const d = dir();
     const path = join(d, "render.sock");
     writeFileSync(path, "mine");
+    // as a socket's is, after the bind: what tells its time from that of its last change
+    await Bun.sleep(30);
+    chmodSync(path, 0o600);
     let lost = "";
     const watch = keepSocket(path, (why) => (lost = why), 20);
     try {
       await Bun.sleep(80);
       expect(lost).toBe("");
+      // its mode changed is no other file
+      chmodSync(path, 0o640);
+      await Bun.sleep(80);
+      expect(lost).toBe("");
+      // the file made next has, on many a disk, the number of the one removed
       rmSync(path);
       writeFileSync(join(d, "other"), "theirs");
       renameSync(join(d, "other"), path);

@@ -712,7 +712,8 @@ replace (
   test("with no go on PATH the imports are named, a line for each file, until none is left", async () => {
     const path = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH")!;
     const was = process.env[path];
-    process.env[path] = "";
+    // a folder with nothing in it: with no PATH at all a system looks in its own places, /usr/bin among them
+    process.env[path] = app("path-empty", { "nothing.txt": "" });
     try {
       const root = app("path-no-go", {
         "package.json": PACKAGE_17,

@@ -52,7 +52,9 @@ if (which === "abandoned") {
 if (which === "retired") {
   // N6: with cache() in use, whatever a component leaves behind - a timer it never clears, a promise that never
   // settles - holds its request (the AsyncLocalStorage store of the walk). A request that is over must not hold
-  // the page it rendered: 4 MB of text per page here, six pages each way, an interval left by each
+  // the page it rendered: 4 MB of text per page here, twelve pages each way, an interval left by each. A way that
+  // holds holds every page, 48 MB; under four of them is what a word left on the stack keeps (below)
+  const PAGES = 12, HELD = 16;
   const { heapStats } = await import("bun:jsc");
   const live = () => { Bun.gc(true); const s = heapStats(); return s.heapSize + s.extraMemorySize; };
   const MB = 1 << 20;
@@ -71,7 +73,7 @@ if (which === "retired") {
   for (const [name, render] of Object.entries(ways)) {
     await sleep(5);
     const before = live();
-    for (let i = 0; i < 6; i++) await render(i);
+    for (let i = 0; i < PAGES; i++) await render(i);
     await sleep(10);
     // (ONE collection does not free everything that is free: the collector reads the stack as it finds it, and
     // a word left there from the last render keeps a page alive until the stack is written over - on Linux two
@@ -79,11 +81,11 @@ if (which === "retired") {
     // there after any number of collections: so it is asked again, a few times, with a turn of the loop between,
     // and the least is what is held - a page that is held stays through all of them, and the test fails as before)
     let kept = Math.round((live() - before) / MB);
-    for (let again = 0; again < 20 && kept >= 4; again++) {
+    for (let again = 0; again < 20 && kept >= HELD; again++) {
       await sleep(25);
       kept = Math.min(kept, Math.round((live() - before) / MB));
     }
-    check(`N6 a request ${name} does not hold its page (24 MB rendered)`, "under 4 MB", kept < 4 ? "under 4 MB" : `${kept} MB`);
+    check(`N6 a request ${name} does not hold its page (${PAGES * 4} MB rendered)`, `under ${HELD} MB`, kept < HELD ? `under ${HELD} MB` : `${kept} MB`);
   }
   for (const t of timers) clearInterval(t);
   // and what a caller reads of a request after its end is still there

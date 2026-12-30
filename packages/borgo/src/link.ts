@@ -237,23 +237,33 @@ export async function claimSocket(path: string, dial: Probe = probe): Promise<vo
 // When it does not - somebody removed the socket, or bound their own over it -
 // this process listens where nobody can reach it, and says so and ends
 // rather than look healthy
+// which file a path names. The number of a file that was removed is given to
+// the next one made - ext4 and tmpfs do it at once - so two files are told
+// apart by when they were made as well. Only where the system says it: one
+// that does not gives a zero, or the time of the last change, which a chmod
+// moves. A file older than its last change has a time of its own, and a socket
+// of borgo's is one: its mode is set after the bind (ownerOnly)
+type Whose = { file: string; born: bigint; dated: boolean };
+const whose = (path: string): Whose => {
+  const info = lstatSync(path, { bigint: true });
+  return { file: `${info.dev}:${info.ino}`, born: info.birthtimeNs, dated: info.birthtimeNs > 0n && info.birthtimeNs < info.ctimeNs };
+};
+
 export function keepSocket(path: string, lost: (why: string) => void, every = 5_000): ReturnType<typeof setInterval> {
   const mine = (() => {
     try {
-      const info = lstatSync(path);
-      return `${info.dev}:${info.ino}`;
+      return whose(path);
     } catch {
-      return "";
+      return null;
     }
   })();
   const timer = setInterval(() => {
     if (!mine) return;
-    let now = "";
+    let now: Whose | null = null;
     try {
-      const info = lstatSync(path);
-      now = `${info.dev}:${info.ino}`;
+      now = whose(path);
     } catch {}
-    if (now === mine) return;
+    if (now && now.file === mine.file && (!mine.dated || now.born === mine.born)) return;
     clearInterval(timer);
     lost(`borgo: ${path} is no longer the socket this render service listens on: ${now ? "another process bound its own there" : "the file is gone"}. Nothing reaches this process any more [BORGO_E3123]`);
   }, every);

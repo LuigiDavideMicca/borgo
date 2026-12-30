@@ -550,12 +550,14 @@ jobs:
             await Bun.write("package.json", JSON.stringify(pkg, null, 2) + "\n");
           ' "${{ matrix.react }}"
           bun install
+          # asked from the package that needs it: the root has no react of its own
+          cd packages/borgo
           bun -e 'console.log("react under test:", require("react/package.json").version, "react-dom:", require("react-dom/package.json").version)'
 
       - name: what changed in react's server renderer since the pin
         continue-on-error: true
         run: |
-          version=$(bun -e 'console.log(require("react/package.json").version)')
+          version=$(cd packages/borgo && bun -e 'console.log(require("react/package.json").version)')
           # a canary names its commit (19.4.0-canary-<sha>-<date>), a release its tag
           ref=$(echo "$version" | sed -n 's/.*-\(canary\|experimental\|rc\)-\([0-9a-f]\{8,\}\)-.*/\2/p')
           [ -n "$ref" ] || ref="v$version"

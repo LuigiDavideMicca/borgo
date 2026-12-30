@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -583,7 +584,9 @@ func TestACacheThatIgnoresVaryGivesNeitherForTheOther(t *testing.T) {
 // a mirror (mirror.go) is such an edge of borgo's own
 func TestAMirrorKeepsNoAnswer(t *testing.T) {
 	h := http.Header{"Cache-Control": {"private, no-store"}, "Content-Type": {navigationType}}
-	if edgeShared(&httptest.ResponseRecorder{HeaderMap: h}) {
+	kept := httptest.NewRecorder()
+	maps.Copy(kept.Header(), h)
+	if edgeShared(kept) {
 		t.Error("shared")
 	}
 	rig := newMirrorRig(t)

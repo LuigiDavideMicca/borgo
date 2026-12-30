@@ -212,7 +212,7 @@ func TestOnlyARoutesAnswerIsPassedOn(t *testing.T) {
 	}{
 		"no such route": {func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }, 503, "BORGO_E3141"},
 		"a page":        {func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "<html>") }, 503, "and not the route"},
-		"a redirect":    {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", 302) }, 503, "answered 302"},
+		"a redirect":    {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) }, 503, "answered 302"},
 		"cut short": {func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Length", "100")
 			tsAnswer(w, "{")

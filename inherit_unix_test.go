@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,7 +83,9 @@ func TestADescriptorThatIsNoListeningSocketIsRefused(t *testing.T) {
 	defer conn.Close()
 	connFD := dupOf(t, conn.(*net.TCPConn))
 	defer syscall.Close(int(connFD))
-	refused("a connection", connFD, "not listening")
+	if runtime.GOOS != "darwin" { // which does not say whether a socket listens
+		refused("a connection", connFD, "not listening")
+	}
 
 	dir, err := os.MkdirTemp("", "bl")
 	if err != nil {

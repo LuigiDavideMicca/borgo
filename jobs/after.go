@@ -157,9 +157,12 @@ func afterIn(spell func(string) string) *afterQueries {
 		        exists (select 1 from borgo_jobs a where a.id = borgo_job_deps.after_id and a.state = 'done')
 		     or (run_anyway = 1 and not exists (select 1 from borgo_jobs a
 		             where a.id = borgo_job_deps.after_id and a.state in ('ready', 'running'))))`),
+		// not of a job that runs anyway: one it waits for can die between
+		// dropMet and this, which reads the table anew, and what is over for
+		// such a job is a row to drop, at the next settle, and never its end
 		failedDep: spell(`select d.after_id, coalesce(a.kind, ''), coalesce(a.key, ''), a.id is null
 		   from borgo_job_deps d left join borgo_jobs a on a.id = d.after_id
-		  where d.job_id = $1 and (a.id is null or a.state = 'dead') order by d.after_id limit 1`),
+		  where d.job_id = $1 and d.run_anyway = 0 and (a.id is null or a.state = 'dead') order by d.after_id limit 1`),
 		cancelIt: spell(`update borgo_jobs set state = 'dead', waiting = 0, run_at = now(), last_error = $2, finished_at = now(), updated_at = now()
 		  where id = $1 and state = 'ready' and waiting = 1
 		  returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`),

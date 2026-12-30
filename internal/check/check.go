@@ -361,7 +361,7 @@ func (r *Rule) read(tag string) error {
 		case !takes && !format && name != "required" && name != "integer":
 			return fmt.Errorf("%q is not a rule; the rules are required, min=, max=, integer, oneof=, email, url, date, uuid and slug", name)
 		case takes && value == "":
-			return fmt.Errorf("%s needs a value: %s=...", name, name)
+			return fmt.Errorf("%s needs a value, written after it: %s=", name, name)
 		case !takes && valued:
 			return fmt.Errorf("%s takes no value", name)
 		case name == "required" && (number || r.Kind == "bool") && !r.Optional:

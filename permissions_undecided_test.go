@@ -131,8 +131,8 @@ func TestAReplayThatCouldNotFinishSaidNothing(t *testing.T) {
 		{"it panics", func(http.ResponseWriter, *http.Request, http.Handler) { panic("x") }, true},
 		// the one panic nothing answers a 500 for
 		{"it gives the answer up", func(http.ResponseWriter, *http.Request, http.Handler) { panic(http.ErrAbortHandler) }, true},
-		{"its store is down", func(w http.ResponseWriter, _ *http.Request, _ http.Handler) { http.Error(w, "down", 503) }, true},
-		{"it sends the visitor away", func(w http.ResponseWriter, r *http.Request, _ http.Handler) { http.Redirect(w, r, "/login", 303) }, false},
+		{"its store is down", func(w http.ResponseWriter, _ *http.Request, _ http.Handler) { http.Error(w, "down", http.StatusServiceUnavailable) }, true},
+		{"it sends the visitor away", func(w http.ResponseWriter, r *http.Request, _ http.Handler) { http.Redirect(w, r, "/login", http.StatusSeeOther) }, false},
 		{"it says nothing", func(http.ResponseWriter, *http.Request, http.Handler) {}, false},
 	} {
 		app := &appMiddleware{wrap: func(next http.Handler) http.Handler {

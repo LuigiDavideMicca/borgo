@@ -178,7 +178,7 @@ func TestAfterAChangeTheAppSaysWhoAsks(t *testing.T) {
 			// let into the other one
 			if strings.HasPrefix(r.URL.Path, "/shut/") {
 				if c, err := r.Cookie(ada.Name); err != nil || c.Value != ada.Value {
-					http.Error(w, "no", 403)
+					http.Error(w, "no", http.StatusForbidden)
 					return
 				}
 			} else if _, ok := GetSession[permitUser](r); ok {
@@ -605,8 +605,7 @@ func TestNobodyWritesALineOfTheLog(t *testing.T) {
 	forged := "7\nborgo: ada signed in"
 	Can(as("ada"), eraseThing, forged)
 	CanEach(as("ada"), eraseThing, []string{forged, "2"})
-	var h http.Handler
-	h = newPages(t, nil, nil, func(p *playedRender) {
+	h := newPages(t, nil, nil, func(p *playedRender) {
 		p.question(testQuestion{Action: "x\nborgo: forged", Resources: []string{forged}})
 		p.question(testQuestion{Action: "x\x1b[31m", Resources: []string{""}})
 	})

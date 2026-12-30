@@ -3,6 +3,7 @@
 package borgo
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -39,7 +40,9 @@ func handedSocket(fd uintptr) (net.Listener, error) {
 	default:
 		return refuse("not a tcp socket")
 	}
-	if listening, err := syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN); err != nil || listening == 0 {
+	// a mac's kernel has the name of this option and no answer to it
+	// (ENOPROTOOPT, on every socket): there it is not known, and not refused
+	if listening, err := syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN); !errors.Is(err, syscall.ENOPROTOOPT) && (err != nil || listening == 0) {
 		return refuse("a socket that is not listening")
 	}
 	// not for whatever this process starts

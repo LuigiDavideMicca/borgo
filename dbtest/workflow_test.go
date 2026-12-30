@@ -127,6 +127,53 @@ func countDeps(db *sql.DB) int {
 	return n
 }
 
+// a settle reads the table more than once, and what a job waits for can die
+// in between. Here the first of those statements is held a while after it has
+// read, so that it does: a job that runs anyway is let go all the same
+func TestAJobThatRunsAnywayIsNotCancelledForOneThatDiesWhileItIsSettled(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		if b.name != "postgres" {
+			t.Skip("sqlite writes one transaction at a time: nothing dies inside another")
+		}
+		db := withJobs(t, b)
+		for _, s := range []string{
+			`create function held() returns trigger language plpgsql as 'begin perform pg_sleep(0.6); return null; end'`,
+			`create trigger held after delete on borgo_job_deps for each statement execute function held()`,
+		} {
+			if _, err := db.Exec(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q := quick(db, b)
+		first := make(chan struct{})
+		q.Register(jobs.Kind{Name: "step", Concurrency: 4, Attempts: 1, Run: func(_ context.Context, j jobs.Job) error {
+			switch j.Key {
+			case "resize":
+				close(first)
+			case "scan":
+				// dies while tidy is settled for the first
+				<-first
+				time.Sleep(200 * time.Millisecond)
+			default:
+				return nil
+			}
+			return errors.New("no such file")
+		}})
+		if _, err := q.EnqueueGraph(context.Background(), nil, []jobs.Step{
+			{Name: "resize", Kind: "step", Key: "resize"},
+			{Name: "scan", Kind: "step", Key: "scan"},
+			{Name: "tidy", Kind: "step", Key: "tidy", After: []string{"resize", "scan"}, IfFailed: jobs.RunAnyway},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		start(t, q)
+		eventually(t, "tidy is over", func() bool { s := read(t, b, db, "step", "tidy").state; return s == "done" || s == "dead" })
+		if r := read(t, b, db, "step", "tidy"); r.state != "done" {
+			t.Errorf("tidy: %+v", r)
+		}
+	})
+}
+
 func TestTheDependantsOfAJobThatDiesAreCancelledAndSayWhy(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		db := withJobs(t, b)
