@@ -315,8 +315,10 @@ jobs:
           curl -fs http://localhost:3000/tasks/1 | grep -q "ci smoke"
           kill "$smoke"
 
-      - name: install playwright chromium
-        run: npx playwright install --with-deps chromium
+      # firefox and webkit for the pages that hold their own in all three
+      # (e2e/navigation-adapters.e2e.ts, e2e/adapter-islands.e2e.ts)
+      - name: install playwright's browsers
+        run: npx playwright install --with-deps chromium firefox webkit
 
       # the comparison pages that need a real library (e2e/boundaries-tree.e2e.ts, Radix Slot). Not a workspace
       # member, and without its peers: the page runs the workspace's react, one copy. The spec fails here, and

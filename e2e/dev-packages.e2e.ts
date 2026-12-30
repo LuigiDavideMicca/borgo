@@ -150,9 +150,9 @@ test("borgo export writes a package's page beside the app's, and skips the ones 
   expect(page).toMatch(/id="app-frame">.*id="kept-about"/s);
   expect(readFileSync(join(dir, "dist", "site", "index.html"), "utf8")).toContain('id="app-frame"');
   // a package's page behind the app's guard is no file: a static host would serve it without running the guard
-  expect(out).toMatch(/\/team\/notes\s+skipped - has a `guard` export, its own or a layout's above it/);
+  expect(out).toMatch(/\/team\/notes\s+skipped [-·] has a `guard` export, its own or a layout's above it/);
   expect(existsSync(join(dir, "dist", "site", "team", "notes", "index.html"))).toBe(false);
-  expect(out).toMatch(/\/kept\s+skipped - exports `revalidate`/);
+  expect(out).toMatch(/\/kept\s+skipped [-·] exports `revalidate`/);
 });
 
 test.describe("under borgo dev", () => {
