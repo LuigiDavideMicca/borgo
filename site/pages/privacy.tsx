@@ -24,7 +24,7 @@ export default function Privacy() {
         <ul>
           <li>
             <strong>No cookie for reading.</strong> No page sets one, not even the 404 page. There are two exceptions, and each is your choice. Switching
-            the colours makes your browser keep <code>borgo_theme</code>, described below. Submitting the form in the gate section of the home page makes
+            the colours makes your browser keep <code>borgo_theme</code>, described below. Submitting the form under "Follow a request" on the home page makes
             it keep <code>borgo_csrf</code>, a random value the framework uses to tell this site's own forms from forged ones. That one says nothing about
             you, is not written to the log, and is deleted when you close the browser.
           </li>
@@ -75,11 +75,11 @@ export default function Privacy() {
         <h2>The four things that talk to the server after a page has loaded</h2>
         <ul>
           <li>
-            <strong>The strip under the village</strong> holds one event stream open for as long as the home page is open. The server counts the open streams
+            <strong>The live line under "Follow a request"</strong> holds one event stream open for as long as the home page is open. The server counts the open streams
             and shows the number; it keeps nothing else about them.
           </li>
           <li>
-            <strong>The form at the gate</strong> sends what you type in its two fields to a Go handler, which answers and forgets it. Nothing you typed is
+            <strong>The form beside it</strong> sends what you type in its two fields to a Go handler, which answers and forgets it. Nothing you typed is
             written to disk.
           </li>
           <li>

@@ -100,7 +100,7 @@ export function Footer({ version }: { version: string }) {
             borgo
           </a>
           <p>
-            Italian for a small walled village: self-governing, self-hosted.
+            Italian for a small walled village. A React framework with a Go server inside.
           </p>
           <p className="foot-by">
             Built by{" "}

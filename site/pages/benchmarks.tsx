@@ -65,7 +65,7 @@ export default function Benchmarks({ bench }: Props) {
           ))}
         </ol>
         <p className="run-note">
-          This is the campaign of {day}: {bench.machine}. Two sweeps over every implementation, the second in reverse order.{" "}
+          These figures are of <b>borgo {bench.borgo}</b>, measured on {day}: {bench.machine}. Later versions have not been run beside the others yet. Two sweeps over every implementation, the second in reverse order.{" "}
           <b>
             {bench.driftCount} of {bench.comparisons} comparisons drifted between the sweeps by more than their own run-to-run noise
           </b>{" "}

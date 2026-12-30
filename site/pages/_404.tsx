@@ -8,9 +8,7 @@ export default function NotFound() {
   return (
     <main className="lost">
       <div className="lost-text">
-                <h1>
-          Nothing lives at this address.
-        </h1>
+        <h1>Nothing lives at this address.</h1>
         <p className="lede">The lane ends here. The village is the other way.</p>
         <p className="actions">
           <a className="btn primary" href={href("/")}>
