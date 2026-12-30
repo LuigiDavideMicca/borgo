@@ -23,7 +23,7 @@ export interface Status {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "POST /api/greet": { response: Welcome; request: Arrival$Request };
+    "POST /api/greet": { response: Welcome; request: Arrival$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 422: { error: string; fields: Record<string, string> } } };
     "GET /api/pulse": { response: unknown };
     "GET /api/status": { response: Status };
   }
