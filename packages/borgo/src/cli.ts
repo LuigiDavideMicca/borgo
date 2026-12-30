@@ -58,7 +58,7 @@ if (badArg) {
 // a file that the system does not run, cut short in a copy or made for another machine, is thrown by the spawn itself
 function startBinary<O extends NonNullable<Parameters<typeof Bun.spawn>[1]>>(bin: string, options: O) {
   try {
-    return Bun.spawn([bin], options);
+    return Bun.spawn([bin], { ...options, windowsHide: true });
   } catch (error) {
     console.error(`  ${c.red(g.err)} ${bin} cannot be started here (${(error as { code?: string }).code ?? (error as Error).message}): it is damaged, or was built for another system - run \`borgo build\` again on this one`);
     process.exit(1);
@@ -339,7 +339,6 @@ switch (command) {
       const front = startBinary(bin, {
         stdout: "inherit",
         stderr: "inherit",
-        windowsHide: true,
         ...(handed.stdio ? { stdio: handed.stdio } : {}),
         // the front accepts a handed socket from the supervisor that names itself here
         env: { ...frontEnv, ...handed.env, BORGO_PARENT_PID: String(process.pid) },
@@ -536,7 +535,6 @@ switch (command) {
       apiProc = startBinary(bin, {
         stdout: "inherit",
         stderr: "inherit",
-        windowsHide: true,
         ...(handed.stdio ? { stdio: handed.stdio } : {}),
         env: {
           ...withoutRenderEnv(process.env),
@@ -618,7 +616,6 @@ switch (command) {
       stdout: "inherit",
       stderr: "inherit",
       stdin: "inherit",
-      windowsHide: true,
       ...(handed.stdio ? { stdio: handed.stdio } : {}),
       env: { ...env, BORGO_PARENT_PID: String(process.pid), ...handed.env },
     });
