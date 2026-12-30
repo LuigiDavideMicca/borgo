@@ -100,8 +100,9 @@ jobs:
 
       - name: go tests
         # the root package under the race detector passes ten minutes on a slow
-        # runner, go's default: measured at 862s in a container
-        run: go test -race -timeout 20m ./...
+        # runner, go's default: measured at 862s in a container, and past
+        # twenty minutes on a machine with other work
+        run: go test -race -timeout 40m ./...
 
       # `go test` runs a fuzz target on its seeds and nothing more: until now
       # the targets ran as examples, not as fuzzing. Each one is fuzzed here for a
@@ -677,7 +678,7 @@ jobs:
         working-directory: dbtest
         run: |
           go vet ./...
-          go test -race -count=1 ./...
+          go test -race -timeout 30m -count=1 ./...
 
   # package storage against a bucket, and borgo.Uploads through one: only an
   # S3 server can say whether the signatures, the listing and the addresses

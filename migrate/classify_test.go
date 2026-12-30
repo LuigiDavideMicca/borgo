@@ -251,7 +251,8 @@ func TestClassifyHostileFiles(t *testing.T) {
 	if got := classes("alter table", Postgres); got != "unknown" {
 		t.Errorf("half a statement: %q", got)
 	}
-	// very large, and written to cost a reader that looks back: linear, or the test does not end
+	// very large, and written to cost a reader that looks back: linear, or the test does not end.
+	// Linear is some seconds, and half a minute under the race detector on a busy machine
 	var big strings.Builder
 	for big.Len() < 8<<20 {
 		big.WriteString("insert into a (id, name) values (1, 'x');\n")
@@ -266,7 +267,7 @@ func TestClassifyHostileFiles(t *testing.T) {
 	if got != "destructive,incompatible" {
 		t.Errorf("a large file: %q", got)
 	}
-	if took := time.Since(start); took > 20*time.Second {
+	if took := time.Since(start); took > 2*time.Minute {
 		t.Errorf("a large file took %s", took)
 	}
 }
