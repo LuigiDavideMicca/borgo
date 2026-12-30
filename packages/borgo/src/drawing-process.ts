@@ -6,14 +6,12 @@
 // It answers a page's calls with the answers the page had, and nothing leaves it (drawing-seal.ts). A page that asks
 // for something else is not drawn to its end: this process says so and is stopped, with whatever that page left in
 // it. A drawing starts when the one before it is over, so what is being drawn is known without asking whose it is.
-import { Worker } from "node:worker_threads";
 import { format } from "node:util";
 import type { CacheSlot } from "./cache";
 import { parseStack, resolveFrame } from "./dev-errors";
 import { compareDrawings } from "./drawing-compare";
 import { callName, callOf, unpack, type Answered, type Drawing, type HandedPage, type Said } from "./drawing-handover";
-import { seal } from "./drawing-seal";
-import { parentGone, readParent } from "./parent-watch";
+import { sealed } from "./drawing-seal";
 import type { Drawn, SecondDrawings } from "./second-drawing";
 
 type Kept = Map<unknown, Kept> & { said?: { value: unknown } | { error: unknown } };
@@ -37,8 +35,7 @@ export function drawingsHere(ends: (why: string) => void, options: { owners?: ()
     const res = new Response(status === 204 || status === 205 || status === 304 ? null : (body ?? unread()) as BodyInit, { status, statusText, headers });
     return Object.defineProperties(res, { url: { value: url }, redirected: { value: redirected } });
   };
-  globalThis.fetch = Object.assign(
-    async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+  sealed.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
       // (what the app asks for as it loads, or by a clock of its own)
       if (!now) throw new TypeError("fetch sends nothing from the second drawing of borgo dev");
       const key = callOf(input, init);
@@ -47,9 +44,7 @@ export function drawingsHere(ends: (why: string) => void, options: { owners?: ()
       const n = now.nth.get(key!) ?? 0;
       now.nth.set(key!, n + 1);
       return again(known[Math.min(n, known.length - 1)]!);
-    },
-    { preconnect: () => {} },
-  ) as typeof fetch;
+  };
 
   // what react-dom says of the page, and no word of the app's
   for (const [name, print] of Object.entries(console)) {
@@ -90,7 +85,7 @@ export function drawingsHere(ends: (why: string) => void, options: { owners?: ()
       return await draw();
     } catch (error) {
       // (what it had begun may go on)
-      return await lost(`it throws there (${String(error).slice(0, 200)})`);
+      return await lost(`it throws there (${errorName(error)})`);
     } finally {
       now = null;
     }
@@ -147,21 +142,13 @@ export function elementStack(React: object): string | null {
   }
 }
 
-// a component that never gives the thread back must not outlive the session: whether its parent is there is asked
-// from another thread
-export function endWith(parent: number): void {
-  if (!(parent > 1)) return;
-  new Worker(new URL("./drawing-watch.ts", import.meta.url), { workerData: { parent, direct: process.ppid === parent } }).unref();
-}
+// what kind of error it is, and no word of what it says: that is the app's, and may be a visitor's
+const errorName = (error: unknown) => (error instanceof Error && /^[A-Z][A-Za-z]{0,40}$/.test(error.name) ? error.name : "an error");
+const whose = (stack: unknown) => parseStack(String(stack)).map((one) => resolveFrame(process.cwd(), one)).find((one) => one.app);
 
 if (import.meta.main) {
-  const say = process.send!.bind(process) as (word: Said) => void;
-  process.on("disconnect", () => process.exit(0));
-  const parent = Number(process.env.BORGO_PARENT_PID || 0);
-  if (parentGone(parent, readParent(parent, process.ppid === parent))) process.exit(0);
-  endWith(parent);
-  // (a promise a component leaves to fail was reported when the page was drawn)
-  process.on("unhandledRejection", () => {});
+  // (everything else that leaves was taken away before this: drawing-first.ts)
+  const say = Reflect.get(globalThis, Symbol.for("borgo.drawing.say")) as (word: Said) => void;
   let over = false;
   const here = drawingsHere(
     (why) => {
@@ -169,16 +156,16 @@ if (import.meta.main) {
       over ||= here.drawing();
     },
     { owners: () => elementStack(react), place: (stack) => {
-      const frame = parseStack(stack).map((one) => resolveFrame(process.cwd(), one)).find((one) => one.app);
+      const frame = whose(stack);
       return frame && `${frame.file}:${frame.line}:${frame.column}${frame.fn ? ` (${frame.fn})` : ""}`;
     } },
   );
   let react: object = {};
-  seal((what) => {
+  sealed.ends = (what) => {
     if (!here.drawing() || over) return;
     over = true;
     say({ ended: `it uses ${what}` });
-  });
+  };
   try {
     const { words, boot } = JSON.parse(process.argv[2]!);
     (await import("./ssr-string/switches")).holdEngine(words);
@@ -193,7 +180,7 @@ if (import.meta.main) {
         begin(render) {
           process.on("message", async (bytes: Uint8Array) => {
             const page = unpack(bytes);
-            const drawn = await here.draw(page, () => render(page)).catch((error) => (say({ ended: `it cannot be drawn there (${String(error).slice(0, 200)})` }), null));
+            const drawn = await here.draw(page, () => render(page)).catch((error) => (say({ ended: `it cannot be drawn there (${errorName(error)})` }), null));
             if (drawn && !over) say({ drawn });
           });
           say({ ready: true });
@@ -201,6 +188,7 @@ if (import.meta.main) {
       },
     });
   } catch (error) {
-    say({ off: `the app does not load in a process of its own (${String(error instanceof Error ? error.message : error).slice(0, 300)})` });
+    const at = whose((error as Error | undefined)?.stack)?.file;
+    say({ off: `the app does not load in a process of its own (${errorName(error)}${at ? ` in ${at}` : ""})` });
   }
 }

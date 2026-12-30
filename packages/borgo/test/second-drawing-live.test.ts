@@ -25,7 +25,13 @@ import (
 	"time"
 )
 
-var version, open atomic.Int64
+var version, open, sent atomic.Int64
+
+//borgo:route POST /api/sent
+func send(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, sent.Add(1)) }
+
+//borgo:route GET /api/sent
+func howManySent(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, sent.Load()) }
 
 //borgo:route GET /api/version
 func readVersion(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "v%d", version.Load()) }
@@ -54,6 +60,20 @@ func feed(w http.ResponseWriter, r *http.Request) {
 //borgo:route GET /api/open
 func howMany(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, open.Load()) }
 `,
+  "bunfig.toml": 'preload = ["./boot.ts"]\n',
+  "boot.ts": `import { appendFileSync } from "node:fs";
+Bun.plugin({ name: "word", setup: (build) => build.module("a-word", () => ({ loader: "object", exports: { word: "of a plugin" } })) });
+if (process.argv[1]?.includes("drawing-process") || process.argv[1]?.includes("serve-entry")) appendFileSync("boot.log", "x\\n");
+`,
+  // (what a module sends as it loads: once for each time the server loads it)
+  "lib/clients.ts": `import nodeFetch from "node-fetch";
+const to = "http://127.0.0.1:" + process.env.PORT + "/api/sent";
+const post = { method: "POST", headers: { Origin: "http://127.0.0.1:" + process.env.PORT } };
+for (const send of [Bun.fetch, nodeFetch]) void send(to, post).catch(() => {});
+export const mail = () => nodeFetch(to, post).then((r: any) => r.text());
+`,
+  "pages/mail.tsx": page('const P = async () => (await mail(), (<p>sent</p>));', 'import { mail } from "../lib/clients";\nimport { word } from "a-word";\n').replace("<main>", "<main title={word}>"),
+  "pages/secret.tsx": page('const P = ({ token }: any) => { if (shared.byReact()) throw new Error("no row for " + token); return <p>ok</p>; };', 'export const loader = () => ({ token: "LOADERSECRET" });\n').replace("() => <main><P />", "(props: any) => <main><P {...props} />"),
   "lib/shared.ts": `import { cache } from "borgo-framework/cache";
 import { appendFileSync } from "node:fs";
 export const api = "http://127.0.0.1:" + process.env.PORT + "/api";
@@ -189,6 +209,30 @@ describe.skipIf(!canServe)("borgo dev --intarsio, while the pages are drawn a se
     expect(await ask("/writes")).toBe("written");
     await over("/writes");
     expect(drawn("writes").length).toBe(1);
+  });
+
+  test("what the app sends as it loads and as it draws, by any client, is sent once, and its preload is run after the seal", async () => {
+    const sent = async () => Number(await (await fetch(`${base}/api/sent`)).text());
+    const before = await sent();
+    // (twice: why there is no second drawing is said when it has cost a second process)
+    for (let i = 0; i < 2; i++) {
+      expect(await (await fetch(`${base}/mail`)).text()).toContain('title="of a plugin"');
+      expect(await over("/mail")).toBe(204);
+    }
+    await Bun.sleep(300);
+    expect((await sent()) - before).toBe(2);
+    // the server's own two, and none of the other process's, which loads the app as well
+    expect(before).toBe(2);
+    expect(readFileSync(join(app.dir, "boot.log"), "utf8")).toBe("x\n");
+    expect(said()).toMatch(/pages\/mail\.tsx is not drawn a second time[^\n]*\(POST http:\/\/127\.0\.0\.1:\d+\/api\/sent\)/);
+  });
+  test("why a page has no second drawing is said without a word of what the app's error says", async () => {
+    for (let i = 0; i < 2; i++) {
+      await ask("/secret");
+      expect(await over("/secret")).toBe(204);
+    }
+    expect(said()).toContain("pages/secret.tsx is not drawn a second time by react-dom, so its warnings are not said: it throws there (Error)");
+    expect(said()).not.toContain("LOADERSECRET");
   });
 
   test("a drawing that never gives the thread back holds up no page, and the next page has its own", async () => {

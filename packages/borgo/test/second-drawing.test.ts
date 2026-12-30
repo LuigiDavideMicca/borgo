@@ -92,7 +92,7 @@ describe("a page of borgo dev", () => {
     expect([r.calls.differs, r.calls.reasons, r.calls.printed]).toEqual([[], [], []]);
   });
   test("a call the page had not made, or an answer it had not read, ends the drawing: said once, and tried twice", () => {
-    expect(r.unknown).toMatchObject({ calls: ["GET /who", "GET /who", "GET /who"], differs: [], printed: [], reasons: ["who: it asks for something the page had not asked for (GET /who)"], began: 1 });
+    expect(r.unknown).toMatchObject({ calls: ["GET /who", "GET /who", "GET /who"], differs: [], printed: [], reasons: ["who: it asks for something the page had not asked for (an address that cannot be read)"], began: 1 });
     expect(r.unread).toMatchObject({ differs: [], reasons: ["unread: it reads an answer the page had not read"] });
   });
   test("a component that is not pure is no difference, and nothing is said of it", () => expect(r.impure).toEqual({ counter: [], parity: [], first: [], random: [], coin: [], time: [], pid: [], reactAlone: [] }));
@@ -107,7 +107,7 @@ describe("a page of borgo dev", () => {
   });
   test("a difference is said once, with its place", () => expect(r.difference).toMatchObject({ differs: [{ at: "main > ul > li (2)", ours: '"two"', react: '"tow"' }], found: null, reasons: [] }));
   test("one that throws, never ends, never gives the thread back or ends its process costs two processes, and the page nothing", () => {
-    for (const [name, why] of [["throws", "it throws there (Error: mine)"], ["hangs", "it takes too long"], ["blocks", "it takes too long"], ["ends", "its process ended"]] as const) {
+    for (const [name, why] of [["throws", "it throws there (Error)"], ["hangs", "it takes too long"], ["blocks", "it takes too long"], ["ends", "its process ended"]] as const) {
       expect([name, r[name]]).toEqual([name, expect.objectContaining({ reasons: [`${name}: ${why}`], differs: [], printed: [], began: 2 })]);
       expect(r[name].sent).toBeLessThan(200);
     }
@@ -135,6 +135,8 @@ describe("what is handed over", () => {
     for (const init of [{ headers: { b: "1" } }, { headers: { b: "1", a: "3" } }, { headers: { a: "2", b: "1" }, method: "POST" }, { headers: { a: "2", b: "1" }, method: "POST", body: "x" }, { headers: { a: "2", b: "1" }, redirect: "manual" }] as RequestInit[]) expect(callOf("http://a/x", init)).not.toBe(one);
     expect(callOf("http://a/x", { method: "POST", body: new FormData() })).toBeNull();
     expect(callName("http://a/x?token=secret", { method: "post" })).toBe("POST http://a/x");
+    expect(callName("http://admin:secret@a/x#secret")).toBe("GET http://a/x");
+    expect(callName("secret")).toBe("an address that cannot be read");
   });
   test("a value is, when it is the same in another process", () => {
     class Point {}
@@ -142,6 +144,7 @@ describe("what is handed over", () => {
     round.round = round;
     for (const value of [undefined, null, 1n, "x", new Date(), [1, [2]], round, new Map([[{ a: 1 }, new Set(["x"])]]), new Uint8Array(4), Object.create(null)]) expect(staysHere(value, 1_000)).toBeNull();
     expect(staysHere({ user: { can: () => true } }, 1_000)).toBe("a function (user.can)");
+    expect(staysHere({ "ada@example.com": { can: () => true } }, 1_000)).toBe("a function (?.can)");
     expect(staysHere([new Point()], 1_000)).toBe("a Point object (0)");
     for (const value of [Symbol.iterator, { [Symbol.iterator]: 1 }, Promise.resolve(), new Error("x"), /x/, new URL("http://a"), new Response("x"), new Float32Array(1)]) expect([value, staysHere(value, 1_000)]).toEqual([value, expect.any(String)]);
     for (const value of ["x".repeat(600), new Uint8Array(1_001), Array(200).fill(1), { ["k".repeat(600)]: 1 }]) expect(staysHere(value, 1_000)).toBe("more than is handed over");
@@ -234,6 +237,36 @@ describe("the server's half", () => {
     expect([...began[0]!.pages[0]!.calls.keys()]).toEqual([]);
   });
 
+  test("what is asked for is what the platform would send, and what it says of a mistake it says as it does", async () => {
+    const seen: (string | null)[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => (seen.push(req.headers.get("authorization")), new Response("x")) });
+    const url = `http://127.0.0.1:${server.port}/`;
+    const { show } = half();
+    const calls: [string, RequestInit?][] = [[url, { headers: new Map([["authorization", "one"]]).entries() as never }], [url, { headers: { "not a name": "x" } }], ["not an address"], [url, { method: "NOT A METHOD" }]];
+    const say = async (send: typeof fetch) => {
+      const said: string[] = [];
+      for (const [address, init] of calls) {
+        let now = true;
+        const given = init && { ...init, ...(init.headers && "next" in init.headers ? { headers: new Map([["authorization", "one"]]).entries() as never } : {}) };
+        const one = send(address, given).then(() => "answered", (error) => `${now ? "at once" : "rejects"} ${error.name}: ${error.message}`);
+        now = false;
+        said.push(await one);
+      }
+      return said;
+    };
+    const platform = await say(send);
+    let here: string[] = [];
+    try {
+      await show("/asks", async () => ((here = await say(fetch)), "x"));
+    } finally {
+      await server.stop(true);
+    }
+    expect(here).toEqual(platform);
+    expect(platform.slice(0, 2)).toEqual(["answered", expect.stringMatching(/^rejects/)]);
+    expect(seen.slice(0, seen.length / 2)).toEqual(seen.slice(seen.length / 2));
+    expect(seen).toContain("one");
+  });
+
   test("what is not over when the page has left, or is more than is handed over, stays", async () => {
     globalThis.fetch = (async (url: string) => (url.endsWith("never") ? new Promise(() => {}) : new Response("x".repeat(2_000)))) as never;
     const { began, without, show } = half({ most: 1_000 });
@@ -323,21 +356,39 @@ test("the process of the second drawing goes with the one that began it, though 
   await parent.exited;
   for (let i = 0; alive() && i < 100; i++) await Bun.sleep(100);
   expect(alive()).toBe(false);
-  expect(await Bun.file(join(import.meta.dir, "../src/drawing-process.ts")).text()).toMatch(/import\.meta\.main[^]*endWith\(parent\);[^]*await serve\(/);
+  expect(await Bun.file(join(import.meta.dir, "../src/drawing-first.ts")).text()).toMatch(/endWith\(parent\);[^]*seal\(\);/);
 }, 30_000);
 
 describe("what the process may not do", () => {
   let r: any;
+  const FILES = ["boot.ts", "bunfig.toml", "e.ts", "there.txt", "x.sqlite"];
   beforeAll(async () => void (r = await program("drawing-seal")), 60_000);
   afterAll(() => rmSync(r.dir, { recursive: true, force: true }));
   test("while the app loads, what a module does at its top goes nowhere and the module loads", () => {
-    expect(r.loading).toEqual({ threw: [], ends: r.loading.ends, left: ["there.txt", "x.sqlite"] });
+    expect(r.loading).toEqual({ threw: [], ends: r.loading.ends, left: FILES });
     expect(r.there).toBe("as it was");
   });
-  test("while a page is drawn, each way out ends the drawing, and nothing is written, sent or started", () => {
-    expect(r.open).toEqual([]);
-    expect(r.left).toEqual(["there.txt", "x.sqlite"]);
-    expect(r.asked).toBe(0);
+  test("while a page is drawn, each way out ends the drawing, and nothing is written or started", () => {
+    // (Bun's own, by its import: it throws, for want of anybody behind its proxy)
+    expect(r.open).toEqual([expect.stringMatching(/^importedFetch: TypeError/)]);
+    expect([r.left, r.last]).toEqual([FILES, FILES]);
   });
-  test("reading is as it was", () => expect(r.reads).toEqual(["as it was", "as it was", "as it was", 1]));
+  test("no request comes from any client Bun has, of the app's preload neither", () => expect(r.asked).toEqual([]));
+  test("reading is as it was", () => expect(r.reads).toEqual(["as it was", "as it was", "as it was", 1, { a: 1 }]));
+  test("the app's bunfig.toml holds, its preload after the seal, and what may be a token is in no copy of it", () => {
+    expect(r.preload).toEqual(["defined", "of a plugin"]);
+    expect(r.config).toMatch(/^preload = \[".*\/drawing-first\.ts", "\.\/boot\.ts"\]/);
+    expect(r.config).not.toContain("secret");
+  });
+  test("every name this Bun has in what can write, send or start is taken away or was looked at", async () => {
+    const found = await program("drawing-ways");
+    const allowed = new Map<string, Set<string>>();
+    for (const line of (await Bun.file(join(import.meta.dir, "drawing-ways.txt")).text()).split(/\r?\n/)) {
+      const [, place, names] = /^([^#\s][^:]*(?::sqlite[^:]*|:ffi|:jsc)?): (.*)$/.exec(line) ?? [];
+      if (place) allowed.set(place, new Set(names!.split(" ")));
+    }
+    const unread = (place: string, names: string[]) => names.filter((name) => !allowed.get(place)?.has(name)).map((name) => `${place} ${name}`);
+    expect([...unread("modules", found.modules), ...Object.entries(found.open).flatMap(([place, names]) => unread(place, names as string[]))]).toEqual([]);
+    expect(found.left).toEqual([]);
+  }, 60_000);
 });

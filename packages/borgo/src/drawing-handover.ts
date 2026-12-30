@@ -45,10 +45,12 @@ export function callOf(input: Parameters<typeof fetch>[0], init?: RequestInit): 
   const headers = [...new Headers(init?.headers ?? from?.headers)].sort(([a], [b]) => (a < b ? -1 : 1));
   return JSON.stringify([(init?.method ?? from?.method ?? "GET").toUpperCase(), from ? from.url : String(input), headers, body == null ? "" : String(body), init?.redirect ?? from?.redirect ?? "follow"]);
 }
-/** The same, short, to be shown: neither the query nor a header, which may hold a secret. */
+/** The same, short, to be shown: no user, password, query or header, which may hold a secret. */
 export function callName(input: Parameters<typeof fetch>[0], init?: RequestInit): string {
   const [method, url] = [(init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase(), input instanceof Request ? input.url : String(input)];
-  return `${method} ${url.split(/[?#]/)[0]!.slice(0, 120)}`;
+  if (!URL.canParse(url)) return "an address that cannot be read";
+  const { protocol, host, pathname } = new URL(url);
+  return `${/^[A-Z]{1,10}$/.test(method) ? method : "?"} ${`${protocol}//${host}${pathname}`.slice(0, 120)}`;
 }
 
 const MOST = 100_000;
@@ -75,7 +77,8 @@ export function staysHere(value: unknown, room: number): string | null {
       if (Object.getOwnPropertySymbols(one).length) return refused("a symbol");
       for (const key of Object.keys(one)) {
         room -= key.length * 2;
-        add((one as Record<string, unknown>)[key], key);
+        // (a key may be a name or an address of somebody's)
+        add((one as Record<string, unknown>)[key], /^[A-Za-z_$][\w$]{0,30}$/.test(key) ? key : "?");
       }
     } else if (kind !== Date.prototype) return refused(/^[\w$]+$/.test(String(kind.constructor?.name)) ? `a ${kind.constructor.name} object` : "an object of a class");
   }

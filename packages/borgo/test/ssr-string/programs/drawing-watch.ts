@@ -1,5 +1,5 @@
 // Program of second-drawing.test.ts: a process that begins another, which never gives its thread back
-import { endWith } from "../../../src/drawing-process";
+import { endWith } from "../../../src/drawing-watch";
 
 if (process.argv[2]) {
   endWith(Number(process.argv[2]));

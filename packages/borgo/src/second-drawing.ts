@@ -18,6 +18,7 @@ import { constants, setPriority } from "node:os";
 import { wireOverlay } from "./client-overlay";
 import { agentText, devCaller, devToken, recordError, sameSecret, type DevError } from "./dev-errors";
 import { callName, callOf, pack, staysHere, type Answered, type Drawing, type HandedPage, type Said } from "./drawing-handover";
+import { drawingCommand } from "./drawing-seal";
 import type { PermissionAnswer, PermissionScope } from "./permission-scope";
 import { RequestStore } from "./request-store";
 import { engineWords, INTARSIO_FLAG } from "./ssr-string/switches";
@@ -116,7 +117,16 @@ export function secondDrawings(options: SecondOptions): PageDrawings {
   const fetches = ((input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
     const of = marks.here();
     if (!of || of.over || of.refused) return send(input, init);
-    const key = callOf(input, init);
+    let key: string | null;
+    try {
+      // (headers that can be read once are read here, and sent as they were read)
+      const headers = init?.headers as Iterable<[string, string]> | undefined;
+      if (headers && typeof (headers as { next?: unknown }).next === "function") init = { ...init, headers: [...headers] };
+      key = callOf(input, init);
+    } catch {
+      // (what is wrong with it is the platform's to say, as it says it)
+      return (of.refused = "it asks for something that cannot be read"), send(input, init);
+    }
     if (key === null) return (of.refused = `it sends a body that is no text (${callName(input, init)})`), send(input, init);
     // (what is asked twice may be answered in another order than it was asked)
     const answers = of.calls.get(key) ?? [];
@@ -260,7 +270,7 @@ export function secondDrawings(options: SecondOptions): PageDrawings {
     try {
       bytes = handed(page, of);
     } catch (error) {
-      bytes = String(error);
+      bytes = `what it is given cannot be handed over (${error instanceof Error ? error.name : "an error"})`;
     }
     if (typeof bytes !== "string" && bytes.byteLength > most) bytes = "more than is handed over";
     if (typeof bytes === "string") return without(bytes, page.file), tell(null);
@@ -344,10 +354,11 @@ export const COMPARE_PATH = "/__borgo/dev/compare.json";
 export function devDrawings(boot: number, notes: boolean, root = process.cwd()): PageDrawings {
   return secondDrawings({
     begin: (heard) => {
-      const child = Bun.spawn([process.execPath, join(import.meta.dir, "drawing-process.ts"), JSON.stringify({ words: engineWords(), boot })], {
+      const { cmd, env } = drawingCommand(root, join(import.meta.dir, "drawing-process.ts"), [JSON.stringify({ words: engineWords(), boot })]);
+      const child = Bun.spawn(cmd, {
         windowsHide: true,
         cwd: root,
-        env: { ...process.env, BORGO_PARENT_PID: String(process.pid) },
+        env: { ...env, BORGO_PARENT_PID: String(process.pid) },
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",

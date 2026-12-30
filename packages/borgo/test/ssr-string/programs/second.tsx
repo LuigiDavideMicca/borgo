@@ -9,6 +9,7 @@ import { parseStack } from "../../../src/dev-errors";
 import { compareDrawings } from "../../../src/drawing-compare";
 import { unpack, type Said } from "../../../src/drawing-handover";
 import { drawingsHere, elementStack } from "../../../src/drawing-process";
+import { sealed } from "../../../src/drawing-seal";
 import { reactContexts } from "../../../src/react-contexts";
 import { secondDrawings, type SecondOptions } from "../../../src/second-drawing";
 import { createStringSsr } from "../../../src/ssr-string/index";
@@ -108,6 +109,7 @@ if (child) {
   await contexts.ready();
   const say = process.send!.bind(process) as (word: Said) => void;
   process.on("unhandledRejection", () => {});
+  globalThis.fetch = ((...asked: [string, RequestInit?]) => sealed.fetch!(...asked)) as never;
   const here = drawingsHere((why) => say({ ended: why }), { owners: () => elementStack(React), place: (stack) => parseStack(stack).filter((one) => one.file.endsWith("second.tsx")).map((one) => `${one.fn}:${one.line}`)[0] });
   scope = here.drawings.asks({ ask: async () => ({ asked: "again" }) } as never);
   process.on("message", async (bytes: Uint8Array) => {
