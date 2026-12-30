@@ -851,7 +851,7 @@ async function freePort(): Promise<number> {
 
 function stopTree(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
   else child.kill("SIGTERM");
 }
 
@@ -863,7 +863,7 @@ async function startHere(log: (line: string) => void, flags: string[]): Promise<
   let apiPort = await freePort();
   while (apiPort === port) apiPort = await freePort();
   const out: string[] = [];
-  const child = spawn(process.execPath, [import.meta.dir + "/cli.ts", "start", ...flags], {
+  const child = spawn(process.execPath, [import.meta.dir + "/cli.ts", "start", ...flags], { windowsHide: true,
     cwd: process.cwd(),
     stdio: ["ignore", "pipe", "pipe"],
     env: {

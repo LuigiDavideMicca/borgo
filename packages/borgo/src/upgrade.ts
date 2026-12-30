@@ -288,7 +288,7 @@ export class UpgradeApp {
       const bin = join(dir, process.platform === "win32" ? "facts.exe" : "facts");
       try {
         cpSync(source, join(dir, "main.go"));
-        const proc = Bun.spawn(["go", "build", "-o", bin, "main.go"], {
+        const proc = Bun.spawn(["go", "build", "-o", bin, "main.go"], { windowsHide: true,
           cwd: dir,
           stdout: "ignore",
           stderr: "pipe",
@@ -311,7 +311,7 @@ export class UpgradeApp {
     const bin = await this.#helper();
     if (!bin) return null;
     // an argument vector, never a shell: a name is passed as it is
-    const proc = Bun.spawn([bin, mode, this.root, ...args], { stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([bin, mode, this.root, ...args], { windowsHide: true, stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => proc.kill(), 60_000);
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     clearTimeout(timer);

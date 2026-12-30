@@ -135,7 +135,7 @@ export const realEnv = (): DoctorEnv => ({
   which: (cmd) => Bun.which(cmd),
   exec: (cmd) => {
     try {
-      const proc = Bun.spawnSync({ cmd, stdout: "pipe", stderr: "pipe" });
+      const proc = Bun.spawnSync({ windowsHide: true, cmd, stdout: "pipe", stderr: "pipe" });
       return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
     } catch {
       return { code: 1, out: "" };

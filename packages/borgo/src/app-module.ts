@@ -37,7 +37,7 @@ async function readApart(dir: string, name: string, pick: string, timeout: numbe
   let out: string, err: string, code: number;
   try {
     // a timer left running in the file would hold the build forever
-    proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout });
+    proc = Bun.spawn([process.execPath, "-e", script], { windowsHide: true, cwd: dir, stdout: "pipe", stderr: "pipe", timeout });
     [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   } finally {
     // the place goes to the next in line, or back

@@ -154,6 +154,7 @@ func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.dir, func(t *testing.T) {
+			t.Parallel()
 			root := filepath.Join("testdata", c.dir)
 			os.RemoveAll(filepath.Join(root, ".borgo"))
 			err := run(root)

@@ -57,7 +57,7 @@ const cli = () => resolve(import.meta.dir, "cli.ts");
 
 // a command of this CLI, in the app's directory: an argv, never a shell line
 async function command(ctx: McpContext, argv: string[], timeout = TOOL_TIMEOUT_MS, env: Record<string, string> = {}): Promise<Outcome> {
-  const proc = Bun.spawn([process.execPath, cli(), ...argv], {
+  const proc = Bun.spawn([process.execPath, cli(), ...argv], { windowsHide: true,
     cwd: ctx.cwd,
     stdin: "ignore",
     stdout: "pipe",
