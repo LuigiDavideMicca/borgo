@@ -278,8 +278,8 @@ describe.skipIf(!able)("no door of the render service opens for a visitor who ma
           const path = `${target}?__borgo=props&__borgo_from=${encodeURIComponent(from)}`;
           // api/middleware.go is not asked by the render service: its subtree is closed to everybody here
           const answer = await closed("intercepted out of", path, behind(area, true), { cookie: false });
-          // a subtree a middleware closes is no error: the navigation is answered as an ordinary one
-          if ((area === "m" || area === "w") && target === "/open/1") {
+          // whatever closes the page being left, the navigation is answered as an ordinary one
+          if (target === "/open/1") {
             expect([from, answer.status, answer.body.includes('"open":"open 1"'), answer.body.includes('"slot"')]).toEqual([from, 200, true, false]);
           }
         }

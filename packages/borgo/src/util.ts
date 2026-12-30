@@ -2103,7 +2103,7 @@ export function routeLoaders(wiring: {
   // whether the request draws the copy of a page whose guards run for each visitor before it is sent
   verdictFirst?: (req: Request, route: Route) => boolean;
   warn?: (line: string) => void;
-}): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]>; askGuards: NonNullable<ActionOptions["runGuards"]> } {
+}): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]>; askGuards: NonNullable<ActionOptions["runGuards"]>; leftLets: (req: Request, route: Route, onSetCookie: (cookies: string[]) => void) => Promise<boolean> } {
   const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, siteFor, sharedRender } = wiring;
   const warn = wiring.warn ?? ((line: string) => console.error(line));
   // said once per page: a shared copy is rendered for nobody, so the country
@@ -2185,19 +2185,27 @@ export function routeLoaders(wiring: {
   return {
     // the guards alone, as they run in front of the loaders: for a page that is kept, whose parts are asked for
     askGuards: (req, route, params, onSetCookie) => (guarded(route) ? guardRoute({ ...route, layouts: route.layouts.map((layout) => ({ ...layout, loader: undefined })) }, context(req, req, route, params, onSetCookie)) : Promise.resolve(null)),
-    runLoader: async (req, route, params, onSetCookie) => {
-      // a page shown over another: the page being left is asked first, by a request for it. The browser says the path it
-      // leaves and no more, so that has this one's headers, no query and no body
-      if (route.left) {
-        const { left } = route;
-        const at = new URL(req.url);
-        at.pathname = left.at;
-        at.search = "";
-        const asked = new Request(at, { headers: (wiring.told?.(req) ?? req).headers, signal: req.signal });
-        const said = await passLeft(left, context(req, asked, left.route, left.params, onSetCookie));
-        if (said) return said;
+    // whether the page being left lets this visitor in, and `route`, an interceptor's, may be shown over it. Asked by a
+    // request for it: the browser says the path it leaves and no more, so that has this one's headers, no query and no
+    // body. However it refuses, the page asked for is opened as any other, by its own rules; nobody asked for this one,
+    // so it answers nobody, and its failure is a line in the log
+    leftLets: async (req, route, onSetCookie) => {
+      const { left } = route;
+      if (!left) return true;
+      const at = new URL(req.url);
+      at.pathname = left.at;
+      at.search = "";
+      const asked = new Request(at, { headers: (wiring.told?.(req) ?? req).headers, signal: req.signal });
+      try {
+        return await passLeft(left, context(req, asked, left.route, left.params, onSetCookie));
+      } catch (error) {
+        // (a question nobody answered is in the log already, with its reason)
+        if (!isHangUp(req, error) && !isUndecided(error)) warn(`pages/${route.file} is not shown over pages/${left.route.file}, which failed to load: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
       }
-      return route.module.loader || framed(route) || guarded(route)
+    },
+    runLoader: (req, route, params, onSetCookie) =>
+      route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
           // the copy for whoever the guards let in: they are asked before it is sent (askGuards)
           loadRoute(wiring.verdictFirst?.(req, route) ? unguarded(req, route) : route, context(req, req, route, params, onSetCookie), {
@@ -2210,8 +2218,7 @@ export function routeLoaders(wiring: {
               reportServerError(error, { request: req });
             },
           })
-        : {};
-    },
+        : Promise.resolve({}),
     // a layout's loader is heard before a form action runs, on a request of
     // its own: the action's body is the action's to read
     // (2.0) and so are the route's guards, the page's own included; what they

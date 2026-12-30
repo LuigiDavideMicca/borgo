@@ -191,10 +191,10 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
 
   // The interceptor `hit` stands in the slot of a layout above `origin`: what draws it was asked of the route table, and
   // where it goes is that layout's file and the slot (server.ts, interceptor)
-  const over = (req: Request, url: URL, route: Route, params: RouteParamValues, hit: Intercept, origin: Route) =>
-    page(req, url, route, params, 200, [], { hit, layout: deps.layoutsOf(origin)[hit.layout] ?? "" });
+  const over = (req: Request, url: URL, route: Route, params: RouteParamValues, { hit, origin, lets }: { hit: Intercept; origin: Route; lets: (set: string[]) => Promise<boolean> }, target: Route) =>
+    page(req, url, route, params, 200, [], { hit, layout: deps.layoutsOf(origin)[hit.layout] ?? "", lets, target });
 
-  async function page(req: Request, url: URL, route: Route, params: RouteParamValues, status: number, cookies: string[] = [], shown?: { hit: Intercept; layout: string }): Promise<Response> {
+  async function page(req: Request, url: URL, route: Route, params: RouteParamValues, status: number, cookies: string[] = [], shown?: { hit: Intercept; layout: string; lets: (set: string[]) => Promise<boolean>; target: Route }): Promise<Response> {
     // before a loader runs: what it would draw is not for this tab
     if (url.searchParams.get("__borgo_build") !== idFor(req)) return load(req, "build", status);
     if (route.module.hydrate !== false) return load(req, "hydrate", status);
@@ -208,6 +208,8 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     // (a page the build knew no template file of, or a renderer that is off here: the document is as ever)
     if (!file || !engine) return load(req, "error", status);
     const set = [...cookies];
+    // the page being left refuses: nothing is shown over it, and the page asked for is opened as any other
+    if (shown && !(await shown.lets(set))) return page(req, url, shown.target, params, status, set);
     const props = await deps.runLoader(req, route, params, (c) => set.push(...c));
     if (props instanceof Response) return withCookies(respond(req, props), set);
     const said = deps.parts(req, route, props, params, status, url.searchParams.get("__borgo_i18n"));

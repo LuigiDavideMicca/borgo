@@ -519,26 +519,37 @@ export function interceptedRoute(target: Route, hit: Intercept, origin?: { route
   };
 }
 
-// Asks the page being left whether it lets this visitor in: its answer, or null.
-// `ctx` is of a request for its address. Its guards and then its loaders, as
-// loadRoute runs them and told what they are told there, but a loader after the
-// other: none has run past one that refused. What they return is dropped. Its
-// slots are not asked: one that fails or refuses is a corner of a page
-export async function passLeft(left: LeftPage, ctx: LoaderContext<RouteParamValues>): Promise<Response | null> {
+// Whether the page being left lets this visitor in. `ctx` is of a request for
+// its address. Its guards and then its loaders, as loadRoute runs them and told
+// what they are told there, but a loader after the other: none has run past one
+// that refused. What they return is dropped. Its slots are not asked: one that
+// fails or refuses is a corner of a page
+export async function passLeft(left: LeftPage, ctx: LoaderContext<RouteParamValues>): Promise<boolean> {
   const passed = await passGuards(left.route, ctx);
-  if (passed instanceof Response) return passed;
+  if (passed instanceof Response) return refusal(passed);
   left.told(passed.guarded);
   for (const loader of [...left.route.layouts.map((layout) => layout.loader), left.route.module.loader]) {
     const loaded = await loader?.(contextFor(passed));
-    if (loaded instanceof Response) return loaded;
+    if (loaded instanceof Response) return refusal(loaded);
     unread(loaded);
   }
-  return null;
+  return true;
 }
 
-// a promise among data nobody is shown is what a page streams: nobody waits for it, nor for its failure
-const unread = (data: unknown): void => {
-  for (const value of Object.values(data ?? {})) if (value instanceof Promise) value.catch(() => {});
+const refusal = (said: Response): false => {
+  void said.body?.cancel().catch(() => {});
+  return false;
+};
+
+// a promise among data nobody is shown is what a page streams: nobody waits for it, nor for its failure. At any depth a
+// page would have it at, and not through a table of a hundred thousand rows
+const unread = (data: unknown, depth = 0, seen = { left: 10_000 }): void => {
+  if (data instanceof Promise) return void data.catch(() => {});
+  if (typeof data !== "object" || data === null || depth > 8) return;
+  for (const value of Object.values(data)) {
+    if (--seen.left < 0) return;
+    unread(value, depth + 1, seen);
+  }
 };
 
 const withOwn = <T extends object>(ctx: T, change: Partial<T>): T =>

@@ -190,8 +190,8 @@ for (const area of AREAS) {
     }
     for (const from of SPELLED(area)) {
       const answer = await closed("intercepted out of", `/open/1?__borgo=props&__borgo_from=${encodeURIComponent(from)}`, area, {}, true);
-      // a subtree a middleware closes is no error: the navigation is answered as an ordinary one
-      if (area === "m" || area === "w") expect([from, answer.status, answer.body.includes('"open":"open 1"'), answer.body.includes('"slot"')]).toEqual([from, 200, true, false]);
+      // whatever closes the page being left, the navigation is answered as an ordinary one
+      expect([from, answer.status, answer.body.includes('"open":"open 1"'), answer.body.includes('"slot"')]).toEqual([from, 200, true, false]);
     }
   });
 }

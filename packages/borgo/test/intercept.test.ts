@@ -67,10 +67,12 @@ const hit: Intercept = { layout: 0, slot: "modal", target: "photos/[id].tsx", mo
 const grid: Route = { pattern: "/photos", file: "photos/index.tsx", module: { default: Page }, layouts: [{ default: Page }], intercepts: [hit] };
 const ctx = (url = "http://app.test/photos/7") => ({ params: { id: "7" }, request: new Request(url) }) as unknown as LoaderContext;
 // as the render service loads it (routeLoaders, src/util.ts): the page being left by a request for it, then the target
+// (the page being left refused: the target is opened as any page, which is no interception)
+const REFUSED = "refused";
 const shown = async (target: Route, one: Intercept, from: Route, params: Record<string, string>, at: string, asked: LoaderContext = ctx()) => {
   const route = interceptedRoute(target, one, { route: from, params, at });
   const request = new Request(new URL(at, asked.request.url), { headers: asked.request.headers });
-  return (await passLeft(route.left!, { ...asked, params, request, guarded: {}, once: onceFor() } as LoaderContext)) ?? loadRoute(route, { ...asked, once: onceFor() } as LoaderContext);
+  return (await passLeft(route.left!, { ...asked, params, request, guarded: {}, once: onceFor() } as LoaderContext)) ? loadRoute(route, { ...asked, once: onceFor() } as LoaderContext) : REFUSED;
 };
 
 describe("an intercepted request", () => {
@@ -115,8 +117,8 @@ describe("an intercepted request", () => {
       for (const one of [hit, own]) {
         ran.length = 0;
         const answer = await shown(photo, one, from, {}, "/grid");
-        expect(answer).toBeInstanceOf(Response);
-        expect((answer as Response).headers.get("Location")).toBe("http://app.test/login");
+        if (where === "origin") expect(answer).toBe(REFUSED);
+        else expect((answer as Response).headers.get("Location")).toBe("http://app.test/login");
         expect(ran).toEqual(["gate"]);
       }
     }
@@ -168,7 +170,7 @@ describe("an intercepted request", () => {
     const ask = async (area: string, cookie = "") => {
       ran.length = 0;
       const said = await shown(target, own, from, { area }, `/${area}`, { params: {}, request: new Request("http://app.test/doc?__borgo=props", { headers: { Cookie: cookie } }) } as unknown as LoaderContext);
-      return { said: said instanceof Response ? said.headers.get("Location") : said, ran: [...ran] };
+      return { said, ran: [...ran] };
     };
     return { ask, ran };
   };
@@ -177,7 +179,7 @@ describe("an intercepted request", () => {
   test("a rule both pages are under answers for the page being left, by request, by params, through once()", async () => {
     for (const read of [areaOf, (c: LoaderContext) => (c.params as { area?: string }).area ?? "doc", (c: LoaderContext) => c.once("area", () => areaOf(c))]) {
       const { ask } = Root(async (c) => (((await read(c)) as string) === "vault" ? redirect("/login") : { area: await read(c) }));
-      expect(await ask("vault")).toEqual({ said: "/login", ran: [] });
+      expect(await ask("vault")).toEqual({ said: REFUSED, ran: [] });
       // what each page's rules made of its address stays there; what is code of both is told the target's
       expect(await ask("open")).toEqual({ said: { area: "doc" }, ran: ['page {"area":"doc"}', "interceptor"] });
     }
@@ -187,7 +189,7 @@ describe("an intercepted request", () => {
     const heard: unknown[] = [];
     for (const how of ["guard", "loader"] as const) {
       const { ask } = Root((c) => ({ area: areaOf(c) }), { default: Page, [how]: async ({ guarded }: LoaderContext) => (heard.push((guarded as { area?: string }).area), (guarded as { area?: string }).area === "vault" ? redirect("/login") : how === "guard" ? { member: true } : {}) } as never);
-      expect(await ask("vault")).toEqual({ said: "/login", ran: [] });
+      expect(await ask("vault")).toEqual({ said: REFUSED, ran: [] });
       expect(await ask("open")).toEqual({ said: { area: "doc", ...(how === "guard" ? { member: true } : {}) }, ran: ['page {"area":"doc"}', "interceptor"] });
     }
     expect(heard).toEqual(["vault", "open", "vault", "open"]);
@@ -195,8 +197,8 @@ describe("an intercepted request", () => {
 
   test("the page being left answers by its own guard and its own loader as well, and what it would stream fails for nobody", async () => {
     const photo: Route = { pattern: "/photos/:id", file: "photos/[id].tsx", module: { default: Page, loader: async () => ({ title: "t" }) }, layouts: [] };
-    for (const how of ["guard", "loader"]) expect(await shown(photo, hit, { ...grid, module: { default: Page, [how]: () => redirect("/login") } as never }, {}, "/photos")).toBeInstanceOf(Response);
-    const late = { ...grid, module: { default: Page, loader: () => ({ later: Promise.reject(new Error("nobody waits for it")) }) } as never, layouts: [{ default: Page, loader: () => ({ more: Promise.reject(new Error("nor for this")) }) }] as never };
+    for (const how of ["guard", "loader"]) expect(await shown(photo, hit, { ...grid, module: { default: Page, [how]: () => redirect("/login") } as never }, {}, "/photos")).toBe(REFUSED);
+    const late = { ...grid, module: { default: Page, loader: () => ({ later: Promise.reject(new Error("nobody waits for it")), deep: { rows: [{ p: Promise.reject(new Error("nor at any depth")) }] } }) } as never, layouts: [{ default: Page, loader: () => ({ more: Promise.reject(new Error("nor for this")) }) }] as never };
     expect(await shown(photo, hit, late, {}, "/photos")).toEqual({ title: "t" });
     await Bun.sleep(5);
   });
@@ -210,7 +212,7 @@ describe("an intercepted request", () => {
     const all = ["outer", "inner", "page"];
     for (const [at, name] of all.entries()) {
       [shut, ran.length] = [name, 0];
-      expect(await shown(photo, hit, left, {}, "/photos")).toBeInstanceOf(Response);
+      expect(await shown(photo, hit, left, {}, "/photos")).toBe(REFUSED);
       expect(ran).toEqual(all.slice(0, at + 1).map((one) => `${one} {"member":true}`));
     }
   });

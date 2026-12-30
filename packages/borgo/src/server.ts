@@ -1785,20 +1785,23 @@ export async function serve({
       ) {
         hit = null;
       }
-      return hit && { hit, route: interceptedRoute(matched.route, hit, { route: left!.route, params: left!.params, at: leftAt }), origin: left!.route };
+      if (!hit) return null;
+      const route = interceptedRoute(matched.route, hit, { route: left!.route, params: left!.params, at: leftAt });
+      return { hit, route, origin: left!.route, lets: (set: string[]) => loaders.leftLets(req, route, (more) => set.push(...more)) };
     };
     const parts = partsAsked.get(req);
     if (parts) return answerParts(req, matched.route, matched.params, parts);
     if (nav) {
       asker()?.late();
       const over = await interceptor();
-      return over ? nav.over(req, url, over.route, matched.params, over.hit, over.origin) : nav.page(req, url, matched.route, matched.params, 200);
+      return over ? nav.over(req, url, over.route, matched.params, over, matched.route) : nav.page(req, url, matched.route, matched.params, 200);
     }
     if (wantsProps) {
       inspector?.rendering(inspected(matched.route));
       const over = await interceptor();
-      if (over) return runPropsRequest(req, over.route, matched.params, propsOptions, { layout: over.hit.layout, slot: over.hit.slot });
-      return runPropsRequest(req, matched.route, matched.params, propsOptions);
+      const set: string[] = [];
+      const shown = over && (await over.lets(set)) ? over : null;
+      return withCookies(await runPropsRequest(req, shown?.route ?? matched.route, matched.params, propsOptions, shown ? { layout: shown.hit.layout, slot: shown.hit.slot } : undefined), set);
     }
 
     // the go front's cache asking for the copy it may share: the request

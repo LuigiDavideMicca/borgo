@@ -1,6 +1,6 @@
 // A page shown over another runs the rules of both, each as its own document does:
 // where a rule also depends on the language of the address, on the site or on the
-// tenant, the interceptor answers as the document of the page being left would.
+// tenant, nothing is shown over a page whose document refuses: the page asked for is opened.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -26,7 +26,7 @@ export default ({ children, modal }: any) => <section>{children}{modal}</section
   [`pages/${under}vault/index.tsx`]: `export default () => <main>vault</main>;\n`,
   [`pages/${under}vault/server.tsx`]: `${SERVER}export default () => <main>vault</main>;\n`,
   ...Object.fromEntries(["doc", "sheet"].flatMap((name) => [
-    [`pages/${under}${name}/[id].tsx`, `${name === "sheet" ? SERVER : ""}export default () => <main>the page</main>;\n`],
+    [`pages/${under}${name}/[id].tsx`, `${name === "sheet" ? SERVER : ""}export const loader = () => ({ word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`],
     [`pages/${under}vault/(@modal)/(..)${name}/[id].tsx`, `export const loader = (c: any) => ({ word: ["over", ${place}, c.guarded.area, c.params.id].join("-") });\nexport default ({ word }: any) => <dialog open>{word}</dialog>;\n`],
   ])),
 });
@@ -108,7 +108,7 @@ for (const [what, { app, warm, places }] of Object.entries(apps)) {
             const props = await ask(host, `${prefix}/doc/7?__borgo=props&__borgo_from=${from}`, who);
             const nav = await ask(host, `${prefix}/sheet/7?__borgo=nav&__borgo_build=${build}&__borgo_from=${from}`, { "X-Borgo-Nav": "1", ...who });
             for (const [door, { text }, over] of [["props", props, `over-${word}-doc-7`], ["nav", nav, `over-${word}-sheet-7`]] as const) {
-              expect({ door, left, cookie, over: /over-[\w-]+/.exec(text)?.[0] ?? null, sent: text.includes("/login") }).toEqual({ door, left, cookie, over: shut ? null : over, sent: shut });
+              expect({ door, left, cookie, over: /over-[\w-]+/.exec(text)?.[0] ?? null, own: text.includes("the page"), sent: text.includes("/login") }).toEqual({ door, left, cookie, over: shut ? null : over, own: shut, sent: false });
             }
           }
         }
