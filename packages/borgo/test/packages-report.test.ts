@@ -141,9 +141,11 @@ describe("borgo <word>", () => {
   test("a word that is no package of the build on record imports no packages.ts: help, a typo, a name the build did not write", () => {
     const dir = app({ "packages.ts": PACKAGES_TS, ".borgo/packages.json": SUMMARY });
     for (const word of ["help", "biuld", "mailer", "stat"]) {
+      // (asked for, and not a mistake)
+      const asked = word === "help";
       const { code, out } = borgo(dir, word);
       expect(out).toContain("usage: borgo <dev|build|start|");
-      expect(code).toBe(1);
+      expect(code).toBe(asked ? 0 : 1);
       expect(existsSync(join(dir, MARK))).toBe(false);
     }
   });

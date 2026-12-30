@@ -16,6 +16,7 @@ import {
 } from "./build";
 import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
+import { COMMANDS, helpAsked, helpText } from "./help";
 import { registerImageImports } from "./images-build";
 import { askedWords, followBuild, type Asked } from "./engine-record";
 import { holdEngine, INTARSIO_FLAG } from "./ssr-string/switches";
@@ -24,6 +25,12 @@ import { binaryOfOtherMajor, refuseOtherMajor } from "./go-major";
 import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build";
 
 const command = process.argv[2];
+
+const help = helpAsked(process.argv.slice(2));
+if (help !== null) {
+  console.log(help);
+  process.exit(0);
+}
 
 // the stylesheet's first import decides whether Tailwind compiles it (2.0).
 // The flag is still taken, so that a script written for 1.x runs, and says
@@ -44,7 +51,7 @@ const badArg = exportArgs?.ok === false ? exportArgs.reason : unknownArg(command
 if (badArg) {
   console.log(`\n  ${banner(command)}\n`);
   console.log(`  ${c.red(g.err)} ${badArg}`);
-  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : command === "start" ? " [--front|--render]" : ""}${["dev", "build", "export"].includes(command!) ? ` [${INTARSIO_FLAG}]` : ""} [--tailwind]\n`);
+  console.log(`  usage: ${COMMANDS[command!]!.usage}\n`);
   process.exit(1);
 }
 
@@ -814,8 +821,7 @@ switch (command) {
         console.error(`\n  ${c.dim(`${g.dot} a command of a package (borgo <package> <command>) is known once \`borgo build\` or \`borgo dev\` has run: no build of this app is on record`)}`);
       }
     }
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|reload|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|compiler|packages|openapi|docs|upgrade|mcp>\n`);
-    // the banner answers --help and --version, which must not exit 1
-    process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
+    console.log(`\n  ${c.red(g.err)} borgo has no command "${command}"\n${helpText()}`);
+    process.exit(1);
   }
 }
