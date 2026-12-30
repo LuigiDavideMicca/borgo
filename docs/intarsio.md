@@ -51,7 +51,7 @@ To go back at once, without a build, start the same build with `BORGO_SSR=react`
 
 ## Under borgo dev
 
-`borgo dev` draws with Intarsio when the app asks for it, so the page you work on is the page `borgo start` will send. Fast Refresh, the error overlay, themes, languages, sites, tenants and permissions work as they do without it. Two things of a build are not in dev, and the terminal says so once when your app uses them:
+`borgo dev` draws with Intarsio when the app asks for it, so the page you work on is the page `borgo start` will send. The error overlay, themes, languages, sites, tenants and permissions work as they do without it, and so does Fast Refresh on a page that hydrates. A server page - one that says `hydrate = false` - is loaded again at each edit, also at one of a `"use client"` component it draws, and what that component held is lost: [what still loads the page](dev-experience.md#fast-refresh). Two things of a build are not in dev, and the terminal says so once when your app uses them:
 
 - a component made with [`keep()`](api-reference.md#borgo-frameworkkeep) is drawn at every request, and never kept;
 - going from one server page to another loads a document.

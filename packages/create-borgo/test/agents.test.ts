@@ -51,6 +51,9 @@ describe("AGENTS.md", () => {
     ]) {
       expect(block).toContain(needle);
     }
+    // a route may be written in either language (2.0)
+    expect(block).toContain("api/*.ts");
+    expect(block).not.toMatch(/no API route in TypeScript|not a TypeScript file/);
     // what borgo is, in ten lines at most
     const what = block.split("## What borgo is")[1]!.split("##")[0]!.trim().split("\n");
     expect(what.length).toBeLessThanOrEqual(10);

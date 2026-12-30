@@ -28,7 +28,8 @@ middleware.ts         the pages' guard: which paths need a session
 main.go               the Go entrypoint: opens the database, calls borgo.Serve()
 api/borgo.gen.go      written by borgogen at the first dev run: mounts the //borgo:route handlers
                       and api/middleware.go, and any //borgo:export - committed, never edited
-.borgo/               generated: api-types.d.ts (committed) and build plumbing
+.borgo/               generated: api-types.d.ts and page-routes.d.ts, the types of the api's
+                      routes and of the pages' addresses (both committed), and build plumbing
 .env                  SESSION_SECRET, random and unique to this app - never committed
 ```
 
@@ -186,6 +187,8 @@ func DeleteLink(w http.ResponseWriter, r *http.Request) {
 
 Three handlers, registered in `init` with `borgo.Handle` and wrapped in `borgo.Authed`, which answers `401` to a request without a session before the handler runs. Inside, `borgo.GetSession[Me]` reads who is asking - `Me` is what `api/users.go` stores at login - and the queries are plain `database/sql` against `db.DB`. `CreateLink` refuses what is not an `http` or `https` link - a `javascript:` one would land in everybody's `href` - and puts the limit and the insert in one statement, so two tabs posting at once cannot both slip past it. The delete names the owner in its `WHERE`: someone else's link is a `404`, the same answer as a link that does not exist, so an id tells nobody anything.
 
+Prefer TypeScript for a route? A file `api/links.ts` may declare it with `route()`, in the same table and behind the same checks: [routes in TypeScript](typed-bridge.md#routes-in-typescript).
+
 Now look at `.borgo/api-types.d.ts`. borgogen read your Go source - not a spec, not the running program - and wrote, among the rest:
 
 ```ts no-check
@@ -203,9 +206,9 @@ export interface LinkList {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "GET /api/links": { response: LinkList };
-    "POST /api/links": { response: Link; request: LinkCreate$Request };
-    "DELETE /api/links/{id}": { response: unknown };
+    "GET /api/links": { response: LinkList; errors: { 401: { error: string }; 500: undefined } };
+    "POST /api/links": { response: Link; request: LinkCreate$Request; errors: { 400: { error: string } | undefined; 401: { error: string }; 409: undefined; 413: { error: string }; 415: { error: string }; 500: undefined } };
+    "DELETE /api/links/{id}": { response: unknown; errors: { 401: { error: string }; 404: undefined; 500: undefined } };
   }
   interface WsEvents {
     "links/added": Link;
@@ -213,7 +216,7 @@ declare module "borgo-framework" {
 }
 ```
 
-The routes are in the type system now, request and response, and so is the `borgo.Push` in `CreateLink`: an `"added"` event on the `"links"` topic carries a `Link`. `links` is `Array<Link> | null` because a nil Go slice is `null` on the wire, and the generator cannot see that this handler never sends one - see [the nil slice trap](typed-bridge.md#the-nil-slice-trap).
+The routes are in the type system now, request, response and [what each refuses with](typed-bridge.md#typed-errors-what-a-route-refuses-with) - `undefined` where the body is plain text and not JSON - and so is the `borgo.Push` in `CreateLink`: an `"added"` event on the `"links"` topic carries a `Link`. `links` is `Array<Link> | null` because a nil Go slice is `null` on the wire, and the generator cannot see that this handler never sends one - see [the nil slice trap](typed-bridge.md#the-nil-slice-trap).
 
 ## The page
 
