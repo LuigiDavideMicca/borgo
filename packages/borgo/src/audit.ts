@@ -600,7 +600,7 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
       const program = programOutside(root, cmd[0]!);
       if (program === null) return null;
       try {
-        const proc = Bun.spawnSync({ cmd: [program, ...cmd.slice(1)], cwd: root, stdout: "pipe", stderr: "pipe", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, ...set } });
+        const proc = Bun.spawnSync({ windowsHide: true, cmd: [program, ...cmd.slice(1)], cwd: root, stdout: "pipe", stderr: "pipe", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, ...set } });
         return { code: proc.exitCode ?? 1, out: proc.stdout.toString(), err: proc.stderr.toString().slice(0, 8000) };
       } catch {
         return null;

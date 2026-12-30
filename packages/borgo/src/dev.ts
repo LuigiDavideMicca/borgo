@@ -218,7 +218,7 @@ export function watchIgnores(file: string, gitignored: (file: string) => boolean
 async function envFileValues(cwd: string, base: Record<string, string>): Promise<Record<string, string>> {
   const probe = async (flags: string[]) => {
     // after a marker: a preload of the app's bunfig.toml may print first
-    const proc = Bun.spawn([process.execPath, ...flags, "-e", "process.stdout.write('\\0' + JSON.stringify(process.env))"], {
+    const proc = Bun.spawn([process.execPath, ...flags, "-e", "process.stdout.write('\\0' + JSON.stringify(process.env))"], { windowsHide: true,
       cwd,
       env: base,
       stdout: "pipe",
@@ -728,7 +728,7 @@ export async function dev() {
       outcome = "failed";
       console.error(`  ${c.red(g.err)} code generation failed (api types or the go env package) - the api restarts, but generated code is stale until the next good save`);
     }
-    const build = Bun.spawn(["go", "build", "-o", goNext, "."], {
+    const build = Bun.spawn(["go", "build", "-o", goNext, "."], { windowsHide: true,
       env: goBuildEnv(process.env, { symbols: true }),
       stdout: "inherit",
       stderr: "inherit",
@@ -785,7 +785,7 @@ export async function dev() {
         await Bun.sleep(100);
       }
     }
-    const proc = Bun.spawn([goBin], {
+    const proc = Bun.spawn([goBin], { windowsHide: true,
       stdout: "inherit",
       stderr: "inherit",
       env: {
@@ -848,7 +848,7 @@ export async function dev() {
     previous?.kill();
     await previous?.exited;
     // not "bun": killing a PATH shim leaves the real server on the port
-    const proc = Bun.spawn([process.execPath, serverEntry], {
+    const proc = Bun.spawn([process.execPath, serverEntry], { windowsHide: true,
       stdout: "inherit",
       stderr: "inherit",
       env: {

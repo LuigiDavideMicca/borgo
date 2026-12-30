@@ -198,7 +198,7 @@ export function hardenedGit(root: string, args: readonly string[], timeoutMs = 2
   const program = programOutside(root, "git");
   if (program === null) return null;
   try {
-    const proc = Bun.spawnSync({
+    const proc = Bun.spawnSync({ windowsHide: true,
       cmd: [program, ...GIT_HARDENING, ...args],
       cwd: root,
       stdout: "pipe",

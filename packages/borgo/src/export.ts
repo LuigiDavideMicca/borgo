@@ -730,13 +730,13 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     if (needApi) {
       // dist/ may be running under borgo start, and windows locks executing binaries
       apiBin = `.borgo/export-${goBinName()}`;
-      const goBuild = Bun.spawn(["go", "build", "-o", apiBin, "."], { env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
+      const goBuild = Bun.spawn(["go", "build", "-o", apiBin, "."], { windowsHide: true, env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
       if ((await goBuild.exited) !== 0) {
         console.error(`  ${c.red(g.err)} go build failed`);
         return 1;
       }
       // a mutated process.env does not reliably reach children
-      apiProc = Bun.spawn([apiBin], {
+      apiProc = Bun.spawn([apiBin], { windowsHide: true,
         stdout: "ignore",
         stderr: "inherit",
         env: exportApiEnv(process.env, apiPort, frontPort, i18n ?? null, existsSync(".borgo/ts-routes.json") ? { url: renderBase, key: topology.key } : undefined),

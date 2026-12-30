@@ -59,12 +59,12 @@ export async function packageCommand(name: string, argv: readonly string[], cwd 
   }
   mkdirSync(join(cwd, ".borgo"), { recursive: true });
   const bin = join(cwd, ".borgo", process.platform === "win32" ? "package.exe" : "package");
-  const build = Bun.spawn(["go", "build", "-o", bin, "."], { cwd, env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
+  const build = Bun.spawn(["go", "build", "-o", bin, "."], { windowsHide: true, cwd, env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
   if ((await build.exited) !== 0) {
     console.error(`  ${c.red(g.err)} go build failed`);
     return 1;
   }
   // the app's environment as borgo dev and start see it: bun has read .env
-  const child = Bun.spawn([bin, "package", name, sub, ...args], { cwd, stdout: "inherit", stderr: "inherit", stdin: "inherit", env: process.env });
+  const child = Bun.spawn([bin, "package", name, sub, ...args], { windowsHide: true, cwd, stdout: "inherit", stderr: "inherit", stdin: "inherit", env: process.env });
   return await child.exited;
 }

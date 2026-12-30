@@ -232,7 +232,7 @@ export function processStart(pid: number): StartToken | null {
     // read before the spawn: the elapsed time is truncated to a second, and
     // the start it gives can only come out earlier than the true one
     const now = Date.now();
-    const out = Bun.spawnSync(["ps", "-o", "etime=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore", timeout: 10_000 });
+    const out = Bun.spawnSync(["ps", "-o", "etime=", "-p", String(pid)], { windowsHide: true, stdout: "pipe", stderr: "ignore", timeout: 10_000 });
     const elapsed = out.exitCode === 0 ? parseEtime(out.stdout.toString()) : null;
     return elapsed === null ? null : { clock: "ms", value: now - elapsed };
   } catch {
