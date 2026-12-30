@@ -61,7 +61,7 @@ export type NavigationOptions = {
   // whose render it is (keep-server.ts)
   owner?: unknown;
   // the islands of other frameworks: of a line that is written, what goes before it (adapter-server.ts, AnswerIslands)
-  rows?: (line: string) => string;
+  rows?: (line: string) => string[];
 };
 export type Answer = {
   // the lines, in pieces of whole lines. Leaving the loop, or `return()`, gives the render up
@@ -164,18 +164,22 @@ export function navigationAnswer(engine: Engine, React: DescriberReact, element:
 const NOTHING: ReadonlySet<unknown> = new Set();
 
 // One part of an answer that is kept (keep-server.ts, live), for the visitor who asks: the lines that bring it, under the
-// token of the answer it comes after. `sent`: the templates that answer has brought, and those of the parts before this one
+// token of the answer it comes after. That one is of everybody who asks, and the ids of what a part holds begin with it: a
+// text of a visitor's could say the id of an island of the copy, or of one a part threw away, and be given what is told of
+// it. So a part is drawn under a token nobody knows; where it is there it says the answer's nowhere (`-` in its place:
+// nothing could be put together from what is left), and then its own is made the answer's. `sent`: the templates that answer has brought, and those of the parts before this one
 export type AnswerPart = { token: string; number: number; file: ReadonlySet<string>; sent: Set<string> };
 export async function navigationPart(engine: Engine, React: DescriberReact, element: unknown, { token, number, file, sent }: AnswerPart, options: NavigationOptions & { at: object; bare: (context: object) => void; client: (type: unknown) => void }): Promise<string> {
   const none = navigationLayers(NONE.table, React, NONE.numbers);
+  const own = boundaryToken();
   const made = await engine.renderToHtml(element, {
-    identifierPrefix: `${token}l${number}`,
+    identifierPrefix: `${own}l${number}`,
     at: options.at,
     onError: options.onError,
     owner: options.owner,
     bare: options.bare,
     wire: {
-      token, build: "", route: "", header: {}, find, file, facts: {},
+      token: own, build: "", route: "", header: {}, find, file, facts: {},
       bound: { ...none, bound: (type: unknown, ...more: [unknown, never]) => (options.client(type), none.bound(type, ...more)) },
       guard: () => false,
       segment: Segment,
@@ -186,14 +190,16 @@ export async function navigationPart(engine: Engine, React: DescriberReact, elem
     },
   });
   const lines = (typeof made === "string" ? made : made.shell).split("\n").slice(1, -2);
-  const begins = `["n","${token}",`;
+  const begins = `["n","${own}",`;
   if (!lines.at(-1)?.startsWith(begins)) throw new Error("its answer is not whole");
-  lines.push(`["w","${token}",${number},${lines.pop()!.slice(begins.length)}`);
+  lines.push(`["w","${own}",${number},${lines.pop()!.slice(begins.length)}`);
   return lines
     .filter((one) => {
       const id = one.startsWith('["d",') ? (JSON.parse(one) as string[])[2]! : null;
       return id === null || (!sent.has(id) && sent.add(id));
     })
     .map((one) => `${one}\n`)
-    .join("");
+    .join("")
+    .replaceAll(token, "-")
+    .replaceAll(own, token);
 }

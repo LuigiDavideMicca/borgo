@@ -1,6 +1,6 @@
 // An app written in a folder of its own, built, and served by borgo start: Go's
 // front, the render service and the api, on the loopback and on ports of its own.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { freePorts, startEnv } from "../src/util";
 
@@ -23,7 +23,8 @@ export function settled(html: string): string {
 
 export type Served = Awaited<ReturnType<ReturnType<typeof builtApp>["serve"]>>;
 
-export function builtApp(name: string, files: Record<string, string>, fixed: Record<string, string>) {
+// `modules`: a node_modules of its own, for what examples/tasks does not have
+export function builtApp(name: string, files: Record<string, string>, fixed: Record<string, string>, modules?: string) {
   let dir = "";
   const running: import("bun").Subprocess[] = [];
   const env = (more: Record<string, string>) => {
@@ -56,6 +57,7 @@ export function builtApp(name: string, files: Record<string, string>, fixed: Rec
         mkdirSync(join(dir, path, ".."), { recursive: true });
         writeFileSync(join(dir, path), body);
       }
+      if (modules) symlinkSync(modules, join(dir, "node_modules"), "junction");
       copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
       await run(["go", "mod", "tidy"]);
       await run([process.execPath, CLI, "build"]);
@@ -105,6 +107,8 @@ export function builtApp(name: string, files: Record<string, string>, fixed: Rec
     },
     async clean() {
       for (const child of running) await stop(child);
+      // (the link first, and never what it leads to)
+      if (modules && dir && existsSync(join(dir, "node_modules"))) (process.platform === "win32" ? rmdirSync : unlinkSync)(join(dir, "node_modules"));
       for (let i = 0; dir && existsSync(dir) && i < 40; i++) {
         try {
           rmSync(dir, { recursive: true, force: true });
