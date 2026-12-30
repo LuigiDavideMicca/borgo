@@ -1420,7 +1420,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   const clientInStart = start.match(clientScriptRe)?.[0];
   const zeroJsTail = (islands: boolean) => {
     const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "";
-    const inline = dev ? DEV_INLINE_CLIENT.replace("window.__BORGO_DEV__=1;", () => `window.__BORGO_DEV__=${devMark};`) : "";
+    const inline = dev ? DEV_INLINE_CLIENT.replace("window.__BORGO_DEV__=1;", () => `window.__BORGO_DEV__=${devMark};`).replace("<script>", `<script${NONCE_SLOT}>`) : "";
     if (!clientInStart) return end.replace(PROPS_SLOT, inline).replace(clientScriptRe, entry);
     // nothing to take the place of here: the islands' entry goes where the
     // props of a hydrated page would, or before the body closes
@@ -1429,7 +1429,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   };
   return {
     start,
-    scripts: shell.includes(NONCE_SLOT),
+    scripts: dev || shell.includes(NONCE_SLOT),
     title,
     head: splitAtHead(start),
     headNoTitle: splitAtHead(start.replace(/<title>.*?<\/title>/s, "")),
