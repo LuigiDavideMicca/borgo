@@ -70,7 +70,14 @@ describe("the launch matrix is coherent in every mode", () => {
   const serverTs = fileURLToPath(new URL("../src/server.ts", import.meta.url));
   const appDir = join(import.meta.dir, "..", "..", "..", "examples", "tasks");
 
-  const boot = (nodeEnv: string | undefined, port: number) => {
+  // one that is free now: a fixed one may be another process's
+  const freePort = () => {
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const { port } = probe;
+    probe.stop(true);
+    return port;
+  };
+  const boot = (nodeEnv: string | undefined) => {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
     delete env.NODE_ENV;
@@ -78,7 +85,7 @@ describe("the launch matrix is coherent in every mode", () => {
     // as borgo start runs it: the render service behind the go front, on
     // loopback, answering only this boot's key
     env.BORGO_RENDER = "1";
-    env.BORGO_RENDER_PORT = String(port);
+    env.BORGO_RENDER_PORT = String(freePort());
     env.BORGO_INTERNAL_KEY = "k".repeat(32);
     env.BUN_CONFIG_MAX_HTTP_REQUESTS = "16384";
     // /about has no loader, so the go api is not needed for the render
@@ -106,11 +113,11 @@ describe("the launch matrix is coherent in every mode", () => {
   };
 
   test("unset, production and development all render, and jsxDEV never loads", () => {
-    const unset = boot(undefined, 3971);
+    const unset = boot(undefined);
     expect(unset).toEqual({ status: 200, about: true, jsxDev: false, prodDom: false });
-    const prod = boot("production", 3972);
+    const prod = boot("production");
     expect(prod).toEqual({ status: 200, about: true, jsxDev: false, prodDom: true });
-    const dev = boot("development", 3973);
+    const dev = boot("development");
     expect(dev).toEqual({ status: 200, about: true, jsxDev: false, prodDom: false });
   }, 60_000);
 });
