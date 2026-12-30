@@ -433,6 +433,19 @@ test.describe("a build", () => {
     expect(done.stdout).toContain("wrong once it is live");
   });
 
+  test("a page that a mirror serves waits as the origin's does", async ({ page }) => {
+    const key = "near-mirror-key-0123456789abcdefghijklmnop";
+    const origin = await app.serve({ BORGO_MIRRORS: "one=http://127.0.0.1:1", BORGO_MIRROR_KEY_ONE: key });
+    const base = await app.serve({ BORGO_MIRROR_OF: origin, BORGO_MIRROR_SITE: origin, BORGO_MIRROR_KEY: key }, "mirror");
+    const seen = await asks(page);
+    await page.goto(`${base}/far`);
+    await settle(page);
+    expect([seen.react(), seen.files.length]).toEqual([false, 1]);
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await works(page, "one");
+    expect(seen.wrong).toEqual([]);
+  });
+
   test("an exported page waits as a served one does", async ({ page }) => {
     test.setTimeout(180_000);
     app.run("bun", cli, "export");
