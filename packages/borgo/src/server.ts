@@ -99,6 +99,7 @@ import {
   INTERNAL_KEY_HEADER,
   SHARED_RENDER_HEADER,
   LIVE_HEADER,
+  LIVE_ADDED_HEADER,
   STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
@@ -1064,6 +1065,7 @@ export async function serve({
     themeFor,
     siteFor,
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
+    verdictFirst: (req, route) => verdictFirst(req, route),
     sharedRead: (req) => (keeping?.watches ? (what) => keeping.read(req, what) : null),
     told: (req) => navigation?.told(req) ?? req,
     permissionsFor,
@@ -1349,7 +1351,8 @@ export async function serve({
               await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
               layers = { ...layers, ...made() };
             }
-            init = { ...init, noClient: true, ...(owner ? { owner } : {}), ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
+            // (the copy that is cut into pieces is read whole before any of it is sent: what waits in it may be waited for)
+            init = { ...init, noClient: true, ...(shared && keeping?.watches ? { complete: true } : {}), ...(owner ? { owner } : {}), ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
             return pageStream((await renderPageStream(element, init, route.file)) as never, pathNeedles, rendered(route.file));
           }
           return pageStream(await renderHydratedStream(element, init, route.file), pathNeedles, rendered(route.file));
@@ -1424,6 +1427,11 @@ export async function serve({
   // one copy per site, language and theme, for every address no route answers
   const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw), notFound ? routeGuards(notFound).length > 0 : false);
   if (kept404) policyTable.push(kept404);
+  // Pages whose guards are asked for each visitor, ahead of the copy that is
+  // kept: that copy is drawn without them, for whoever they let in
+  const keptBehind = new Set(policyTable.filter((entry) => entry.guarded).map((entry) => entry.pattern));
+  const verdictFirst = (req: Request, route: Route): boolean =>
+    keptBehind.size > 0 && Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1" && keptBehind.has(route.pattern) && !new URL(req.url).searchParams.has("__borgo");
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
   // own of that shape would be dropped with a site it is not of. A page that
   // is not cached has no copy to drop, and may have a tags of its own
@@ -1549,7 +1557,8 @@ export async function serve({
     }
 
     let pathname = url.pathname;
-    if (pageMw) {
+    const behind = keptBehind.size > 0 ? matchPage(url.pathname) : null;
+    if (pageMw && !(behind && verdictFirst(req, behind.route))) {
       const told = nav?.told(req) ?? req;
       const decision = await decidePage(pageMw, told, told === req ? url : new URL(told.url), {
         session: sessionFrom(req, render),
@@ -1560,6 +1569,8 @@ export async function serve({
       if (decision.kind === "respond" && nav) return nav.respond(req, ofTheApp(decision.response));
       if (decision.kind === "respond") return answerForDoor(req, url, ofTheApp(decision.response), sendJson);
       pathname = decision.pathname;
+      // another page than the one that is kept under this address: drawn whole
+      if (pathname !== url.pathname && partsAsked.has(req)) return notThisPage();
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
     }
 
@@ -1724,7 +1735,7 @@ export async function serve({
     const slot = slotFailureOf(req);
     if (failed?.errored) headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
     else if (slot) headers.set(RENDER_ERRORED_HEADER, slot);
-    const framed = shared && keeping?.watches ? keeping.frame(new TextDecoder().decode(body), false) : null;
+    const framed = shared && keeping?.watches ? keeping.frame(new TextDecoder().decode(body), verdictFirst(req, route)) : null;
     keeping?.seal(headers);
     if (!framed) return new Response(body, { status: res.status, headers });
     const head = new TextEncoder().encode(framed.head);
@@ -1748,13 +1759,18 @@ export async function serve({
   const notThisPage = () => new Response(null, { status: 409, headers: { [LIVE_HEADER]: "no", "Cache-Control": "private, no-store" } });
   async function answerParts(req: Request, route: Route, params: RouteParamValues, ask: LiveAsk & { build: string }): Promise<Response> {
     if (!keeping || ask.build !== builtAs) return notThisPage();
+    // the page's guards, and its layouts', as they run in front of it: what
+    // they answer is the answer, and the front has sent nothing yet
+    const cookies: string[] = [];
+    const refused = await loaders.askGuards(req, route, params, (more) => cookies.push(...more));
+    if (refused) return withCookies(refused, cookies);
     // (what is asked of the visitor from here on is asked after the headers)
     asker()?.late();
     const table = await boundaryPages.get(route.file)?.table();
     keeping.page(route, table);
     const nav = navigation && entriesStay(routeScripts(route), clientEntries) ? { nav: () => navigation.forTab(req, route), ...(navigation.runtime ? { navEntry: `${switches.assetOrigin}/assets/${navigation.runtime}` } : {}) } : {};
     const options = { ...renderOptions, ...nav, redactText: (text: string) => redactLocalPathText(text, pathNeedles, rendered(route.file)) };
-    return renderLive(req, route, params, options, ask, keeping.part);
+    return withCookies(renderLive(req, route, params, options, ask, keeping.part), cookies);
   }
 
   // the go front asks this to report the render service as reachable; it
@@ -1933,6 +1949,8 @@ export async function serve({
         if (added) {
           response = new Response(response.body, response);
           for (const [name, value] of Object.entries(added)) if (!nav || nav.mayAdd(name)) response.headers.set(name, value);
+          // the front puts them on the page it keeps, and has to know which they are
+          if (partsAsked.has(req) && response.headers.has(LIVE_HEADER)) response.headers.set(LIVE_ADDED_HEADER, Object.keys(added).join(","));
         }
       } catch (error) {
         // the client is already gone: building the 500 document (loader, api

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,6 +27,7 @@ type liveService struct {
 	nonce string
 	// what the shared render says of itself
 	cacheControl string
+	guarded      bool
 	answer       func(w http.ResponseWriter, r *http.Request, line func(string))
 	shared       atomic.Int32
 	asked        atomic.Int32
@@ -48,7 +50,7 @@ func liveFrame(html string, marks ...string) string {
 func (s *liveService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(bootHeader, "1")
 	if r.URL.Path == routesPath {
-		io.WriteString(w, `{"boot":1,"routes":[{"pattern":"/","seconds":60,"tags":["t"]}]}`)
+		fmt.Fprintf(w, `{"boot":1,"routes":[{"pattern":"/","seconds":60,"tags":["t"],"guarded":%v}]}`, s.guarded)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -472,5 +474,240 @@ func TestALivePageComesBackFromDiskWithItsFrame(t *testing.T) {
 	w, _ := serve(t, again, policy, "/")
 	if got := w.Body.String(); *count != 1 || got != strings.Replace(liveHTML, "FALLBACK-A", "one", 1) {
 		t.Fatalf("%d renders: %q", *count, got)
+	}
+}
+
+// --- the guard's verdict first ----------------------------------------------
+
+func guardedFront(t *testing.T, answer func(w http.ResponseWriter, r *http.Request, line func(string))) (*liveService, *httptest.Server, func()) {
+	t.Helper()
+	s := &liveService{html: liveHTML, answer: answer, guarded: true}
+	s.frame = strings.Replace(liveFrame(liveHTML, "FALLBACK-A", "FALLBACK-B"), `"guarded":false`, `"guarded":true`, 1)
+	_, front, down := liveFront(t, s)
+	return s, front, down
+}
+
+// everything a connection gave, and when its first byte came
+func socketOf(t *testing.T, base, path, headers string) (all string, first time.Duration) {
+	t.Helper()
+	conn, err := net.Dial("tcp4", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	began := time.Now()
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n%s\r\n", path, headers)
+	one := make([]byte, 1)
+	if n, _ := conn.Read(one); n == 0 {
+		return "", time.Since(began)
+	}
+	first = time.Since(began)
+	rest, _ := io.ReadAll(conn)
+	return string(one) + string(rest), first
+}
+
+func noneOfTheCopy(t *testing.T, name, all string) {
+	t.Helper()
+	for _, never := range []string{"first", "between", "FALLBACK", "TAIL", "X-Borgo-Live", "X-Borgo-Cache: hit"} {
+		if strings.Contains(all, never) {
+			t.Errorf("%s: %q of the copy was sent:\n%s", name, never, all)
+		}
+	}
+}
+
+func TestNotAByteOfTheCopyBeforeTheVerdict(t *testing.T) {
+	_, front, _ := guardedFront(t, func(w http.ResponseWriter, r *http.Request, line func(string)) {
+		if r.Header.Get("Cookie") == "" {
+			http.NewResponseController(w).Flush() // (the first bytes of a refusal are its own)
+		}
+		time.Sleep(600 * time.Millisecond)
+		bothParts(w, r, line)
+	})
+	socketOf(t, front.URL, "/", "Cookie: a=1\r\n")
+	all, first := socketOf(t, front.URL, "/", "Cookie: a=1\r\n")
+	if first < 550*time.Millisecond || !strings.Contains(all, "<b>one</b>") || !strings.Contains(all, "X-Borgo-Cache: hit") {
+		t.Fatalf("after %v: %s", first, all)
+	}
+}
+
+func TestTheVerdictIsTheAnswerAsItIs(t *testing.T) {
+	for name, one := range map[string]struct {
+		answer func(w http.ResponseWriter, r *http.Request, line func(string))
+		want   []string
+	}{
+		"redirect": {func(w http.ResponseWriter, r *http.Request, _ func(string)) {
+			w.Header().Add("Set-Cookie", "a=1")
+			w.Header().Add("Set-Cookie", "b=2")
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+		}, []string{"HTTP/1.1 303", "Location: /login", "Set-Cookie: a=1", "Set-Cookie: b=2"}},
+		"refused": {func(w http.ResponseWriter, _ *http.Request, _ func(string)) {
+			w.Header().Set("X-Why", "not you")
+			http.Error(w, "NO ENTRY", http.StatusForbidden)
+		}, []string{"HTTP/1.1 403", "X-Why: not you", "NO ENTRY"}},
+		"fallen": {func(w http.ResponseWriter, _ *http.Request, _ func(string)) { http.Error(w, "FELL", 500) }, []string{"HTTP/1.1 500", "FELL"}},
+		// a 200 of its own, or parts nobody let in, is no word that the copy may be shown
+		"own page": {func(w http.ResponseWriter, _ *http.Request, _ func(string)) { io.WriteString(w, "OTHER PAGE") }, []string{"HTTP/1.1 200", "OTHER PAGE"}},
+		"parts 403": {func(w http.ResponseWriter, _ *http.Request, _ func(string)) {
+			w.Header().Set(liveHeader, "1")
+			w.WriteHeader(403)
+			io.WriteString(w, "PARTS")
+		}, []string{"HTTP/1.1 403", "PARTS"}},
+		"said 2": {func(w http.ResponseWriter, _ *http.Request, _ func(string)) {
+			w.Header().Set(liveHeader, "2")
+			io.WriteString(w, "TWO")
+		}, []string{"HTTP/1.1 200", "TWO"}},
+		"another build": {func(w http.ResponseWriter, _ *http.Request, _ func(string)) {
+			w.Header().Set(liveHeader, "no")
+			w.WriteHeader(409)
+		}, []string{"HTTP/1.1 200", "whole for a=1"}},
+	} {
+		_, front, _ := guardedFront(t, one.answer)
+		for range 2 {
+			all, _ := socketOf(t, front.URL, "/", "Cookie: a=1\r\n")
+			for _, want := range one.want {
+				if !strings.Contains(all, want) {
+					t.Errorf("%s: no %q in\n%s", name, want, all)
+				}
+			}
+			noneOfTheCopy(t, name, all)
+		}
+	}
+}
+
+func TestNoVerdictIsNoCopy(t *testing.T) {
+	in := func(w http.ResponseWriter, r *http.Request, line func(string)) { bothParts(w, r, line) }
+	// down
+	_, front, down := guardedFront(t, in)
+	if all, _ := socketOf(t, front.URL, "/", ""); !strings.Contains(all, "<b>one</b>") {
+		t.Fatal(all)
+	}
+	down()
+	all, _ := socketOf(t, front.URL, "/", "")
+	if !strings.HasPrefix(all, "HTTP/1.1 50") {
+		t.Errorf("down: %s", all)
+	}
+	noneOfTheCopy(t, "down", all)
+
+	hijacked := func(send string) func(http.ResponseWriter, *http.Request, func(string)) {
+		return func(w http.ResponseWriter, _ *http.Request, _ func(string)) {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			io.WriteString(conn, send)
+			conn.Close()
+		}
+	}
+	for name, answer := range map[string]func(http.ResponseWriter, *http.Request, func(string)){
+		"nothing":       hijacked(""),
+		"half a status": hijacked("HTTP/1.1 20"),
+		"half a head":   hijacked("HTTP/1.1 200 OK\r\nX-Borgo-Live: 1\r\n"),
+		"slow for ever": func(_ http.ResponseWriter, r *http.Request, _ func(string)) { <-r.Context().Done() },
+		"busy":          func(w http.ResponseWriter, _ *http.Request, _ func(string)) { w.WriteHeader(503) },
+		"early hints": func(w http.ResponseWriter, _ *http.Request, _ func(string)) {
+			w.Header().Set(liveHeader, "1")
+			w.WriteHeader(103)
+			w.Header().Del(liveHeader)
+			w.WriteHeader(502)
+		},
+		"an interim 200": hijacked("HTTP/1.1 100 Continue\r\nX-Borgo-Live: 1\r\n\r\n"),
+	} {
+		_, front, _ := guardedFront(t, answer)
+		for range 2 {
+			all, _ := socketOf(t, front.URL, "/", "")
+			if !strings.Contains(all, "HTTP/1.1 50") || strings.Contains(all, "HTTP/1.1 200") {
+				t.Errorf("%s: %s", name, all)
+			}
+			noneOfTheCopy(t, name, all)
+		}
+	}
+}
+
+func TestTheGuardsCookiesAndTheMiddlewaresHeadersAreOnTheCopy(t *testing.T) {
+	_, front, _ := guardedFront(t, func(w http.ResponseWriter, r *http.Request, line func(string)) {
+		h := w.Header()
+		h.Add("Set-Cookie", "a=1")
+		h.Add("Set-Cookie", "b=2")
+		h.Set("X-Area", "members")
+		h.Set("X-Unnamed", "x")
+		h.Set("Content-Encoding", "br")
+		h.Set("Cache-Control", "public, max-age=60")
+		h.Set(liveAddedHeader, "X-Area,Cache-Control,Content-Encoding,X-Absent")
+		bothParts(w, r, line)
+	})
+	for range 2 {
+		res, body := fetchLive(t, front.URL)
+		h := res.Header
+		if len(h["Set-Cookie"]) != 2 || h.Get("X-Area") != "members" || h.Get("X-Unnamed") != "" || h.Get(liveAddedHeader) != "" || h.Get("Content-Encoding") != "" || len(h["X-Absent"]) != 0 {
+			t.Errorf("%v", h)
+		}
+		if got := h["Cache-Control"]; len(got) != 1 || got[0] != "private, no-store" || !strings.HasPrefix(h.Get("Content-Type"), "text/html") || !strings.Contains(body, "<b>one</b>") {
+			t.Errorf("%v %q", h, body)
+		}
+	}
+}
+
+func TestACopyBehindAGuardIsKeptWithItsPartsAlone(t *testing.T) {
+	for name, frame := range map[string]string{"no frame": "", "a frame that says no guard": liveFrame(liveHTML, "FALLBACK-A", "FALLBACK-B")} {
+		s := &liveService{html: liveHTML, frame: frame, answer: bothParts, guarded: true}
+		_, front, _ := liveFront(t, s)
+		for range 2 {
+			all, _ := socketOf(t, front.URL, "/", "Cookie: a=1\r\n")
+			if !strings.Contains(all, "whole for a=1") {
+				t.Errorf("%s: %s", name, all)
+			}
+			noneOfTheCopy(t, name, all)
+		}
+	}
+}
+
+func TestTheDataOfAGuardedPageIsDrawnForWhoAsks(t *testing.T) {
+	s, front, _ := guardedFront(t, bothParts)
+	socketOf(t, front.URL, "/", "")
+	shared := s.shared.Load()
+	all, _ := socketOf(t, front.URL, "/?__borgo=props", "Cookie: a=1\r\n")
+	if !strings.Contains(all, "whole for a=1") || s.shared.Load() != shared {
+		t.Errorf("%s", all)
+	}
+}
+
+func TestHeadOfAGuardedPageIsAskedToo(t *testing.T) {
+	s, front, _ := guardedFront(t, func(w http.ResponseWriter, r *http.Request, line func(string)) {
+		if r.Header.Get("Cookie") == "" {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		letIn(w, line)
+	})
+	for cookie, want := range map[string]int{"a=1": 200, "": 403} {
+		req, _ := http.NewRequest("HEAD", front.URL+"/", nil)
+		if cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("%q: %v %v", cookie, res, err)
+		}
+		if parts := string((*s.lastAsk.Load())["parts"]); parts != "[]" {
+			t.Errorf("asked for %s", parts)
+		}
+	}
+}
+
+// an answer that never begins, however that came about
+func TestNoAnswerAtAllIsAnError(t *testing.T) {
+	frame := strings.Replace(liveFrame(liveHTML, "FALLBACK-A", "FALLBACK-B"), `"guarded":false`, `"guarded":true`, 1)
+	render, _ := countingRenderer(func(*http.Request) (int, http.Header, string) {
+		return 200, http.Header{"Content-Type": {"text/html"}, liveHeader: {strconv.Itoa(len(frame))}}, frame + liveHTML
+	})
+	for name, parts := range map[string]func(http.ResponseWriter, *http.Request){
+		"returns": func(http.ResponseWriter, *http.Request) {},
+		"panics":  func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+	} {
+		i := newIsr(render, nil, func(string) {})
+		i.parts = parts
+		w, _ := serve(t, i, &isrPolicy{manual: true, pattern: "/", guarded: true}, "/")
+		if w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s: %d", name, w.Code)
+		}
+		noneOfTheCopy(t, name, w.Body.String())
 	}
 }

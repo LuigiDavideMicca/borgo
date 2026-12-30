@@ -140,6 +140,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			Theme     string          `json:"theme"`
 			Query     *[]string       `json:"query"`
 			NotFound  bool            `json:"notFound"`
+			Guarded   bool            `json:"guarded"`
 		} `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -180,6 +181,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			}
 			// said of the one name it is kept under, and of no page's
 			e.policy.notFound = r.NotFound && r.Pattern == notFoundSharedPath
+			e.policy.guarded = r.Guarded
 		}
 		entries = append(entries, e)
 	}
@@ -1574,6 +1576,11 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	if interceptedQuery(r.URL.RawQuery, asksNavigation(r)) {
 		return isrBypass
 	}
+	// the data of a page whose guards are asked first passes them where it is
+	// drawn: only the document is kept
+	if policy.guarded && (asksNavigation(r) || r.URL.Query().Has("__borgo")) {
+		return isrBypass
+	}
 	// the host, then the cleaned path: the spelling the policy was looked up
 	// under and the one the render service normalises to, so an alias with dot
 	// segments cannot hold a copy of its own that Revalidate never names.
@@ -1831,6 +1838,10 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			live, page, broken := cutLive(header, html)
 			if reason = cmp.Or(notTheAnswer(anon, header), unstorable(storedAs, header, page)); reason == "" && broken != nil {
 				reason = broken.Error()
+			}
+			// a copy nobody would be asked about, of a page with a guard
+			if reason == "" && policy.guarded && (live == nil || !live.Guarded) {
+				reason = "a guard decides who sees it, and no live part of it is asked for"
 			}
 			if reason == "" {
 				entry = newCachedPage(status, header, page, policy, i.now(), live)

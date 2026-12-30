@@ -566,8 +566,13 @@ func (i *isr) respondLive(w http.ResponseWriter, r *http.Request, key string, po
 			h["Set-Cookie"] = cookies
 		}
 		for _, name := range strings.Split(ask.header.Get(liveAddedHeader), ",") {
-			if name != "" {
-				h[http.CanonicalHeaderKey(name)] = ask.header.Values(name)
+			// (how the bytes are written is this answer's own)
+			switch name = http.CanonicalHeaderKey(name); name {
+			case "", "Content-Length", "Content-Encoding", "Transfer-Encoding":
+			default:
+				if values := ask.header.Values(name); len(values) > 0 {
+					h[name] = values
+				}
 			}
 		}
 	}

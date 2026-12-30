@@ -149,13 +149,15 @@ function settled(html: string): string {
 }
 const plain = (html: string) => html.replaceAll("<!-- -->", "").replace(/(<!--~\/?\w+)\.\w+(?=-->)/g, "$1").replace(/ id="[^"]*"/g, "");
 
+const KEY = "a-key-of-this-test-".repeat(3);
+
 describe.skipIf(!servable)("live components, served", () => {
   let web: Served;
   let ada = "";
   let bob = "";
   beforeAll(async () => {
     await app.make();
-    web = await app.serve();
+    web = await app.serve({ BORGO_INTERNAL_KEY: KEY });
     [ada, bob] = [await web.login("ada"), await web.login("bob")];
   }, 300_000);
   afterAll(async () => (await web.stop(), app.clean()), 60_000);
@@ -346,6 +348,20 @@ describe.skipIf(!servable)("live components, served", () => {
     const post = await web.get("/part", ada, { method: "POST", body: ask, headers: { "X-Borgo-Live": "1", Origin: `http://127.0.0.1:${web.port}` } });
     expect([403, 405]).toContain(post.status);
     expect(post.text).not.toContain('["v"]');
+  });
+
+  test("a page of another build is said to be so, and no part of it is drawn", async () => {
+    const door = async (build: string) => {
+      const ask = JSON.stringify({ build, nonce: "", parts: [{ name: "menu", props: "{}", mode: 2, scope: 0, above: [] }], page: { bound: false, reacts: false, adapters: null } });
+      const res = await fetch(`http://127.0.0.1:${web.renderPort}/part`, { method: "POST", body: ask, headers: { "X-Borgo-Live": "1", "X-Borgo-Internal": KEY } });
+      return { status: res.status, live: res.headers.get("x-borgo-live"), text: await res.text() };
+    };
+    const { build } = JSON.parse(await Bun.file(`${app.dir}/.borgo/build-output.json`).text().catch(() => "{}"));
+    expect(await door(`${build}x`)).toEqual({ status: 409, live: "no", text: "" });
+    expect(await door("")).toEqual({ status: 409, live: "no", text: "" });
+    // (and one of this build is answered)
+    const own = await door(build);
+    expect([own.status, own.live, own.text]).toEqual([200, "1", expect.stringContaining("menu")]);
   });
 
   test("visitors at the same time are never given each other's", async () => {
