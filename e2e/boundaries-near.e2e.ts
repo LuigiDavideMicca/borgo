@@ -47,7 +47,7 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   // drawn again before the browser has a moment: what was typed is out of the field by then
   "components/Soon.tsx": client('import { useLayoutEffect } from "react";\nexport function Soon() { const [text, set] = useState(""); const [n, again] = useState(0); useLayoutEffect(() => again(1), []); return <><input id="soon" data-n={n} value={text} onChange={(e) => set(e.target.value)} /><u>{text}</u></>; }'),
   // server children that nobody has seen yet, with a client component among them
-  "components/Fold.tsx": client('export function Fold({ children }: { children?: ReactNode }) { const [open, set] = useState(false); return <div style={{ display: "contents" }}><button id="fold" onClick={() => set(true)}>open</button>{open && children}</div>; }'),
+  "components/Fold.tsx": client('export function Fold({ children, id = "fold" }: { children?: ReactNode; id?: string }) { const [open, set] = useState(false); return <div style={{ display: "contents" }}><button id={id} onClick={() => set(true)}>open</button>{open && children}</div>; }'),
   "components/Bare.tsx": client('export function Bare() { useEffect(() => void (document.title = "bare is here"), []); return null; }'),
   "components/Wrong.tsx": client('export function Wrong() { useEffect(() => console.error("wrong once it is live"), []); return <b>wrong</b>; }'),
   "lib/kept.tsx": 'import { keep } from "borgo-framework/keep";\nimport { Count } from "../components/Count";\nexport const Card = keep("card", { revalidate: 3600 }, () => <div className="card"><Count text="card" /></div>);\n',
@@ -57,7 +57,7 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/plain.tsx": page(`<h1>plain</h1><a id="to-far" href="/far">far</a>`),
   "pages/some.tsx": page(`<h1>some</h1>${gap()}<Count text="one" /><Always />`).replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fields'),
   "pages/fields.tsx": page(`<h1>fields</h1><Fields /><Soon />`).replace("\nimport { Fields", '\nimport { Soon } from "../components/Soon";\nimport { Fields'),
-  "pages/fold.tsx": page(`<h1>fold</h1>${gap()}<Fold><Count text="inner" /></Fold>`).replace("\nimport { Fields", '\nimport { Fold } from "../components/Fold";\nimport { Fields'),
+  "pages/fold.tsx": page(`<h1>fold</h1>${gap()}<Fold><section><p dangerouslySetInnerHTML={{ __html: "<i>raw</i>" }} /><Count text="inner" /></section><Fold id="deep"><p>text</p><Count text="deepest" /><Fold id="last"><Count text="end" /></Fold></Fold></Fold>`).replace("\nimport { Fields", '\nimport { Fold } from "../components/Fold";\nimport { Fields'),
   "pages/tree.tsx": page(`<h1>tree</h1>${gap()}<Provide><Read /><Under /><Count text="in" /></Provide>`).replace("\nimport { Fields", '\nimport { Provide, Read, Under } from "../components/Theme";\nimport { Fields'),
   "pages/bare.tsx": page(`<h1>bare</h1>${gap()}<div id="holds"><Bare /></div>`).replace("\nimport { Fields", '\nimport { Bare } from "../components/Bare";\nimport { Fields'),
   "pages/wrong.tsx": page(`<h1>wrong</h1>${gap()}<Wrong />`).replace("\nimport { Fields", '\nimport { Wrong } from "../components/Wrong";\nimport { Fields'),
@@ -405,7 +405,27 @@ test.describe("a build", () => {
     await expect.poll(() => isLive(page, "fold")).toBe(true);
     await page.locator("#fold").click();
     await works(page, "inner");
+    await page.locator("#deep").click();
+    await works(page, "deepest");
+    await page.locator("#last").click();
+    await works(page, "end");
     expect(seen.wrong).toEqual([]);
+  });
+
+  test("whatever a visitor does first on a page that waits wakes it: a press, a touch, a key, the focus", async ({ page }) => {
+    const wakes: Record<string, () => Promise<unknown>> = {
+      press: () => page.mouse.down(),
+      key: () => page.keyboard.press("Shift"),
+      focus: () => page.locator("#to-near").focus(),
+      touch: () => page.locator("h1").dispatchEvent("touchstart"),
+    };
+    for (const [how, wake] of Object.entries(wakes)) {
+      await page.goto(`${bases.intarsio}/far`);
+      await settle(page);
+      expect([how, await isLive(page, "one")]).toEqual([how, false]);
+      await wake();
+      await expect.poll(() => isLive(page, "one"), { message: how }).toBe(true);
+    }
   });
 
   test("borgo check looks at a page that waits as it is once it is live", () => {
