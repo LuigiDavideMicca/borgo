@@ -1,9 +1,12 @@
 ---
-title: Files and images
+title: Pictures in a server component
 ---
 
 ```tsx
-<Image src={harbour}
-  alt="Hills over a harbour" />
-// made in AVIF and WebP
+async function Harbours() {
+  const all = await readHarbours();
+  return all.map((h) => <Image
+    key={h.id} src={h.photo}
+    alt={h.name} />);
+}
 ```

@@ -20,6 +20,8 @@ export const llms = defineLlms({
       {
         title: "Optional",
         links: [
+          { title: "New in 2.0", url: "/new-in-2", description: "what 2.0 adds, what it costs and what breaks, with things to try" },
+          { title: "Intarsio", url: "/intarsio", description: "how borgo's engine draws a page, what is ours and what is React's" },
           { title: "Changelog", url: "/changelog", description: "what changed in each release" },
           { title: "Benchmarks", url: "/benchmarks", description: "borgo measured beside seven other servers, the biases stated first" },
           { title: "Showcase", url: "/showcase", description: "what is built with borgo" },

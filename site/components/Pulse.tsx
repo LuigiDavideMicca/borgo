@@ -1,3 +1,5 @@
+"use client";
+
 import { useEffect, useState } from "react";
 
 type Beat = { here: number; up: number };
@@ -14,7 +16,7 @@ const span = (seconds: number) => {
 
 // The line under the three requests. What the server rendered is already true; once
 // this hydrates it holds one event stream from the Go process and keeps it so.
-export default function Pulse({ borgo, go, here, up }: { borgo: string; go: string; here: number; up: number }) {
+export function Pulse({ borgo, go, here, up }: { borgo: string; go: string; here: number; up: number }) {
   const [beat, setBeat] = useState<Beat>({ here, up });
   const [live, setLive] = useState(false);
 
@@ -41,7 +43,7 @@ export default function Pulse({ borgo, go, here, up }: { borgo: string; go: stri
   // server's count did not include it
   const readers = Math.max(1, beat.here);
   return (
-    <div className="pulse" data-live={live ? "" : undefined}>
+    <div className="pulse" data-live-piece="" data-live={live ? "" : undefined}>
       <span className="pulse-dot" aria-hidden="true" />
       <p>
         <b>{live ? "Live" : "When this page was drawn"}:</b> borgo {borgo} on {go.replace(/^go/, "Go ")}, up for <span className="pulse-up">{span(beat.up)}</span>,{" "}

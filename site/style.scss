@@ -208,11 +208,6 @@ h3 {
 em {
   font-style: normal;
 }
-h1 em,
-h2 em {
-  color: var(--accent);
-}
-
 p {
   margin: 0;
   text-wrap: pretty;
@@ -280,11 +275,6 @@ kbd {
   width: min(56rem, 100% - 2 * var(--gut));
 }
 
-.eyebrow {
-  font: 500 1rem/1.2 var(--display);
-  color: var(--muted);
-  margin-bottom: 0.9rem;
-}
 
 .lede {
   font-size: clamp(1.1rem, 1.6vw, 1.3rem);
@@ -645,9 +635,6 @@ kbd {
   display: block;
   width: 100%;
   height: auto;
-}
-.shot-bar {
-  display: none;
 }
 
 // ---------------------------------------------------- cards of the other pages
@@ -1769,6 +1756,7 @@ kbd {
 // ------------------------------------------------------------- the home page
 
 @include meta.load-css("styles/home");
+@include meta.load-css("styles/pages");
 
 // ------------------------------------------------------------- responsive
 

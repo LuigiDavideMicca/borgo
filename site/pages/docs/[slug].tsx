@@ -1,5 +1,6 @@
 import type { Head, HeadContext, LoaderContext } from "borgo-framework";
-import { content, defineCard, href, Island, notFound } from "borgo-framework";
+import { content, defineCard, href, notFound } from "borgo-framework";
+import { DocsSearch } from "@/components/DocsSearch";
 import { display } from "@/fonts";
 import { Card, clip } from "@/lib/card";
 import { docSections } from "@/lib/docs";
@@ -100,7 +101,7 @@ export default function Doc({ doc, prev, next, sections, search }: Props) {
       {/* always at hand: over the list of pages on a wide window, under the
           header on a phone, where the two lists are popovers */}
       <div className="doc-bar">
-        <Island name="Search" props={{ index: search }} />
+        <DocsSearch index={search} />
         <button type="button" className="doc-open pages" popoverTarget="doc-pages">
           Pages
         </button>

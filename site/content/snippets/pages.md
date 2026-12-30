@@ -1,10 +1,10 @@
 ---
-title: Pages
+title: Two lines of package.json
 ---
 
-```tsx
-// pages/prices.tsx
-// no code, kept 5 minutes
-export const hydrate = false;
-export const revalidate = 300;
+```json
+"borgo": {
+  "engine": "intarsio",
+  "navigation": true
+}
 ```

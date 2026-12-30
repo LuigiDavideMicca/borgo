@@ -1,10 +1,12 @@
 ---
-title: Data
+title: A change that shows at once
 ---
 
-```sql
--- 0002_headline.sql
-ALTER TABLE notes
-  RENAME COLUMN title
-  TO headline;
+```tsx
+useMutation("PUT /api/notes/{id}", {
+  on: note, // shown before Go answers
+  optimistic: (now, { body }) => ({
+    title: body.title ?? now.title,
+  }),
+});
 ```

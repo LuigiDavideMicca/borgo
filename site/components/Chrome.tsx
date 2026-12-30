@@ -53,8 +53,11 @@ export function Nav({ version, here }: { version: string; here: string }) {
           <a href={href("/docs")} aria-current={at("/docs")}>
             Docs
           </a>
-          <a href={href("/changelog")} aria-current={at("/changelog")}>
-            What's new
+          <a href={href("/new-in-2")} aria-current={at("/new-in-2")}>
+            New in 2.0
+          </a>
+          <a href={href("/intarsio")} aria-current={at("/intarsio")}>
+            Intarsio
           </a>
           <a href={href("/benchmarks")} aria-current={at("/benchmarks")}>
             Benchmarks
@@ -116,6 +119,12 @@ export function Footer({ version }: { version: string }) {
             <a href={doc("getting-started")}>Getting started</a>
           </li>
           <li>
+            <a href={href("/new-in-2")}>New in 2.0</a>
+          </li>
+          <li>
+            <a href={href("/intarsio")}>How Intarsio works</a>
+          </li>
+          <li>
             <a href={href("/docs")}>All the docs</a>
           </li>
           <li>
@@ -130,6 +139,9 @@ export function Footer({ version }: { version: string }) {
         </Col>
         <Col title="Project">
           <Out href={REPO}>Source on GitHub</Out>
+          <li>
+            <a href={href("/changelog")}>Changelog</a>
+          </li>
           <Out href={RELEASES}>Releases</Out>
           <Out href={NPM}>borgo-framework on npm</Out>
           <Out href={NPM_CREATE}>create-borgo on npm</Out>

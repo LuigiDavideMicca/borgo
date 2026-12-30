@@ -1,5 +1,6 @@
 import type { HeadContext } from "borgo-framework";
-import { content, href, Island } from "borgo-framework";
+import { content, href} from "borgo-framework";
+import { DocsSearch } from "@/components/DocsSearch";
 import { BuildingOf, Grain, type Building } from "@/components/Scene";
 import { clip } from "@/lib/card";
 import { docSections } from "@/lib/docs";
@@ -38,7 +39,7 @@ export default function Docs({ sections, search }: Props) {
       <header className="docs-head">
         <h1>Documentation</h1>
         <div className="docs-find">
-          <Island name="Search" props={{ index: search }} />
+          <DocsSearch index={search} />
           <nav aria-label="Parts of the documentation">
             <a href="#g-Start">Learn</a>
             <a href="#do">Do one thing</a>

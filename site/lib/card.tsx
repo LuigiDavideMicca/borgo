@@ -72,7 +72,9 @@ export function clip(words: string, most = 120): string {
 const PAGES: Record<string, Omit<CardText, "eyebrow">> = {
   "/": { title: "Finished pages, with live pieces set in.", sub: "A React framework with a Go server inside, on your own machine." },
   "/docs": { title: "The documentation", sub: "From a first page to a deployed app, with the reasoning behind each choice." },
-  "/benchmarks": { title: "Benchmarks, biases up front", sub: "Every scenario, including the ones borgo does not win." },
+  "/new-in-2": { title: "New in 2.0", sub: "An engine of our own, and what it makes possible. Most of it can be tried on the page." },
+  "/intarsio": { title: "Intarsio, step by step", sub: "How borgo draws a finished page and sets the live pieces into it." },
+  "/benchmarks": { title: "Benchmarks, biases up front", sub: "Every scenario and every row, whoever wins it." },
   "/changelog": { title: "Every release", sub: "What changed in each version of borgo, and why." },
   "/showcase": { title: "Built with borgo", sub: "piazza: a whole team chat, on one small server." },
   "/privacy": { title: "Privacy", sub: "No cookie to read, a visit count that keeps no IP address, and an access log kept for a month." },

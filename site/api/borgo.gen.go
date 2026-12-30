@@ -7,5 +7,6 @@ func init() {
 	borgo.ExpectMounted("site")
 	borgo.Handle("GET /api/pulse", Pulse)
 	borgo.Handle("GET /api/status", GetStatus)
+	borgo.Handle("POST /api/fit", Fit)
 	borgo.Handle("POST /api/greet", Greet)
 }

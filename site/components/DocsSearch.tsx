@@ -1,3 +1,5 @@
+"use client";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -23,7 +25,7 @@ const score = (e: Entry, words: string[]) => {
 
 // Find a page or a section of the docs by a few letters. The index is one
 // file of the build, fetched the first time the field is opened and not before.
-export default function Search({ index: file }: { index: string }) {
+export function DocsSearch({ index: file }: { index: string }) {
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState<Entry[] | null>(null);
   const [q, setQ] = useState("");
@@ -84,7 +86,7 @@ export default function Search({ index: file }: { index: string }) {
 
   return (
     <>
-      <button type="button" className="search-open" onClick={() => setOpen(true)} aria-haspopup="dialog">
+      <button type="button" className="search-open" data-live-piece="" onClick={() => setOpen(true)} aria-haspopup="dialog">
         <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
           <circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
           <path d="m13 13 4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />

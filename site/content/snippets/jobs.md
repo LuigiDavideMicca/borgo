@@ -1,9 +1,14 @@
 ---
-title: Background jobs
+title: A job that waits for another
 ---
 
 ```go
-// every night at three
-borgo.Cron("0 3 * * *",
-  "report", send)
+queue.EnqueueGraph(ctx, tx,
+  []jobs.Step{
+  {Name: "resize", Kind: "resize",
+    Key: id},
+  {Name: "publish", Kind: "publish",
+    Key: id,
+    After: []string{"resize"}},
+})
 ```

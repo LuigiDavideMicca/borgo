@@ -1,3 +1,5 @@
+"use client";
+
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "borgo-framework";
 
@@ -5,7 +7,7 @@ type Answer = { status: number; body: unknown };
 
 // A form whose rules live in Go. The page knows nothing about them: it sends
 // what was typed, and shows each field what the server said of it.
-export default function Gate() {
+export function Gate() {
   const [name, setName] = useState("");
   const [from, setFrom] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -51,7 +53,7 @@ export default function Gate() {
 
   const ok = answer?.status === 200;
   return (
-    <div className="gate">
+    <div className="gate" data-live-piece="">
       <form ref={form} onSubmit={knock} noValidate className="gate-form">
         <label>
           <span>Your name</span>

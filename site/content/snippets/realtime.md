@@ -1,9 +1,14 @@
 ---
-title: Realtime
+title: A topic that is kept
 ---
 
 ```go
-// everybody there has it
-borgo.Push("room:7",
-  "message", msg)
+borgo.Keep("room:*",
+  borgo.KeepOptions{
+    Events: 256, For: time.Hour})
+```
+
+```tsx
+subscribe("room:7", show,
+  { resume: true });
 ```

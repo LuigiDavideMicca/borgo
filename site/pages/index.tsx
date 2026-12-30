@@ -1,26 +1,33 @@
 import type { ReactNode } from "react";
 import type { Head, HeadContext, LoaderContext } from "borgo-framework";
-import { content, href, Image, Island } from "borgo-framework";
+import { content, href, Image } from "borgo-framework";
 import piazzaShot from "@/images/showcase/piazza-front.png";
+import { Gate } from "@/components/Gate";
+import { Pulse } from "@/components/Pulse";
 import { BuildingOf, HOUSES, LastHill, LIVE, Plan, Scene } from "@/components/Scene";
+import { Snippet } from "@/components/Snippet";
 import { Team } from "@/components/Team";
 import { PLACES } from "@/components/walls";
-import { EMPTY_PAGE_SLOWER, ENGINE, HOMES, HOMES_DAY, STATIC_FILES } from "@/lib/figures";
+import { EMPTY_PAGE_SLOWER, ENGINE, HOMES, HOMES_DAY } from "@/lib/figures";
 import { version } from "@/lib/version";
 import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SPONSOR, doc, seo } from "@/lib/site";
 
 // A server page, drawn by Intarsio (package.json): the browser is sent it
 // finished, and code for the pieces that move alone. There are four of them,
-// a "use client" component and three islands, and the village at the top has
-// one yellow house for each (LIVE, in components/Scene.tsx).
+// three "use client" components and the form of the colours, and the village at
+// the top has one yellow house for each (LIVE, in components/Scene.tsx).
 export const hydrate = false;
 // drawn once and shared for half a minute: the figures under "Follow a
-// request" are a few seconds old on arrival, and their island brings them up to the second
+// request" are a few seconds old on arrival, and the component brings them up to the second
 export const revalidate = 30;
 
 export async function loader({ api }: LoaderContext) {
   const status = await api("GET /api/status");
-  return { status };
+  // the newest run of the benchmarks: how the quickest server of a static file stands to borgo
+  const files = content.getCollection("bench")[0]?.data.scenarios.find((s) => s.id === "static-asset")?.rows;
+  const own = files?.find((r) => r.app === "borgo");
+  const best = files?.[0];
+  return { status, files: own && best && best !== own ? { name: best.label, times: Math.round((best.median / own.median) * 10) / 10 } : null };
 }
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
@@ -65,22 +72,6 @@ const Out = ({ to, children }: { to: string; children: ReactNode }) => (
   </a>
 );
 
-/** a block of content/snippets, coloured by the build */
-const Snippet = ({ id, copy }: { id: string; copy?: boolean }) => {
-  const html = content.getEntry("snippets", id)?.html;
-  if (!html) throw new Error(`content/snippets/${id}.md is not there`);
-  return (
-    <div className="snip" data-copy-root={copy ? "" : undefined}>
-      <div dangerouslySetInnerHTML={{ __html: html }} />
-      {copy && (
-        <button type="button" className="copy" data-copy="">
-          <span data-copy-label="">Copy</span>
-        </button>
-      )}
-    </div>
-  );
-};
-
 const STORIES: Array<{ title: string; steps: Array<[where: string, what: ReactNode]> }> = [
   {
     title: "A page nobody has asked for yet",
@@ -116,7 +107,7 @@ const NOT: Array<[need: string, say: ReactNode]> = [
   ["You want users and roles decided for you.", "Cookies, hashing, sign-in and CSRF are provided. The user store, and who may do what, stay in your hands."],
 ];
 
-export default function Home({ status }: Props) {
+export default function Home({ status, files }: Props) {
   return (
     <main className="home">
       <section className="hero" aria-labelledby="home-h">
@@ -205,8 +196,8 @@ export default function Home({ status }: Props) {
             </li>
           </ul>
           <p className="more">
-            Intarsio is new in 2.0 and stays off until you ask for it, with one line in <code>package.json</code>.{" "}
-            <a href={doc("intarsio")}>How Intarsio works</a>
+            Intarsio is new in 2.0. A new app begins with it unless you say no; an app you have turns it on with one line of <code>package.json</code>.{" "}
+            <a href={href("/intarsio")}>How Intarsio works</a>
           </p>
         </div>
       </section>
@@ -250,13 +241,13 @@ export default function Home({ status }: Props) {
                   <noscript>
                     <p>The form needs JavaScript, because its answer is JSON.</p>
                   </noscript>
-                  <Island name="Gate" client="visible" />
+                  <Gate />
                 </div>
               )}
             </div>
           ))}
           <div className="follow-live">
-            <Island name="Pulse" client="visible" props={{ borgo: status.borgo, go: status.go, here: status.here, up: status.up }} />
+            <Pulse borgo={status.borgo} go={status.go} here={status.here} up={status.up} />
           </div>
         </div>
       </section>
@@ -268,6 +259,7 @@ export default function Home({ status }: Props) {
             <i lang="it">Borgo</i> is Italian for a small walled village, with all it needs inside. An app needs eight places.
           </p>
           <p className="walls-new" id="new-h">
+            <a href={href("/new-in-2")}>What is new in 2.0</a>
             <a href={href("/changelog")}>What changed in each release</a>
             <a href={href("/docs")}>All the documentation</a>
           </p>
@@ -343,9 +335,11 @@ export default function Home({ status }: Props) {
         <div className="slower">
           <h3>Where borgo is slower, or heavier</h3>
           <ul>
-            <li>
-              <b>Static files.</b> Elysia serves {STATIC_FILES} a second in <a href={href("/benchmarks")}>our own runs</a>.
-            </li>
+            {files && (
+              <li>
+                <b>Static files.</b> {files.name} serves {files.times} times as many a second in <a href={href("/benchmarks")}>our own runs</a>.
+              </li>
+            )}
             <li>
               <b>An empty page with one API call.</b> With 8 visitors at once, 2.0 serves about {EMPTY_PAGE_SLOWER}% fewer pages a second than 1.7.
             </li>
@@ -354,8 +348,8 @@ export default function Home({ status }: Props) {
             </li>
           </ul>
           <p>
-            How borgo stands beside Next.js, Astro, Hono, Elysia and others is on the benchmarks page: every scenario, the version and the date of each run, and the
-            rows borgo loses. <a href={href("/benchmarks")}>See the benchmarks</a>
+            How borgo stands beside Next.js, Astro, Hono, Elysia and others is on the benchmarks page: every scenario, the version and the date of each run, and
+            every row, whoever wins it. <a href={href("/benchmarks")}>See the benchmarks</a>
           </p>
         </div>
       </section>
@@ -455,6 +449,8 @@ export default function Home({ status }: Props) {
   );
 }
 
+// TODO API-IN-COMPONENT: once api() works in any server component, import it here
+// and drop the second argument, which today only keep() and live() give.
 // The example of the API's place: a field renamed in Go, and the page that
 // read the old name. A checkbox and :has() in style.scss, and no script.
 function Rename() {
@@ -467,10 +463,15 @@ function Rename() {
           <span className="was">Title string `json:"title"`</span>
           <span className="now">Headline string `json:"headline"`</span>
           {"\n"}
-          <span className="hljs-comment">// pages/note.tsx</span>
-          {"\n"}&lt;h1&gt;{"{"}
+          <span className="hljs-comment">// a kept component</span>
+          {"\n"}async ({"{ id }, { api }"}) =&gt; {"{"}
+          {"\n  "}const note = await api(
+          {"\n    "}"GET /api/notes/{"{id}"}",
+          {"\n    "}{"{ params: { id } }"});
+          {"\n  "}return &lt;h1&gt;{"{"}
           <span className="read">note.title</span>
-          {"}"}&lt;/h1&gt;
+          {"}"}&lt;/h1&gt;;
+          {"\n}"}
         </code>
       </pre>
       <label>

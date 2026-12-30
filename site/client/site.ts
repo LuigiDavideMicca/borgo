@@ -141,8 +141,8 @@ function weigh() {
       line.textContent = "Your browser does not say what this page weighed.";
       return;
     }
-    // an island, a "use client" component of a server page, or the colours
-    const live = doc.querySelectorAll("[data-borgo-island]").length + doc.querySelectorAll("[data-live-piece]").length;
+    // each says so: a "use client" component, or the form of the colours
+    const live = doc.querySelectorAll("[data-live-piece]").length;
     const pieces = live === 0 ? "No piece of it runs in your browser" : live === 1 ? "One piece of it runs in your browser" : `${live} pieces of it run in your browser`;
     const had = sent < all * 0.9 ? ` Your browser already had ${sent < 1000 ? "nearly all" : kB(all - sent)} of it.` : "";
     line.textContent = `This page weighs ${kB(all)}, ${kB(code)} of it code. ${pieces}.${had}`;

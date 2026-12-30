@@ -5,7 +5,7 @@ import { cypress, disc, facets, footprint, grain, hill, piece, seeded, town, typ
 // "inside the walls", the hill the home ends on. Each is made once, when this
 // module loads on the server, and is text from then on.
 
-const Cut = ({ html, box, className, label, fit }: { html: string; box: string; className: string; label?: string; fit?: string }) => (
+export const Cut = ({ html, box, className, label, fit }: { html: string; box: string; className: string; label?: string; fit?: string }) => (
   <svg
     className={`cut ${className}`}
     viewBox={box}
