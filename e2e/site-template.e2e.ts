@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { appendFileSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,13 +39,20 @@ test.beforeAll(async () => {
   run(["bun", "install"], app);
   run(["go", "mod", "tidy"], app);
   run(["bun", "run", "build"], app);
+  // the listener between the two halves takes a free port: a fixed one may be another program's
+  const apiPort = await new Promise<number>((done) => {
+    const probe = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => done(port));
+    });
+  });
   const log = openSync(join(work, "server.log"), "a");
   server = spawn("bun", ["run", "start"], {
     cwd: app,
     shell: process.platform === "win32",
     stdio: ["ignore", log, log],
     // loopback only, high ports of its own; BORGO_ORIGIN from the scaffold's .env
-    env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: "3470", API_PORT: "3971" },
+    env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: "3470", API_PORT: String(apiPort) },
   });
   const deadline = Date.now() + 120_000;
   for (;;) {

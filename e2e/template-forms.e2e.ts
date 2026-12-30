@@ -89,6 +89,8 @@ test("an accepted form is empty again with the keyboard where it was, and a refu
   const send = page.getByRole("button", { name: "Add" });
   const [title, details] = [page.getByRole("textbox", { name: "Title" }), page.getByRole("textbox", { name: "Details" })];
   await page.goto(`${bases.full}/`);
+  // the page is alive: before that a press is a document, and a refused one comes back empty
+  await expect(page.locator('input[name="in-place"]')).toHaveCount(1);
   await expect(async () => {
     await details.fill("kept");
     await send.click();
