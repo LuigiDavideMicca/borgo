@@ -708,13 +708,44 @@ One limit worth stating: an action that returns its **own HTML document** (rathe
 
 An action that redirects to its own page has the page's data read again, and the form stays on screen with what was typed in it. Without JavaScript the same redirect is a new document, with an empty form. borgo does not empty it by itself: a form of settings should go on showing what was saved, a `<select>` would jump back to its first value, and some forms are sent again on purpose.
 
-To empty one, give its fields a `key` that changes when the post was accepted - the id of the newest row does - and React makes them anew:
+To empty one, have the action give back what it took, and empty the fields that still hold it. The `full` template has this in `lib/emptied.tsx`:
 
-```tsx no-check
-<input key={`title${tasks[0]?.id}`} name="title" />
+```tsx
+import { useEffect, useRef } from "react";
+import { useHydrated } from "borgo-framework";
+
+export function Emptied({ sent }: { sent?: Record<string, string> }) {
+  const mark = useRef<HTMLInputElement>(null);
+  const hydrated = useHydrated();
+  useEffect(() => {
+    for (const [name, text] of Object.entries(sent ?? {})) {
+      const field = mark.current?.form?.elements.namedItem(name);
+      if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value === text.replaceAll("\r\n", "\n")) field.value = "";
+    }
+  }, [sent]);
+  return hydrated ? <input type="hidden" name="in-place" value="yes" ref={mark} /> : null;
+}
 ```
 
-A refused post changes no row, so the key and the text stay. Leave the key off the button, which then keeps the keyboard's focus. A second press before the answer sends the form a second time: [`useActionPending`](#a-form-that-is-on-its-way) says when to disable the button.
+```tsx no-check
+// in the action, once the note is saved
+const sent = { title: String(form.get("title") ?? "") };
+return form.has("in-place") ? { added: sent } : redirect("/notes");
+
+// in the page
+<form method="post">
+  <CsrfField />
+  <Emptied sent={actionData?.added} />
+  <input name="title" />
+  <button>Add</button>
+</form>
+```
+
+It happens on this form's own success and on nothing else: a refused post gives back an `error` and no text, a post with no answer gives back nothing, and a field in which somebody went on writing while the answer was on its way no longer holds what was sent. The fields are the same ones, so the keyboard stays where it was. The hidden field is there only once the page is alive, so without JavaScript the answer is the redirect, and a reload adds nothing twice.
+
+Two shorter ways lose text. A `key` on the field made of the newest row's id gives an empty field whenever that row changes: when somebody else adds one, or when it is deleted. `form.reset()` after the answer also takes away what was typed in the meantime.
+
+A second press before the answer sends the form a second time: [`useActionPending`](#a-form-that-is-on-its-way) says when to disable the button.
 
 ### Named actions
 

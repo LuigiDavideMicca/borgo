@@ -103,6 +103,76 @@ test("an accepted form is empty again with the keyboard where it was, and a refu
   await expect(send).toBeFocused();
 });
 
+test("text is taken from the notes form by its own success alone: not by a note that is deleted, one of another tab, or a slow answer", async ({ page, context }) => {
+  const [title, details] = [page.getByRole("textbox", { name: "Title" }), page.getByRole("textbox", { name: "Details" })];
+  const send = page.getByRole("button", { name: "Add" });
+  const items = page.locator(".notes li span");
+  const refused = async (kept: string) => {
+    await send.click();
+    await expect(page.getByRole("alert")).toBeFocused();
+    await expect(details).toHaveValue(kept);
+  };
+  await page.goto(`${bases.full}/`, { waitUntil: "load" });
+  await expect(page.locator('input[name="in-place"]')).toHaveCount(1);
+  // Enter in a field: it is emptied, and the next note is written where the keyboard is
+  for (const name of ["by enter", "and another"]) {
+    await title.focus();
+    await page.keyboard.type(name);
+    await page.keyboard.press("Enter");
+    await expect(items.first()).toHaveText(name);
+    await expect(title).toHaveValue("");
+    await expect(title).toBeFocused();
+  }
+  // the newest note goes, and then a post is refused
+  await page.locator(".notes li").first().getByRole("button").click();
+  await expect(items.first()).toHaveText("by enter");
+  await details.fill("a long text typed by hand");
+  await refused("a long text typed by hand");
+  // another tab adds one, and then a post is refused
+  const other = await context.newPage();
+  await other.goto(`${bases.full}/`);
+  await expect(other.locator('input[name="in-place"]')).toHaveCount(1);
+  await other.getByRole("textbox", { name: "Title" }).fill("of the other tab");
+  await other.getByRole("button", { name: "Add" }).click();
+  await expect(items.first()).toHaveText("of the other tab");
+  await other.close();
+  await refused("a long text typed by hand");
+  // what is typed while the answer is on its way is not what was sent
+  let answer = () => {};
+  const held = new Promise<void>((go) => void (answer = go));
+  await page.route("**/*", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await title.fill("slow");
+  await send.click();
+  await title.fill("the next one");
+  answer();
+  await expect(items.first()).toHaveText("slow");
+  await expect(details).toHaveValue("");
+  await expect(title).toHaveValue("the next one");
+  // no answer at all: nothing was accepted
+  await page.unroute("**/*");
+  await page.route("**/*", (route) => (route.request().method() === "POST" ? route.abort() : route.continue()));
+  await send.click();
+  await expect(page.getByText("no answer from the server")).toBeVisible();
+  await expect(title).toHaveValue("the next one");
+});
+
+test.describe("an accepted note with no javascript", () => {
+  test.use({ javaScriptEnabled: false });
+  test("is a redirect: the form is empty, and a reload adds nothing", async ({ page }) => {
+    await page.goto(`${bases.full}/`);
+    await page.getByRole("textbox", { name: "Title" }).fill("plain");
+    await page.getByRole("button", { name: "Add" }).click();
+    const plain = page.locator(".notes li span", { hasText: "plain" });
+    await expect(plain).toHaveCount(1);
+    await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("");
+    await page.reload();
+    await expect(plain).toHaveCount(1);
+  });
+});
+
 test("the base template shows what Go publishes as it was written, and its greeting is read out", async ({ page }) => {
   await page.goto(`${bases.base}/live`);
   await expect(page.locator(".hint")).toHaveText(/^Go api up for (\d+m)?\d+s$/);
