@@ -483,14 +483,21 @@ export function interceptFor(
 //   dropped. Each layout once, outermost first, the ones the two pages share
 //   where they are, the others before the target's own;
 // - the layouts of the page being left are told the params of the address
-//   being left (`left`), which is what they were written against;
+//   being left (`left`) and its address in the request (`leftAt`), which is
+//   what they were written against: the request of that page as a visit makes
+//   it, a GET with this request's headers, no body and no query - the browser
+//   says the path it leaves and no more;
+// - a layout the two pages share is asked once, for the target. One that read
+//   the request or the params may have a rule about either address, and is
+//   asked for the one being left as well: a rule by address in the root layout
+//   is over the folder the interceptor is in like any other;
 // - then the page's guard, and the page's loader: it gives the props, or -
 //   when the interceptor has a loader of its own - is a gate before that one.
 //
 // The gates run one after the other, as guards do: a layout's loader is not
 // started beside the others here, because a loader under a gate that refuses
 // must not have run
-export function interceptedRoute(target: Route, hit: Intercept, origin?: Route, left: RouteParamValues = {}): Route {
+export function interceptedRoute(target: Route, hit: Intercept, origin?: Route, left: RouteParamValues = {}, leftAt?: string): Route {
   const above = origin?.layouts.slice(0, hit.layout + 1) ?? [];
   let shared = 0;
   while (shared < above.length && above[shared] === target.layouts[shared]) shared++;
@@ -499,17 +506,45 @@ export function interceptedRoute(target: Route, hit: Intercept, origin?: Route, 
     const gate = gateOf(layout, target.file, params);
     return (gate ? { ...rest, guard: gate } : rest) as LayoutModule;
   };
+  const both = (layout: LayoutModule): LayoutModule => {
+    const one = gated(layout);
+    const gate = one.guard as Guard<RouteParamValues> | undefined;
+    if (!gate || !leftAt) return one;
+    const asLeft = gateOf(layout, target.file, left, leftAt)!;
+    return {
+      ...one,
+      guard: async (given: GuardContext<RouteParamValues>) => {
+        let read = false;
+        const noted = Object.defineProperties({}, Object.getOwnPropertyDescriptors(given)) as GuardContext<RouteParamValues>;
+        for (const name of ["request", "params"] as const) {
+          Object.defineProperty(noted, name, {
+            enumerable: true,
+            configurable: true,
+            get: () => ((read = true), given[name]),
+            // one that puts its own there does so for itself, as on any page
+            set(this: object, value: unknown) {
+              Object.defineProperty(this, name, { enumerable: true, configurable: true, writable: true, value });
+            },
+          });
+        }
+        const said = await gate(noted);
+        if (said instanceof Response || !read) return said;
+        const again = await asLeft(given);
+        return again instanceof Response ? again : said;
+      },
+    } as LayoutModule;
+  };
   const own = hit.module.loader;
   const page = own ? gateOf(target.module, target.file) : target.module.guard;
   return {
     ...target,
     module: { ...target.module, guard: page as PageModule["guard"], ...(own ? { loader: own as PageModule["loader"] } : {}) },
     layouts: [
-      ...target.layouts.slice(0, shared).map((layout) => gated(layout)),
+      ...target.layouts.slice(0, shared).map(both),
       ...above
         .slice(shared)
         .filter((layout) => layout.guard != null || layout.loader)
-        .map((layout) => ({ default: layout.default, guard: gateOf(layout, target.file, left) }) as LayoutModule),
+        .map((layout) => ({ default: layout.default, guard: gateOf(layout, target.file, left, leftAt) }) as LayoutModule),
       ...target.layouts.slice(shared).map((layout) => gated(layout)),
     ],
     slots: undefined,
@@ -524,13 +559,21 @@ function gateOf(
   module: { guard?: unknown; loader?: (ctx: any) => unknown },
   file: string,
   params?: RouteParamValues,
+  // the address these params are of: what request.url says beside them
+  at?: string,
 ): Guard<RouteParamValues> | undefined {
   const { guard, loader } = module;
   if ((guard === undefined || guard === null) && !loader) return undefined;
+  const leaving = (request: Request, path: string) => {
+    const url = new URL(request.url);
+    url.pathname = path;
+    url.search = "";
+    return new Request(url, { headers: request.headers, signal: request.signal });
+  };
   const withOwn = (ctx: GuardContext<RouteParamValues>, change: Partial<GuardContext<RouteParamValues>>) =>
     Object.defineProperties(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), Object.getOwnPropertyDescriptors(change)) as GuardContext<RouteParamValues>;
   return async (given) => {
-    const ctx = params ? withOwn(given, { params: { ...params } }) : given;
+    const ctx = params ? withOwn(given, { params: { ...params }, ...(at ? { request: leaving(given.request, at) } : {}) }) : given;
     let said: unknown;
     if (guard !== undefined && guard !== null) {
       if (typeof guard !== "function") throw new Error(`the guard export of pages/${file}, or of a layout above it, must be a function [BORGO_E4008]`);
@@ -583,7 +626,12 @@ function ownProps(loaded: Loaded | null | undefined): Loaded {
 // getter, and reading country on a shared render is what warns
 const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => {
   const own = Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as LoaderContext<RouteParamValues>;
-  own.params = Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+  const copy = () => Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+  // where it is noted whether a loader reads them (interceptedRoute), they are copied when it does
+  if (Object.getOwnPropertyDescriptor(own, "params")?.get) {
+    let mine: RouteParamValues | undefined;
+    Object.defineProperty(own, "params", { enumerable: true, configurable: true, get: () => (mine ??= copy()), set: (value: RouteParamValues) => void (mine = value) });
+  } else own.params = copy();
   return own;
 };
 

@@ -1,0 +1,76 @@
+// An interceptor is code of the folder of the page being left, and a rule over
+// that folder may be written on `request.url` as on `url` or `params`: the
+// request it is given says the address being left, whoever asks and by whichever
+// door - the props a hydrated page fetches, or a navigation by data.
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { join } from "node:path";
+import { readNavigation } from "../src/navigation-build";
+import { builtApp, servable, type Served } from "./built-app";
+
+setDefaultTimeout(60_000);
+
+const SERVER = "export const hydrate = false;\n";
+const LAYOUT = "export default ({ children, modal }: any) => <section>{children}{modal}</section>;\n";
+// the one rule, as it is written in three places: an address under /<area> is for whoever has the cookie
+const rule = (area: string) => `new URL(request.url).pathname.split("/")[1] === "${area}" && !(request.headers.get("cookie") ?? "").includes("who=ada")`;
+const AREAS = ["mw", "lay", "root"];
+
+const area = (name: string, layout: string): Record<string, string> => ({
+  [`pages/${name}/_layout.tsx`]: `import { redirect } from "borgo-framework";\n${layout}${LAYOUT}`,
+  [`pages/${name}/(@modal)/default.tsx`]: "export default () => null;\n",
+  [`pages/${name}/index.tsx`]: "export default () => <main>hydrated</main>;\n",
+  [`pages/${name}/server.tsx`]: `${SERVER}export default () => <main>server</main>;\n`,
+  [`pages/${name}/(@modal)/(..)doc/[id].tsx`]: `export const loader = ({ params }: any) => (console.log("RAN ${name} doc"), { word: "over-${name}-" + params.id });\nexport default ({ word }: any) => <dialog open>{word}</dialog>;\n`,
+  [`pages/${name}/(@modal)/(..)sheet/[id].tsx`]: `export const loader = ({ params }: any) => (console.log("RAN ${name} sheet"), { word: "over-${name}-" + params.id });\nexport default ({ word }: any) => <dialog open>{word}</dialog>;\n`,
+});
+
+const app = builtApp("intercept-left", {
+  "index.html": `<!DOCTYPE html><html lang="en"><head><title>left</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
+  "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "interceptleft/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
+  "api/api.go": `package api\n\nimport (\n\t"net/http"\n\n\t"github.com/LuigiDavideMicca/borgo/v2"\n)\n\n//borgo:route GET /api/x\nfunc x(w http.ResponseWriter, r *http.Request) { borgo.JSON(w, http.StatusOK, true) }\n`,
+  "middleware.ts": `import { next, redirect } from "borgo-framework";\nexport const middleware = (request: Request) => (${rule("mw")} ? redirect("/login") : next());\n`,
+  "pages/_layout.tsx": `import { redirect } from "borgo-framework";\nexport const guard = ({ request }: any) => (${rule("root")} ? redirect("/login") : undefined);\nexport default ({ children }: any) => <div>{children}</div>;\n`,
+  "pages/index.tsx": "export default () => <main>home</main>;\n",
+  "pages/login.tsx": "export default () => <main>login</main>;\n",
+  "pages/doc/[id].tsx": `export const loader = () => ({ word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/sheet/[id].tsx": `${SERVER}export const loader = () => ({ word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  ...area("mw", ""),
+  ...area("lay", `export const guard = ({ request }: any) => (${rule("lay")} ? redirect("/login") : undefined);\n`),
+  ...area("root", ""),
+}, { BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" });
+
+describe.skipIf(!servable)("a rule on request.url over the page being left", () => {
+  let at: Served;
+  let build = "";
+  beforeAll(async () => {
+    await app.make();
+    at = await app.serve();
+    build = readNavigation(join(app.dir, ".borgo"))!.build;
+  }, 300_000);
+  afterAll(() => app.clean(), 60_000);
+
+  const ran = async (ask: () => Promise<{ text: string }>) => {
+    const before = at.said.length;
+    const { text } = await ask();
+    await Bun.sleep(80);
+    return { text, ran: at.said.slice(before).match(/RAN \w+ \w+/g) ?? [] };
+  };
+  const props = (from: string, cookie: string) => ran(() => at.get(`/doc/7?__borgo=props&__borgo_from=${encodeURIComponent(from)}`, cookie));
+  const nav = (from: string, cookie: string) => ran(() => at.get(`/sheet/7?__borgo=nav&__borgo_build=${build}&__borgo_from=${encodeURIComponent(from)}`, cookie, { headers: { "X-Borgo-Nav": "1" } }));
+
+  for (const name of AREAS) {
+    test(`${{ mw: "in middleware.ts", lay: "in the guard of its layout", root: "in the guard of a layout both pages have" }[name]}: a stranger's request runs no interceptor, by either door and in any spelling`, async () => {
+      for (const page of ["", "/server", "/", "/server/", "/%73erver", "?x=1", "/server#a"]) {
+        for (const door of [props, nav]) {
+          const { text, ran } = await door(`/${name}${page}`, "");
+          expect({ door: door.name, page, ran, over: text.includes("over-") }).toEqual({ door: door.name, page, ran: [], over: false });
+        }
+      }
+      // whoever may be there is shown it
+      const own = await props(`/${name}`, "who=ada");
+      expect({ ran: own.ran, props: JSON.parse(own.text).props }).toEqual({ ran: [`RAN ${name} doc`], props: { word: `over-${name}-7` } });
+      const lines = await nav(`/${name}/server`, "who=ada");
+      expect({ ran: lines.ran, over: lines.text.includes(`over-${name}-7`) }).toEqual({ ran: [`RAN ${name} sheet`], over: true });
+    });
+  }
+});

@@ -1760,7 +1760,7 @@ export async function serve({
       ) {
         hit = null;
       }
-      return hit && { hit, route: interceptedRoute(matched.route, hit, left!.route, left!.params), origin: left!.route };
+      return hit && { hit, route: interceptedRoute(matched.route, hit, left!.route, left!.params, leftAt), origin: left!.route };
     };
     const parts = partsAsked.get(req);
     if (parts) return answerParts(req, matched.route, matched.params, parts);

@@ -293,7 +293,10 @@ export async function leftOpen(
   const at = new URL(w.url.href);
   at.pathname = left;
   at.search = "";
-  const decision = await decidePage(w.mw, w.request, at, w.facts);
+  // the request says the address being left too: a rule may read request.url.
+  // It is that page's visit - a GET with this request's headers - and has no
+  // body and no query, since the browser says the path it leaves and no more
+  const decision = await decidePage(w.mw, new Request(at, { headers: w.request.headers, signal: w.request.signal }), at, w.facts);
   if (decision.kind === "respond") {
     void decision.response.body?.cancel().catch(() => {});
     return false;
