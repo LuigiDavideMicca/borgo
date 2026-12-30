@@ -102,7 +102,14 @@ func (c *clientCap) takeUpTo(r *http.Request, max int64) (func(), bool) {
 		return func() {}, true
 	}
 	// ByClient: the address ClientIP gives, an IPv6 /64 as one
-	key := ByClient(r)
+	return c.takeKey(ByClient(r), max)
+}
+
+// takeKey is takeUpTo for a client whose request may be over: by its ByClient
+func (c *clientCap) takeKey(key string, max int64) (func(), bool) {
+	if max <= 0 {
+		return func() {}, true
+	}
 	c.mu.Lock()
 	if c.held[key] >= max {
 		c.mu.Unlock()

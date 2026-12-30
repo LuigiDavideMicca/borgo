@@ -337,6 +337,7 @@ untrustedForwarded                shared  what is logged, bounded by address or 
 wsCommittedSaid                   shared  what is logged, bounded by address or by time
 wsRefusals                        shared  what is logged, bounded by address or by time
 cron:entry.holder                 shared  which instance runs a cron
+flightMeta.clients                tenant  as isr.inflight, which it is an entry of; addresses, as clientCap.held
 flightMeta.err                    tenant  as isr.inflight, which it is an entry of
 flightMeta.tags                   tenant  as isr.inflight, which it is an entry of
 isr.notedAge                      tenant  by cache key

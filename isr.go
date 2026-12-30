@@ -1442,6 +1442,11 @@ type flightMeta struct {
 	done   chan struct{}
 	result *cachedPage
 	err    error
+	// who it is made for, by ByClient, until it has its place in the share of
+	// one of them; and how many requests wait for it now
+	clients map[string]bool
+	placed  bool
+	waiting int
 }
 
 type isrRefusal struct {
@@ -1530,6 +1535,9 @@ type isr struct {
 	// is asked for, and how long they may take: set by newFrontHandler
 	parts     func(w http.ResponseWriter, r *http.Request)
 	partsWait time.Duration
+	// one client's share of the render places, which a page's own render is
+	// counted against too: set by newFrontHandler. Nil without one
+	share *clientCap
 }
 
 func newIsr(render sharedRenderer, persist *isrPersist, logf func(string)) *isr {
@@ -1716,12 +1724,16 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 		return i.answer(w, r, key, policy, entry, "stale")
 	}
 	flight := i.regenerate(key, r, policy, false)
+	flight.waiting++
 	i.mu.Unlock()
 	select {
 	case <-flight.done:
 	case <-r.Context().Done():
 		// the visitor left: the render goes on for the next one, and nobody
 		// is here to wait for it
+		i.mu.Lock()
+		flight.waiting--
+		i.mu.Unlock()
 		w.WriteHeader(statusClientClosed)
 		return isrServed
 	}
@@ -1763,6 +1775,59 @@ func (i *isr) answer(w http.ResponseWriter, r *http.Request, key string, policy 
 	return isrServed
 }
 
+// joined says that r's client is one the flight's copy is made for, until the
+// flight has its place. Called with the lock held
+func (i *isr) joined(meta *flightMeta, r *http.Request) {
+	if i.share == nil || meta.placed {
+		return
+	}
+	if meta.clients == nil {
+		meta.clients = map[string]bool{}
+	}
+	meta.clients[ByClient(r)] = true
+}
+
+// how long a copy waits for its client's share of the renders, and how often it looks
+const (
+	shareWait = time.Second
+	shareLook = 20 * time.Millisecond
+)
+
+// renderFor draws the copy within the share of a client it is for. The render
+// outlives the request that began it - the copy is for whoever comes next - so
+// its place is counted for as long as it runs, and not until the client hangs
+// up: one that asked for many addresses and left at once held every place there
+// is. Any client that waits for the copy will do: many may, and the first of
+// them being at its share is no reason to refuse the others. With nobody left
+// waiting there is nothing to wait for, but in the background, where the copy
+// that is there serves meanwhile
+func (i *isr) renderFor(meta *flightMeta, background bool, anon *http.Request) (int, http.Header, string, error) {
+	if i.share == nil {
+		return i.render(anon)
+	}
+	take := func() (release func(), waited bool) {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		for client := range meta.clients {
+			if release, ok := i.share.takeKey(client, i.share.max.Load()); ok {
+				meta.placed, meta.clients = true, nil
+				return release, true
+			}
+		}
+		return nil, meta.waiting > 0
+	}
+	for began := time.Now(); ; time.Sleep(shareLook) {
+		release, waited := take()
+		if release != nil {
+			defer release()
+			return i.render(anon)
+		}
+		if time.Since(began) >= shareWait || !(waited || background) {
+			return 0, nil, "", errRendersBusy
+		}
+	}
+}
+
 // regenerate is single-flight per key; called with the lock held. In the
 // background (stale) nobody waits for the result; a regeneration that fails
 // leaves the last good copy serving, said once.
@@ -1775,6 +1840,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// this phase). The flight's own waiters are a different case and keep it -
 	// their request was already in flight when the drop landed.
 	if running := i.inflight[key]; running != nil && !running.doomed {
+		i.joined(running, r)
 		return running
 	}
 	// registered before the render starts: an invalidation arriving while
@@ -1783,6 +1849,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	of := tenant.From(r.Context())
 	meta := &flightMeta{tags: policy.tags, done: make(chan struct{}), doomed: staleTenant(of)}
 	i.inflight[key] = meta
+	i.joined(meta, r)
 	anon := anonymised(r)
 	// rendered with the query the copy is keyed on, and no other: a parameter
 	// that is not in the key must not be able to change what everybody gets
@@ -1865,7 +1932,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 		}()
 		began := purges.stated()
-		status, header, html, err := i.render(anon)
+		status, header, html, err := i.renderFor(meta, background, anon)
 		// the copy is judged, compressed and put together before the lock,
 		// which every hit of every page takes: a page of 200 kB held them all
 		// for as long as its gzip took
@@ -1923,7 +1990,9 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		}
 		if err != nil {
 			meta.err = err
-			if background {
+			// (no room for it now is no failure of the page's: the next visitor
+			// asks for it again, and a line that is written once is kept for one)
+			if background && !errors.Is(err, errRendersBusy) {
 				i.note("regen:"+noteScope(key, policy), noteLabel(key, policy)+": regeneration failed, serving the last good copy ("+logText(err.Error(), 300)+")")
 			}
 			// a cold page whose shared render failed: without a memory of it

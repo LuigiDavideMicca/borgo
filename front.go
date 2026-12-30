@@ -1395,6 +1395,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	self = f
 	if opts.isr != nil {
 		opts.isr.parts, opts.isr.partsWait = f.liveParts(newRenderGate(livePlaces(gate), wait)), timeout
+		opts.isr.share = f.renders
 		policies.onTable = opts.isr.newTable
 	}
 	// api/middleware.go in front of everything the front does not answer
