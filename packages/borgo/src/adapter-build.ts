@@ -447,7 +447,8 @@ export async function buildAdapterIslands(
     format: "esm",
     development: dev,
     minify: !dev,
-    define,
+    // (the server's: it says whole what the browser's bundle is brief about)
+    define: { ...define, "globalThis.__BORGO_BROWSER__": "false" },
     // a file an island imports is written by the browser's build: here it has the same address
     publicPath: "/assets/",
     naming: { asset: "[name]-[hash].[ext]" },

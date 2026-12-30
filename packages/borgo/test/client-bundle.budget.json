@@ -6,24 +6,24 @@
   },
   "recorded": {
     "page": {
-      "bytes": 25602,
-      "gzip": 10465
+      "bytes": 25594,
+      "gzip": 10483
     },
     "islands": {
       "bytes": 3669,
-      "gzip": 1752
+      "gzip": 1750
     },
     "slotted": {
-      "bytes": 28491,
-      "gzip": 11441
+      "bytes": 28483,
+      "gzip": 11438
     },
     "mutating": {
-      "bytes": 39332,
-      "gzip": 15810
+      "bytes": 39031,
+      "gzip": 15707
     },
     "navigating": {
-      "bytes": 27274,
-      "gzip": 10942
+      "bytes": 27266,
+      "gzip": 10940
     }
   },
   "reference": {

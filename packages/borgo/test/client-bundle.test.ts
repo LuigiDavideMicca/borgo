@@ -12,7 +12,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { buildDefine, mutationsDefine, slotsDefine } from "../src/build";
+import { buildDefine, imageRemoteDefine, mutationsDefine, slotsDefine } from "../src/build";
+import { usesDefine } from "../src/client-uses";
 import { navigationDefine } from "../src/navigation-build";
 import { tenantsDefine } from "../src/tenants-server";
 
@@ -93,7 +94,7 @@ beforeAll(async () => {
   writeFileSync(join(dir, "mutating.ts"), mutatingEntry);
   writeFileSync(join(dir, "navigating.ts"), pageEntry(false).replace("hydrateRoot }", "createRoot, hydrateRoot }").replace("mount({", "mount({ createRoot,"));
   // the build's own answers, for an app without slots and for one with them
-  const plain = { ...buildDefine(false, {}), ...slotsDefine(false), ...mutationsDefine(false), ...tenantsDefine(false), ...navigationDefine(false) };
+  const plain = { ...buildDefine(false, {}), ...slotsDefine(false), ...mutationsDefine(false), ...tenantsDefine(false), ...navigationDefine(false), ...usesDefine(false, dir), ...imageRemoteDefine(false) };
   const reactItself = ["react", "react-dom", "react-dom/client"];
   ships = await bundled(["page", "islands"], plain);
   own = {

@@ -1355,7 +1355,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       if (formsHeard) return;
       formsHeard = true;
     }
-    addEventListener(CHANGED, (event) => (event as CustomEvent<boolean>).detail || dropAhead());
+    addEventListener(CHANGED, (event) => {
+      if (globalThis.__BORGO_MUTATIONS__ === false || !(event as CustomEvent<boolean>).detail) dropAhead();
+    });
     document.addEventListener("submit", (event) => {
       const form = event.target as HTMLFormElement;
       if (nativePass === form) {

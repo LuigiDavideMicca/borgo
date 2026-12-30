@@ -372,6 +372,15 @@ declare global {
   var __BORGO_SLOTS__: boolean | undefined;
   // the same for an app that imports borgo-framework/mutation (build.ts, mutationsDefine)
   var __BORGO_MUTATIONS__: boolean | undefined;
+  // false where no source asks for a subscription's `resume` or calls resubscribe() (client-uses.ts, usesDefine)
+  var __BORGO_RESUME__: boolean | undefined;
+  // false where no <Image> is given art or focus (client-uses.ts, usesDefine)
+  var __BORGO_IMAGE_ART__: boolean | undefined;
+  // false where images.ts lists no other site (build.ts, imageRemoteDefine)
+  var __BORGO_IMAGE_REMOTE__: boolean | undefined;
+  // true in the browser's bundle of a production build (build.ts, buildDefine), where a message the server or the build
+  // says whole is its first words, and a branch for the server is not there
+  var __BORGO_BROWSER__: boolean | undefined;
   // true in the bundle of an app built with BORGO_NAVIGATION (navigation-build.ts, navigationDefine), and asked for as
   // `=== true`: everywhere else, where nothing substitutes it too, the code is not there
   var __BORGO_NAVIGATION__: boolean | undefined;

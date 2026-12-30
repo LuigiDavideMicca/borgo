@@ -247,10 +247,15 @@ export function resolveRemoteImages(value: unknown, at: string): ResolvedRemoteI
   return out;
 }
 
+export const NO_REMOTE_SITE =
+  globalThis.__BORGO_BROWSER__ === true
+    ? "is not listed in images.ts [BORGO_E4101]"
+    : "is an address of another site, and images.ts lists none: add it to runtime.remote of defineImages - /_image fetches only from the addresses listed there [BORGO_E4101]";
+
 // why src is not the address of a picture runtime.remote lists, or null when it is
 export function remoteSourceRefusal(src: string, patterns: readonly ResolvedRemotePattern[] | undefined): string | null {
   if (!patterns || patterns.length === 0) {
-    return "is an address of another site, and images.ts lists none: add it to runtime.remote of defineImages - /_image fetches only from the addresses listed there [BORGO_E4101]";
+    return NO_REMOTE_SITE;
   }
   const url = parseRemoteSrc(src);
   if (!url) {

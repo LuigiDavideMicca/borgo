@@ -336,12 +336,16 @@ export function makeApiClient(
           break;
         } catch (err) {
           if (timedOut(err)) throw new Error(`api ${route}: no response within ${opts.timeout}ms`);
-          if (attempt >= retries || !isConnRefused(err)) throw err;
+          // (in a page there is nothing to wait for: the browser's calls are given no retries)
+          if (globalThis.__BORGO_BROWSER__ === true || attempt >= retries || !isConnRefused(err)) throw err;
           await new Promise((r) => setTimeout(r, 250));
         }
       }
-      const setCookies = res.headers.getSetCookie?.() ?? [];
-      if (setCookies.length) onSetCookie?.(setCookies);
+      // (a page is never shown the header)
+      if (globalThis.__BORGO_BROWSER__ !== true) {
+        const setCookies = res.headers.getSetCookie?.() ?? [];
+        if (setCookies.length) onSetCookie?.(setCookies);
+      }
       if (!res.ok) throw new ApiError(res.status, await errorBody(res, res.status === 422 ? 1 << 20 : undefined), route);
       // a handler that answered with headers only: json() would throw on ""
       if (res.status === 204 || res.headers.get("content-length") === "0") return undefined;

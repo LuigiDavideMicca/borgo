@@ -123,9 +123,11 @@ function settle(due = false) {
       seat.handles.add(handle);
       handle.link = link;
       // what the topic was sent so far is not owed to who joins now
-      handle.at = undefined;
-      handle.floor = seat.at?.seq;
-      if (link.open && !seat.awaiting) joined(handle, seat, false);
+      if (globalThis.__BORGO_RESUME__ !== false) {
+        handle.at = undefined;
+        handle.floor = seat.at?.seq;
+      }
+      if (link.open && (globalThis.__BORGO_RESUME__ === false || !seat.awaiting)) joined(handle, seat, false);
       break;
     }
   }
@@ -151,16 +153,18 @@ function settle(due = false) {
     for (const handle of waiting) {
       const seat: Seat = seats.get(handle.topic) ?? { handles: new Set() };
       seat.handles.add(handle);
-      seat.asks ||= handle.options.resume === true;
-      seat.at ??= handle.at;
+      if (globalThis.__BORGO_RESUME__ !== false) {
+        seat.asks ||= handle.options.resume === true;
+        seat.at ??= handle.at;
+      }
       seats.set(handle.topic, seat);
     }
     waiting.clear();
     let group = new Map<string, Seat>();
     let length = 0;
     for (const [topic, seat] of seats) {
-      if (!seat.asks) seat.at = undefined;
-      const size = encodeURIComponent(topic).length + 1 + (seat.asks ? resumeEntry(seat.at).length + 1 : 2);
+      if (globalThis.__BORGO_RESUME__ !== false && !seat.asks) seat.at = undefined;
+      const size = encodeURIComponent(topic).length + 1 + (globalThis.__BORGO_RESUME__ !== false && seat.asks ? resumeEntry(seat.at).length + 1 : 2);
       if (group.size && (group.size === MAX_TOPICS || length + size > MAX_QUERY)) {
         dial(group);
         group = new Map();
@@ -185,13 +189,13 @@ function dial(seats: Map<string, Seat>) {
   // one entry for each topic, in their order: "-" for one that does not ask.
   // Left out when none does, which is the handshake of the release before
   const all = [...seats.values()];
-  const resume = all.some((seat) => seat.asks) ? `&resume=${all.map((seat) => (seat.asks ? resumeEntry(seat.at) : "-")).join(",")}` : "";
+  const resume = globalThis.__BORGO_RESUME__ !== false && all.some((seat) => seat.asks) ? `&resume=${all.map((seat) => (seat.asks ? resumeEntry(seat.at) : "-")).join(",")}` : "";
   // batch=1: this client reads a frame holding several events
   const ws = new WebSocket(`${scheme}://${location.host}/ws?topics=${topics}&batch=1${resume}`);
   const link: Link = { ws, open: false, asked: seats.size, seats, left: [] };
   links.add(link);
   for (const seat of all) {
-    seat.awaiting = seat.asks;
+    if (globalThis.__BORGO_RESUME__ !== false) seat.awaiting = seat.asks;
     for (const handle of seat.handles) handle.link = link;
   }
 
@@ -205,7 +209,7 @@ function dial(seats: Map<string, Seat>) {
       sayLeft(link);
       for (const seat of [...seats.values()]) {
         // a topic that resumes is open at the relay's word on it
-        if (!seat.awaiting) for (const handle of [...seat.handles]) joined(handle, seat, false);
+        if (globalThis.__BORGO_RESUME__ === false || !seat.awaiting) for (const handle of [...seat.handles]) joined(handle, seat, false);
       }
     }
     let message: unknown;
@@ -217,7 +221,7 @@ function dial(seats: Map<string, Seat>) {
     for (const one of Array.isArray(message) ? message : [message]) {
       const seat = one && seats.get(one.topic);
       if (!seat) continue;
-      if (seat.asks) {
+      if (globalThis.__BORGO_RESUME__ !== false && seat.asks) {
         if (one.event === JOINED) {
           // somebody's publish, relayed by a server of a release before
           if (one.relay !== 1) continue;
@@ -247,7 +251,7 @@ function dial(seats: Map<string, Seat>) {
       }
       if (one.event === "__count") seat.count = one.data;
       for (const handle of [...seat.handles]) {
-        if (handle.floor !== undefined && typeof one.seq === "number" && one.seq <= handle.floor) continue;
+        if (globalThis.__BORGO_RESUME__ !== false && handle.floor !== undefined && typeof one.seq === "number" && one.seq <= handle.floor) continue;
         call(handle, () => handle.onEvent(one.event, one.data));
       }
     }
@@ -258,7 +262,7 @@ function dial(seats: Map<string, Seat>) {
     for (const handle of handles) handle.link = null;
     // where each topic stood goes with its subscriptions to the next socket.
     // One whose word never came keeps the position it dialled with
-    for (const seat of seats.values()) for (const handle of seat.handles) if (!seat.awaiting) handle.at = seat.at;
+    if (globalThis.__BORGO_RESUME__ !== false) for (const seat of seats.values()) for (const handle of seat.handles) if (!seat.awaiting) handle.at = seat.at;
     if (event.code === REFUSED) {
       if (link.asked > 1) {
         // one of the topics, or the page's origin: each asks for itself, and
@@ -286,6 +290,7 @@ function dial(seats: Map<string, Seat>) {
 // topic's position is forgotten - it was said to the reader before - and the
 // subscriptions dial again now, as one
 export function resubscribeShared() {
+  if (globalThis.__BORGO_RESUME__ === false) return;
   for (const link of [...links]) {
     links.delete(link);
     for (const seat of link.seats.values()) for (const handle of seat.handles) waiting.add(handle);

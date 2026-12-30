@@ -57,6 +57,7 @@ import { exitOnSignals, type AssetNames } from "./util";
 import { writeRecord } from "./engine-record";
 import { engineWords, rendererSwitches } from "./ssr-string/switches";
 import { someSource } from "./app-sources";
+import { learnUses, usesDefine } from "./client-uses";
 import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
 import { bridgeDefine, sourceBridge } from "./bridge";
@@ -1970,7 +1971,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     }
   }
 
-  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
+  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
 }
 
 // packages.ts as the last generateManifest of this process read it: what the
@@ -2611,6 +2612,10 @@ export function buildDefine(dev: boolean, env: NodeJS.ProcessEnv = process.env):
   return {
     "process.env.NODE_ENV": JSON.stringify(dev ? "development" : "production"),
     "process.env.BORGO_STATIC": JSON.stringify(env.BORGO_STATIC === "1" ? "1" : "0"),
+    // the browser's half of a production build: what a prop or a config is refused for is said there by its first words -
+    // whole by the server, which renders the same page, by the build, which reads the same file, and under dev - and
+    // what only a server runs is not there
+    "globalThis.__BORGO_BROWSER__": `${!dev}`,
   };
 }
 
@@ -2644,6 +2649,9 @@ export const slotsDefine = (slots: boolean): Record<string, string> => ({ "globa
 // (2.0) The same for what borgo-framework/mutation asks of the runtime. True
 // under dev, where bytes are not counted and a file may import it at any edit
 export const mutationsDefine = (mutations: boolean): Record<string, string> => ({ "globalThis.__BORGO_MUTATIONS__": mutations ? "true" : "false" });
+
+// (2.0) ...and for what reads the address of a picture of another site, in an app whose images.ts lists none
+export const imageRemoteDefine = (remote: boolean): Record<string, string> => ({ "globalThis.__BORGO_IMAGE_REMOTE__": `${remote}` });
 
 // Whether a source of the app imports borgo-framework/mutation, as far as its
 // text says, before anything is bundled. A guess, and a quick one: what the
@@ -2945,7 +2953,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const clientConfig = await readClientConfig();
   // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)
   const compiler = existsSync("react-compiler.json") ? await (await import("./react-compiler")).openReactCompiler({ dev, warn: (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`) }) : null;
-  const { hasIslands, hydratedPages, pwa, theme, slots, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
+  const { hasIslands, hydratedPages, pwa, theme, slots, remoteImages, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
@@ -3020,6 +3028,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     ...slotsDefine(slots),
     ...tenantsDefine(existsSync(TENANTS_FILE)),
     ...mutationsDefine(mutations),
+    ...usesDefine(dev),
+    ...imageRemoteDefine(dev || remoteImages),
     ...navigationDefine(navigationBuild(dev), overs.length > 0),
     ...bridgeDefine(bridge),
     ...clientEnvDefine(appEnv.metas),
@@ -3134,7 +3144,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     let more: boolean;
     if (result.success) {
       const has = bundlesMutations(result.metafile, mutations);
-      more = serverWords.learn(result.metafile as Graph | undefined) || has !== mutations;
+      const uses = learnUses(define, result.metafile);
+      more = serverWords.learn(result.metafile as Graph | undefined) || has !== mutations || uses;
       Object.assign(define, mutationsDefine((mutations = has)));
     } else more = serverWords.failed(result.logs);
     if (!more) break;
@@ -3243,7 +3254,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       throw error;
     }
   } else if (boundaries?.entries.size) {
-    const bundle = await Bun.build({
+    const bundleBoundaries = () => Bun.build({
       entrypoints: [...boundaries.entries.values()],
       outdir: outDir,
       splitting: true,
@@ -3261,6 +3272,11 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       ...boundarySourceMaps(dev, sourceMaps),
       throw: false,
     });
+    let bundle = await bundleBoundaries();
+    if (bundle.success && learnUses(define, bundle.metafile)) {
+      takeBack(bundle.outputs.map((o) => o.path));
+      bundle = await bundleBoundaries();
+    }
     const undo = () => takeBack([...result.outputs.map((o) => outPath(o.path)), ...bundle.outputs.map((o) => o.path), ...(clientBuild?.outputs ?? []).map((o) => o.path)]);
     if (!bundle.success) {
       undo();

@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
 import { checkClientConfig, isSharedFile, packageOf, type ClientConfig } from "./client-config";
 import { c, g } from "./colors";
+import { learnUses } from "./client-uses";
 import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
 
@@ -624,7 +625,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
       }
     : null;
   const guard = serverCodeGuard(undefined, undefined, options.failing?.who);
-  const result = await Bun.build({
+  const bundle = () => Bun.build({
     entrypoints: entries.map((entry) => entry.file),
     outdir: options.outDir,
     target: "browser",
@@ -649,6 +650,12 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     ...(options.dev ? { sourcemap: "inline" as const } : options.sourceMaps ? { sourcemap: "external" as const } : {}),
     throw: false,
   } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+  let result = await bundle();
+  if (result.success && learnUses(define, (result as unknown as BuiltMeta).metafile)) {
+    const kept = new Set(options.previous ?? []);
+    for (const output of result.outputs) if (!kept.has(fileName(output.path))) rmSync(output.path, { force: true });
+    result = await bundle();
+  }
   // before the bundler's own verdict: a build that compiled is refused all the
   // same, and its files are never recorded or served
   guard.inspect((result as unknown as BuiltMeta).metafile?.inputs);

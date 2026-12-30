@@ -121,16 +121,28 @@ export function subscribe(
   // and onclose would redial it forever. Not imported from util.ts, which is
   // server-only. The redial itself stays: it cannot tell a permanent refusal
   // from a restart, and stopping on the wrong guess is worse than retrying.
+  // (whole under dev, where a topic that cannot be is written; a production bundle says which of the four it is)
+  const brief = globalThis.__BORGO_BROWSER__ === true;
   const unusable = topic.includes(",")
-    ? `contains "," which separates topics on the wire (/ws?topics=a,b), so it would subscribe to the parts and receive none of them - rename the topic`
+    ? brief
+      ? 'contains ","'
+      : `contains "," which separates topics on the wire (/ws?topics=a,b), so it would subscribe to the parts and receive none of them - rename the topic`
     : !topic.trim()
-      ? "is empty, so there is nothing to subscribe to - name the topic"
+      ? brief
+        ? "is empty"
+        : "is empty, so there is nothing to subscribe to - name the topic"
       : topic !== topic.trim()
-        ? `is padded with whitespace the relay strips, so it would subscribe as ${JSON.stringify(topic.trim())} and receive nothing under this name - trim it`
+        ? brief
+          ? "is padded with whitespace"
+          : `is padded with whitespace the relay strips, so it would subscribe as ${JSON.stringify(topic.trim())} and receive nothing under this name - trim it`
         : topic.length > MAX_TOPIC_LENGTH
-          ? `is ${topic.length} characters, over the ${MAX_TOPIC_LENGTH} the relay accepts, so the handshake would be refused and redialled forever - shorten the name`
+          ? brief
+            ? `is over ${MAX_TOPIC_LENGTH} characters`
+            : `is ${topic.length} characters, over the ${MAX_TOPIC_LENGTH} the relay accepts, so the handshake would be refused and redialled forever - shorten the name`
           : "";
   if (unusable) throw new Error(`subscribe: topic ${JSON.stringify(topic)} ${unusable}`);
+  // an option the build found in no source of the app: dropped, the page would lose events without a word
+  if (globalThis.__BORGO_RESUME__ === false && options.resume) throw new Error("subscribe: resume must be written in the app");
   if (options.shared) return shared ? shared.joinShared(topic, onEvent, options) : joinWhenLoaded(topic, onEvent, options);
 
   let ws: WebSocket | null = null;
@@ -141,9 +153,10 @@ export function subscribe(
   const queue: string[] = [];
   // with resume: where this subscription stands, and whether the relay's
   // word on the socket just opened is still awaited
-  const resume = options.resume === true;
+  const resume = globalThis.__BORGO_RESUME__ !== false && options.resume === true;
   let position: Position | null = null;
   let awaiting = false;
+  let again: () => void;
 
   const said = (recovered: boolean) => {
     const reconnected = opened;
@@ -163,7 +176,7 @@ export function subscribe(
     if (closed) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const socket = new WebSocket(
-      `${scheme}://${location.host}/ws?topics=${encodeURIComponent(topic)}${resume ? `&resume=${resumeEntry(position)}` : ""}`,
+      `${scheme}://${location.host}/ws?topics=${encodeURIComponent(topic)}${globalThis.__BORGO_RESUME__ !== false && resume ? `&resume=${resumeEntry(position)}` : ""}`,
     );
     ws = socket;
     socket.onopen = () => {
@@ -171,13 +184,13 @@ export function subscribe(
       for (const pending of queue.splice(0)) socket.send(pending);
       // a subscription that resumes is open when the relay has said where
       // the topic stands: what follows the word is what was missed
-      if (resume) awaiting = true;
+      if (globalThis.__BORGO_RESUME__ !== false && resume) awaiting = true;
       else said(false);
     };
     socket.onmessage = (event) => {
       // a channel that was closed, or a socket given up for a gap, may still
       // be heard from
-      if (closed || ws !== socket) return;
+      if (closed || (globalThis.__BORGO_RESUME__ !== false && ws !== socket)) return;
       // only the frame is guarded: an exception in the page's own handler is
       // the page's bug, and swallowing it here hid it from the console
       let msg: { topic?: unknown; event?: unknown; relay?: unknown; seq?: unknown; data?: unknown };
@@ -187,52 +200,53 @@ export function subscribe(
         return;
       }
       if (!msg || msg.topic !== topic) return;
-      if (!resume) return onEvent(msg.event, msg.data);
-      if (msg.event === JOINED) {
-        // somebody's publish, relayed by a server of a release before
-        if (msg.relay !== 1) return;
-        const word = readJoined(msg.data);
-        if (!awaiting) {
-          // a word after the first. The topic had no history when this
-          // socket joined, and its first event has just made one; or the
-          // token held is half spent, and this is another for the same place
-          if (word.recovered || !word.position) return;
-          if (!position) position = word.position;
-          else if (word.position.epoch === position.epoch && word.position.seq === position.seq) position.token = word.position.token;
-          return;
+      if (globalThis.__BORGO_RESUME__ !== false && resume) {
+        if (msg.event === JOINED) {
+          // somebody's publish, relayed by a server of a release before
+          if (msg.relay !== 1) return;
+          const word = readJoined(msg.data);
+          if (!awaiting) {
+            // a word after the first. The topic had no history when this
+            // socket joined, and its first event has just made one; or the
+            // token held is half spent, and this is another for the same place
+            if (word.recovered || !word.position) return;
+            if (!position) position = word.position;
+            else if (word.position.epoch === position.epoch && word.position.seq === position.seq) position.token = word.position.token;
+            return;
+          }
+          awaiting = false;
+          // recovered is of the history the position was of, or of none
+          const recovered = word.recovered && position !== null && word.position!.epoch === position.epoch;
+          position = recovered ? { ...position!, token: word.position!.token } : word.position;
+          return said(recovered);
         }
-        awaiting = false;
-        // recovered is of the history the position was of, or of none
-        const recovered = word.recovered && position !== null && word.position!.epoch === position.epoch;
-        position = recovered ? { ...position!, token: word.position!.token } : word.position;
-        return said(recovered);
-      }
-      if (awaiting) {
-        // a server that says no word: a release before this one
-        awaiting = false;
-        position = null;
-        said(false);
-      }
-      if (position && typeof msg.seq === "number") {
-        // read already: sent again by a replay
-        if (msg.seq <= position.seq) return;
-        if (msg.seq > position.seq + 1) {
-          // a number was skipped. The socket is given up and dialled again
-          // with the position, which is answered whole or not at all
-          ws = null;
-          socket.close();
-          return later();
+        if (awaiting) {
+          // a server that says no word: a release before this one
+          awaiting = false;
+          position = null;
+          said(false);
         }
-        position.seq = msg.seq;
+        if (position && typeof msg.seq === "number") {
+          // read already: sent again by a replay
+          if (msg.seq <= position.seq) return;
+          if (msg.seq > position.seq + 1) {
+            // a number was skipped. The socket is given up and dialled again
+            // with the position, which is answered whole or not at all
+            ws = null;
+            socket.close();
+            return later();
+          }
+          position.seq = msg.seq;
+        }
       }
       onEvent(msg.event, msg.data);
     };
     socket.onclose = (event) => {
-      if (closed || ws !== socket) return;
+      if (closed || (globalThis.__BORGO_RESUME__ !== false && ws !== socket)) return;
       // reported once; a page with no handler still sees it
       if (event.code === CLOSE_ORIGIN_REFUSED) {
         closed = true;
-        live.delete(again);
+        if (globalThis.__BORGO_RESUME__ !== false) live.delete(again);
         const reason = event.reason || "the relay refused this page's origin";
         if (options.onRefused) options.onRefused(reason);
         else console.error(`subscribe(${JSON.stringify(topic)}): ${reason}`);
@@ -243,17 +257,19 @@ export function subscribe(
   };
   connect();
   // resubscribe(): where it stood was said to the reader before
-  const again = () => {
-    position = null;
-    awaiting = false;
-    attempts = 0;
-    clearTimeout(retry);
-    const before = ws;
-    ws = null;
-    before?.close();
-    connect();
-  };
-  live.add(again);
+  if (globalThis.__BORGO_RESUME__ !== false) {
+    again = () => {
+      position = null;
+      awaiting = false;
+      attempts = 0;
+      clearTimeout(retry);
+      const before = ws;
+      ws = null;
+      before?.close();
+      connect();
+    };
+    live.add(again);
+  }
 
   return {
     publish(event, data) {
@@ -270,7 +286,7 @@ export function subscribe(
     },
     close() {
       closed = true;
-      live.delete(again);
+      if (globalThis.__BORGO_RESUME__ !== false) live.delete(again);
       clearTimeout(retry);
       ws?.close();
     },
@@ -344,7 +360,7 @@ function joinWhenLoaded(topic: string, onEvent: (event: any, data: any) => void,
 // always arrives. Only http(s) destinations: a "javascript:" url is refused,
 // here as everywhere a url is handed to the browser.
 export function navigate(to: string | URL, options: { replace?: boolean } = {}): Promise<void> {
-  if (typeof location === "undefined") {
+  if (globalThis.__BORGO_BROWSER__ !== true && typeof location === "undefined") {
     throw new Error("navigate() runs in the browser: on the server a loader or an action returns redirect(to)");
   }
   const dest = new URL(String(to), location.href);
@@ -433,8 +449,8 @@ export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   // was shipping the csrf token to that origin (measured). Request resolved
   // the url already, so the comparison is exact
   const sameOrigin =
-    typeof location === "undefined" || new URL(request.url).origin === location.origin;
-  if (!sameOrigin || !unsafeMethod(request.method) || typeof document === "undefined") return fetch(request);
+    (globalThis.__BORGO_BROWSER__ !== true && typeof location === "undefined") || new URL(request.url).origin === location.origin;
+  if (!sameOrigin || !unsafeMethod(request.method) || (globalThis.__BORGO_BROWSER__ !== true && typeof document === "undefined")) return fetch(request);
   if (!request.headers.has(CSRF_HEADER)) {
     const token = browserCsrfToken();
     if (token) request.headers.set(CSRF_HEADER, token);
@@ -442,9 +458,10 @@ export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   // It may be a sign-out, or change what a page was fetched ahead with: whoever holds such pages lets them go (tab.ts).
   // An event of the window, since an island and a client entry call a copy of this file that knows of no page; and before
   // whoever waits for the answer goes on
-  const changed = (detail: boolean) => dispatchEvent(new CustomEvent(CHANGED, { detail }));
+  // (what an answer named is read only by the pages of an app that imports borgo-framework/mutation)
+  const changed = (res?: Response) => dispatchEvent(new CustomEvent(CHANGED, { detail: globalThis.__BORGO_MUTATIONS__ !== false && !!res?.headers.has("X-Borgo-Stale") }));
   const sent = fetch(request);
-  sent.then((res) => changed(res.headers.has("X-Borgo-Stale")), () => changed(false));
+  sent.then(changed, () => changed());
   return sent;
 }
 

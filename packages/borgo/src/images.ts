@@ -5,7 +5,7 @@ import type { CSSProperties, ImgHTMLAttributes, ReactNode } from "react";
 import type { ImageCandidate, ImageSource, StaticImage } from "./image-types";
 import { csrfRuntime, imageRuntime, type ImageRuntime } from "./internal";
 import { assetUrl } from "./asset-origin";
-import { remoteSourceRefusal, type ResolvedRemotePattern } from "./images-remote";
+import { NO_REMOTE_SITE, remoteSourceRefusal, type ResolvedRemotePattern } from "./images-remote";
 export type { ImageCandidate, ImageSource, StaticImage };
 
 export type ImageProps = Omit<
@@ -152,10 +152,10 @@ export function focusPosition(focus: ImageFocus): string {
     const percent = (n: number) => `${Math.round(n * 10000) / 100}%`;
     return `${percent(point.x)} ${percent(point.y)}`;
   }
-  throw new Error(`<Image focus> is one of ${Object.keys(FOCUS_NAMES).map((n) => `"${n}"`).join(", ")}, or a point { x, y } from 0 to 1 across and down the picture`);
+  throw new Error(globalThis.__BORGO_BROWSER__ === true ? "<Image focus> is not one" : `<Image focus> is one of ${Object.keys(FOCUS_NAMES).map((n) => `"${n}"`).join(", ")}, or a point { x, y } from 0 to 1 across and down the picture`);
 }
 
-const focusStyle = (focus: ImageFocus | undefined): CSSProperties => (focus === undefined ? {} : { objectFit: "cover", objectPosition: focusPosition(focus) });
+const focusStyle = (focus: ImageFocus | undefined): CSSProperties => (globalThis.__BORGO_IMAGE_ART__ === false || focus === undefined ? {} : { objectFit: "cover", objectPosition: focusPosition(focus) });
 
 export const MAX_IMAGE_ART = 8;
 const ART_KEYS = ["media", "src", "width", "height", "sizes"];
@@ -171,51 +171,82 @@ function oneGroup(media: string): boolean {
 }
 const grouped = (media: string) => (oneGroup(media) ? media : `(${media})`);
 
+// what the browser of a production build says of a prop it refuses: the prop and no more. The server, which renders the
+// same page, and borgo dev say the whole of it (build.ts, buildDefine)
+const NOT_ONE = "is not one";
+const NO_SIZE = "needs width and height";
+
 // a media of art: a condition in parentheses, which a preload can negate for
 // the screens the entry does not win, and nothing a query list or a rule is made of
 export function artMediaRefusal(media: unknown): string | null {
-  if (typeof media !== "string" || media.trim() === "") return 'is a media condition: "(max-width: 40rem)"';
-  if (media !== media.trim() || media.length > 200) return "is a media condition of at most 200 characters, with no space around it";
-  if (/[\u0000-\u001f\u007f"'`;{}\\]/.test(media) || /[<>]/.test(media.replace(/[<>]=?(?=\s*[\w.-])/g, ""))) return "is a media condition, with no quote, brace, semicolon or control character";
-  if (media.includes(",")) return "is one condition - a list with commas cannot be told apart for the preload: join two with `or`, or write two entries";
-  if (!media.startsWith("(")) return 'is a condition in parentheses, "(max-width: 40rem)" - not a media type, and not a `not` outside them';
+  if (typeof media !== "string" || media.trim() === "") return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : 'is a media condition: "(max-width: 40rem)"';
+  if (media !== media.trim() || media.length > 200) return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : "is a media condition of at most 200 characters, with no space around it";
+  if (/[\u0000-\u001f\u007f"'`;{}\\]/.test(media) || /[<>]/.test(media.replace(/[<>]=?(?=\s*[\w.-])/g, ""))) return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : "is a media condition, with no quote, brace, semicolon or control character";
+  if (media.includes(",")) return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : "is one condition - a list with commas cannot be told apart for the preload: join two with `or`, or write two entries";
+  if (!media.startsWith("(")) return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : 'is a condition in parentheses, "(max-width: 40rem)" - not a media type, and not a `not` outside them';
   let depth = 0;
   for (const ch of media) {
     if (ch === "(") depth++;
     else if (ch === ")" && --depth < 0) break;
   }
-  if (depth !== 0) return "has parentheses that do not close";
+  if (depth !== 0) return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : "has parentheses that do not close";
   return null;
 }
 
 type PictureSource = { type: string; candidates: ImageCandidate[] };
 // still: the first frame of a picture that moves, for reduced motion
 type Picture = { sources: PictureSource[]; size: { width: number; height: number }; still?: PictureSource[] };
+type Runtime = NonNullable<ReturnType<typeof csrfRuntime>>;
 
 const served = (sources: readonly ImageSource[]): PictureSource[] =>
   sources.map((s) => ({ type: s.type, candidates: s.candidates.map(([url, w]): ImageCandidate => [assetUrl(url), w]) }));
 
+// the build wrote /assets: under BORGO_ASSET_ORIGIN the files are the cdn's
+const staticPicture = (image: StaticImage, width?: number, height?: number): Picture => ({
+  sources: served(image.sources),
+  size: displaySize(image, width, height),
+  ...(image.still ? { still: served(image.still) } : {}),
+});
+
+// sizes as it is written, or undefined where it says nothing: the picture is then fixed at its width
+const fluid = (sizes: unknown): string | undefined => (typeof sizes === "string" && sizes.trim() !== "" ? sizes : undefined);
+const given = (n: number | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
+
+// one <source>. boxed: beside art the box is the source's, since the <img>'s is one of several
+const sourceTag = (h: Runtime["react"]["createElement"], key: string, { type, candidates }: PictureSource, { width, height }: Picture["size"], sizes: string | undefined, boxed: boolean, media?: string): ReactNode =>
+  h("source", {
+    key,
+    ...(media ? { media } : {}),
+    ...(type ? { type } : {}),
+    srcSet: srcsetFor(candidates, width, !!sizes),
+    ...(sizes ? { sizes } : {}),
+    ...(boxed ? { width, height } : {}),
+  });
+
+// the first format of a picture, where media holds. One that moves is two
+// pictures: each is preloaded for the visitor it is shown to
+function preloadPicture(runtime: Runtime, { sources, still, size }: Picture, sizes: string | undefined, where: string | undefined) {
+  const offered = still ? [{ first: still[0]!, media: both(where, REDUCED_MOTION) }, { first: sources[0]!, media: both(where, MOTION) }] : [{ first: sources[0]!, media: where }];
+  for (const { first, media } of offered) {
+    runtime.react.preload?.(fallbackSrc(first.candidates, size.width, !!sizes), {
+      as: "image",
+      ...(first.type ? { type: first.type } : {}),
+      imageSrcSet: srcsetFor(first.candidates, size.width, !!sizes),
+      ...(sizes ? { imageSizes: sizes } : {}),
+      fetchPriority: "high",
+      ...(media ? { media } : {}),
+    });
+  }
+}
+
 // the files and the box of one entry of art: an imported image, or a picture named at run time
 function artPicture(entry: ImageArt, at: string): Picture {
-  if (isStaticImage(entry.src)) {
-    return {
-      sources: served(entry.src.sources),
-      size: displaySize(entry.src, entry.width, entry.height),
-      ...(entry.src.still ? { still: served(entry.src.still) } : {}),
-    };
-  }
-  if (typeof entry.src !== "string") throw new Error(`${at}.src is an image imported from images/, or a string naming a picture resized at run time`);
-  const settings = imageRuntime();
-  const src = entry.src;
-  if (!settings) throw new Error(`${at}.src names a picture resized at run time, and images.ts turns no runtime images on: add runtime: {} to defineImages`);
-  const refusal = runtimeSourceRefusal(src);
-  if (refusal) throw new Error(`${at}.src ${refusal}`);
-  const given = (n: number | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
-  if (!given(entry.width) || !given(entry.height)) throw new Error(`${at} needs width and height: a picture named at run time has no size the build knows`);
-  return {
-    sources: [...settings.formats.map((f) => ({ type: RUNTIME_TYPES[f] as string, candidates: runtimeCandidates(settings, src, f) })), { type: "", candidates: runtimeCandidates(settings, src, "") }],
-    size: { width: entry.width, height: entry.height },
-  };
+  const { src, width, height } = entry;
+  if (isStaticImage(src)) return staticPicture(src, width, height);
+  if (typeof src !== "string") throw new Error(globalThis.__BORGO_BROWSER__ === true ? `${at}.src ${NOT_ONE}` : `${at}.src is an image imported from images/, or a string naming a picture resized at run time`);
+  const sources = runtimeSources(src, `${at}.src`);
+  if (!given(width) || !given(height)) throw new Error(globalThis.__BORGO_BROWSER__ === true ? `${at} ${NO_SIZE}` : `${at} needs width and height: a picture named at run time has no size the build knows`);
+  return { sources, size: { width, height } };
 }
 
 type ArtRendered = {
@@ -228,58 +259,67 @@ type ArtRendered = {
 // art as <source media>: every format of every entry, each with the box it is
 // shown in. With priority each entry is preloaded where it is the one shown -
 // its media and not those before it - so a screen fetches one picture first
-function renderArt(runtime: NonNullable<ReturnType<typeof csrfRuntime>>, art: readonly ImageArt[] | undefined, sizes: string | undefined, priority: boolean): ArtRendered {
-  if (art === undefined) return { elements: [], rest: undefined };
-  if (!Array.isArray(art)) throw new Error("<Image art> is a list of { media, src }: other pictures for other screens");
-  if (art.length > MAX_IMAGE_ART) throw new Error(`<Image art> has ${art.length} entries - at most ${MAX_IMAGE_ART}`);
-  const h = runtime.react.createElement;
+function renderArt(runtime: Runtime, art: readonly ImageArt[] | undefined, sizes: string | undefined, priority: boolean): ArtRendered {
   const elements: ReactNode[] = [];
+  if (art === undefined) return { elements, rest: undefined };
+  if (!Array.isArray(art)) throw new Error(globalThis.__BORGO_BROWSER__ === true ? "<Image art> is not a list" : "<Image art> is a list of { media, src }: other pictures for other screens");
+  if (art.length > MAX_IMAGE_ART) throw new Error(`<Image art> has ${art.length} entries - at most ${MAX_IMAGE_ART}`);
   const before: string[] = [];
   art.forEach((entry: ImageArt, i) => {
     const at = `<Image art[${i}]>`;
-    if (!entry || typeof entry !== "object") throw new Error(`${at} is { media, src }`);
+    if (!entry || typeof entry !== "object") throw new Error(globalThis.__BORGO_BROWSER__ === true ? `${at} ${NOT_ONE}` : `${at} is { media, src }`);
     for (const key of Object.keys(entry)) {
-      if (!ART_KEYS.includes(key)) throw new Error(`${at} has "${key}", which is none of ${ART_KEYS.map((k) => `"${k}"`).join(", ")}`);
+      if (!ART_KEYS.includes(key)) throw new Error(globalThis.__BORGO_BROWSER__ === true ? `${at} has "${key}"` : `${at} has "${key}", which is none of ${ART_KEYS.map((k) => `"${k}"`).join(", ")}`);
     }
     const refusal = artMediaRefusal(entry.media);
     if (refusal) throw new Error(`${at}.media ${refusal}`);
     const picture = artPicture(entry, at);
-    const entrySizes = entry.sizes ?? sizes;
-    const responsive = typeof entrySizes === "string" && entrySizes.trim() !== "";
-    const offered = [
-      ...(picture.still ?? []).map((source) => ({ source, media: `${grouped(entry.media)} and ${REDUCED_MOTION}`, key: `${i}:still:${source.type}` })),
-      ...picture.sources.map((source) => ({ source, media: entry.media, key: `${i}:${source.type}` })),
-    ];
-    for (const { source, media, key } of offered) {
-      elements.push(
-        h("source", {
-          key,
-          media,
-          ...(source.type ? { type: source.type } : {}),
-          srcSet: srcsetFor(source.candidates, picture.size.width, responsive),
-          ...(responsive ? { sizes: entrySizes } : {}),
-          width: picture.size.width,
-          height: picture.size.height,
-        }),
-      );
-    }
-    if (priority) {
-      const where = before.length === 0 && !picture.still ? entry.media : [...before, grouped(entry.media)].join(" and ");
-      const preloaded = picture.still ? [{ first: picture.still[0]!, media: `${where} and ${REDUCED_MOTION}` }, { first: picture.sources[0]!, media: `${where} and ${MOTION}` }] : [{ first: picture.sources[0]!, media: where }];
-      for (const { first, media } of preloaded) {
-        runtime.react.preload?.(fallbackSrc(first.candidates, picture.size.width, responsive), {
-          as: "image",
-          ...(first.type ? { type: first.type } : {}),
-          imageSrcSet: srcsetFor(first.candidates, picture.size.width, responsive),
-          ...(responsive ? { imageSizes: entrySizes } : {}),
-          fetchPriority: "high",
-          media,
-        });
-      }
-    }
+    const wide = fluid(entry.sizes ?? sizes);
+    const tag = (source: PictureSource, key: string, media: string) => elements.push(sourceTag(runtime.react.createElement, `${i}:${key}${source.type}`, source, picture.size, wide, true, media));
+    for (const source of picture.still ?? []) tag(source, "still:", both(grouped(entry.media), REDUCED_MOTION));
+    for (const source of picture.sources) tag(source, "", entry.media);
+    if (priority) preloadPicture(runtime, picture, wide, before.length === 0 && !picture.still ? entry.media : [...before, grouped(entry.media)].join(" and "));
     before.push(`(not ${grouped(entry.media)})`);
   });
-  return { elements, rest: before.length > 0 ? before.join(" and ") : undefined };
+  return { elements, rest: before.join(" and ") || undefined };
+}
+
+// a picture as it is shown, whichever way it was named: its art, the first
+// frame for who asked for less motion, its formats, and the <img> under them
+function render(runtime: Runtime, picture: Picture, props: ImageProps, look: CSSProperties) {
+  const { src: _src, alt, width: _width, height: _height, sizes: _sizes, priority = false, loading, placeholder: _placeholder, style, art, focus, ...rest } = props;
+  const { sources, still, size } = picture;
+  const sizes = fluid(_sizes);
+  const h = runtime.react.createElement;
+  // written nowhere, as far as the build read: left out in silence it would be another picture than the server's
+  if (globalThis.__BORGO_IMAGE_ART__ === false && (art || focus)) throw new Error("<Image art> and <Image focus> must be written on the tag");
+  const directed = globalThis.__BORGO_IMAGE_ART__ !== false ? renderArt(runtime, art, sizes, priority) : null;
+  if (priority) preloadPicture(runtime, picture, sizes, directed?.rest);
+  const boxed = !!directed?.elements.length;
+  const fallback = sources[sources.length - 1]!.candidates;
+  return h(
+    "picture",
+    null,
+    ...(directed?.elements ?? []),
+    // every format of the first frame, its fallback too: the <img> below carries the one that moves
+    ...(still ?? []).map((source) => sourceTag(h, `still:${source.type}`, source, size, sizes, boxed, REDUCED_MOTION)),
+    ...sources.slice(0, -1).map((source) => sourceTag(h, source.type, source, size, sizes, boxed)),
+    // loading, sizes and srcset ahead of src: a browser that starts the fetch at src would not wait for them
+    h("img", {
+      ...rest,
+      alt,
+      loading: priority ? "eager" : (loading ?? "lazy"),
+      decoding: rest.decoding ?? (priority ? undefined : "async"),
+      ...(priority ? { fetchPriority: "high" } : {}),
+      width: size.width,
+      height: size.height,
+      ...(sizes ? { sizes } : {}),
+      srcSet: srcsetFor(fallback, size.width, !!sizes),
+      src: fallbackSrc(fallback, size.width, !!sizes),
+      // each file's height is rounded to whole pixels, so its own ratio is a fraction of a pixel off: the box keeps the one it reserved
+      style: { aspectRatio: `${size.width} / ${size.height}`, ...look, ...style },
+    }),
+  );
 }
 
 // One image of images/, as a <picture>: AVIF and WebP for the browsers that
@@ -291,95 +331,46 @@ function renderArt(runtime: NonNullable<ReturnType<typeof csrfRuntime>>, art: re
 //   <Image src={hero} alt="The harbour at dawn" sizes="(min-width: 60rem) 50vw, 100vw" priority />
 export function Image(props: ImageProps) {
   const runtime = csrfRuntime();
-  if (!runtime) throw new Error("<Image> needs the react the app registers - run borgo build or borgo dev again");
-  const { src, alt, width, height, sizes, priority = false, loading, placeholder = "empty", style, art, focus, ...rest } = props;
-  if (typeof src === "string") {
-    return runtimeImage(runtime, props, src);
-  }
-  if (!isStaticImage(src)) {
+  if (!runtime) throw new Error(globalThis.__BORGO_BROWSER__ === true ? "<Image>: no react" : "<Image> needs the react the app registers - run borgo build or borgo dev again");
+  const { src, alt, width, height, placeholder, focus } = props;
+  const named = typeof src === "string" ? `<Image src="${src.slice(0, 80)}">` : "";
+  // a picture named at run time, or one the build made
+  const sources = typeof src === "string" ? runtimeSources(src, named) : null;
+  if (!sources && !isStaticImage(src)) {
     throw new Error(
-      '<Image src> is an image imported from images/: import hero from "@/images/hero.jpg" - ' +
-        "an image from public/ or another site is an <img> with its own width and height",
+      globalThis.__BORGO_BROWSER__ === true
+        ? `<Image src> ${NOT_ONE}`
+        : '<Image src> is an image imported from images/: import hero from "@/images/hero.jpg" - ' +
+          "an image from public/ or another site is an <img> with its own width and height",
     );
   }
-  if (typeof alt !== "string") throw new Error('<Image alt> is required: the text that stands for the image, or "" for one that is decoration');
-  const size = displaySize(src, width, height);
-  // the build wrote /assets: under BORGO_ASSET_ORIGIN the files are the cdn's
-  const sources = served(src.sources);
-  const still = src.still ? served(src.still) : [];
-  const responsive = typeof sizes === "string" && sizes.trim() !== "";
-  const h = runtime.react.createElement;
-  const fallback = sources[sources.length - 1]!;
-  const blur = placeholder === "blur" ? blurBackground(src) : null;
-  // each file's height is rounded to whole pixels, so its own ratio is a fraction of a pixel off: the box keeps the one it reserved
-  const ratio: CSSProperties = { aspectRatio: `${size.width} / ${size.height}`, ...focusStyle(focus) };
-  const imgStyle: CSSProperties = blur
-    ? { ...ratio, backgroundImage: blur, backgroundSize: "cover", backgroundPosition: "50% 50%", backgroundRepeat: "no-repeat", color: "transparent", ...style }
-    : { ...ratio, ...style };
-
-  const directed = renderArt(runtime, art, sizes, priority);
-  if (priority) {
-    // an image that moves is two pictures: each is preloaded for the visitor it is shown to
-    const preloaded = still.length > 0 ? [{ first: still[0]!, media: both(directed.rest, REDUCED_MOTION) }, { first: sources[0]!, media: both(directed.rest, MOTION) }] : [{ first: sources[0]!, media: directed.rest }];
-    for (const { first, media } of preloaded) {
-      runtime.react.preload?.(fallbackSrc(first.candidates, size.width, responsive), {
-        as: "image",
-        type: first.type,
-        imageSrcSet: srcsetFor(first.candidates, size.width, responsive),
-        ...(responsive ? { imageSizes: sizes } : {}),
-        fetchPriority: "high",
-        ...(media ? { media } : {}),
-      });
+  if (typeof alt !== "string") throw new Error(globalThis.__BORGO_BROWSER__ === true ? "<Image alt> is required" : '<Image alt> is required: the text that stands for the image, or "" for one that is decoration');
+  if (sources) {
+    if (!given(width) || !given(height)) {
+      throw new Error(
+        globalThis.__BORGO_BROWSER__ === true
+          ? `${named} ${NO_SIZE}`
+          : `${named} needs width and height: a picture named at run time has no size the build knows, ` +
+            "and the box is reserved from them - the proportions are kept, the picture is never stretched",
+      );
     }
+    if (placeholder === "blur") throw new Error(globalThis.__BORGO_BROWSER__ === true ? `<Image placeholder> ${NOT_ONE}` : '<Image placeholder="blur"> is for an image of images/: a picture named at run time has no blurred pixels the build made');
+    return render(runtime, { sources, size: { width, height } }, props, { objectFit: "cover", ...focusStyle(focus) });
   }
-
-  return h(
-    "picture",
-    null,
-    ...directed.elements,
-    // every format of the first frame, its fallback too: the <img> below carries the one that moves
-    ...still.map((source) =>
-      h("source", {
-        key: `still:${source.type}`,
-        media: REDUCED_MOTION,
-        type: source.type,
-        srcSet: srcsetFor(source.candidates, size.width, responsive),
-        ...(responsive ? { sizes } : {}),
-        ...(directed.elements.length > 0 ? { width: size.width, height: size.height } : {}),
-      }),
-    ),
-    ...sources.slice(0, -1).map((source) =>
-      h("source", {
-        key: source.type,
-        type: source.type,
-        srcSet: srcsetFor(source.candidates, size.width, responsive),
-        ...(responsive ? { sizes } : {}),
-        // beside art the box is the source's: the <img>'s is one of several
-        ...(directed.elements.length > 0 ? { width: size.width, height: size.height } : {}),
-      }),
-    ),
-    // loading, sizes and srcset ahead of src: a browser that starts the fetch at src would not wait for them
-    h("img", {
-      ...rest,
-      alt,
-      loading: priority ? "eager" : (loading ?? "lazy"),
-      decoding: rest.decoding ?? (priority ? undefined : "async"),
-      ...(priority ? { fetchPriority: "high" } : {}),
-      width: size.width,
-      height: size.height,
-      ...(responsive ? { sizes } : {}),
-      srcSet: srcsetFor(fallback.candidates, size.width, responsive),
-      src: fallbackSrc(fallback.candidates, size.width, responsive),
-      style: imgStyle,
-    }),
-  );
+  const picture = staticPicture(src as StaticImage, width, height);
+  const blur = placeholder === "blur" ? blurBackground(src as StaticImage) : null;
+  return render(runtime, picture, props, {
+    ...focusStyle(focus),
+    ...(blur ? { backgroundImage: blur, backgroundSize: "cover", backgroundPosition: "50% 50%", backgroundRepeat: "no-repeat", color: "transparent" } : {}),
+  });
 }
 
 // a src naming a picture known only at run time: of public/, of images/, a key
 // of the store, or the address of a picture of another site that
 // runtime.remote of images.ts lists
 export function runtimeSourceRefusal(src: string, remote: readonly ResolvedRemotePattern[] | undefined = imageRuntime()?.remote): string | null {
-  if (/^https?:\/\//i.test(src)) return remoteSourceRefusal(src, remote);
+  // (an app that lists no other site ships nothing that reads an address of one: the build answers, build.ts)
+  if (/^https?:\/\//i.test(src)) return globalThis.__BORGO_IMAGE_REMOTE__ === false ? NO_REMOTE_SITE : remoteSourceRefusal(src, remote);
   if (src.startsWith("store:")) {
     const key = src.slice("store:".length);
     const segment = /^(?!\.)[A-Za-z0-9._-]{1,255}(?<!\.)$/;
@@ -392,16 +383,16 @@ export function runtimeSourceRefusal(src: string, remote: readonly ResolvedRemot
       segments.length <= 16 &&
       segments.every((s) => segment.test(s) && !device.test(s.toLowerCase().split(".")[0]!))
       ? null
-      : "is not a key a store reads: at most 16 segments of letters, digits, '.', '_' and '-' separated by /, none beginning or ending with a dot, none a name Windows keeps for a device";
+      : globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : "is not a key a store reads: at most 16 segments of letters, digits, '.', '_' and '-' separated by /, none beginning or ending with a dot, none a name Windows keeps for a device";
   }
   const rel = src.startsWith("/") ? src.slice(1) : src.startsWith("images/") ? src.slice("images/".length) : null;
   if (rel === null) {
-    return 'is a path of public/ ("/photos/a.jpg"), of images/ ("images/team/a.jpg"), a key of the store ("store:avatars/0f3a") or an https address runtime.remote of images.ts lists';
+    return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : 'is a path of public/ ("/photos/a.jpg"), of images/ ("images/team/a.jpg"), a key of the store ("store:avatars/0f3a") or an https address runtime.remote of images.ts lists';
   }
   if (/[\\\u0000-\u001f\u007f:*?"<>|%]/.test(rel) || rel.split("/").some((s) => s === "" || s.startsWith(".") || s.endsWith(".") || s.endsWith(" "))) {
-    return "is not a path of the app's own: no empty, hidden or climbing segment";
+    return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : "is not a path of the app's own: no empty, hidden or climbing segment";
   }
-  if (!/\.(jpe?g|png|gif|webp|avif)$/i.test(rel)) return "names no picture: a .jpg, .jpeg, .png, .gif, .webp or .avif";
+  if (!/\.(jpe?g|png|gif|webp|avif)$/i.test(rel)) return globalThis.__BORGO_BROWSER__ === true ? NOT_ONE : "names no picture: a .jpg, .jpeg, .png, .gif, .webp or .avif";
   return null;
 }
 
@@ -418,72 +409,18 @@ function runtimeCandidates(settings: ImageRuntime, src: string, format: string):
 
 const RUNTIME_TYPES = { avif: "image/avif", webp: "image/webp" } as const;
 
-function runtimeImage(runtime: NonNullable<ReturnType<typeof csrfRuntime>>, props: ImageProps, src: string) {
-  const { alt, width, height, sizes, priority = false, loading, placeholder, style, src: _src, art, focus, ...rest } = props;
+// the formats of a picture named at run time, the fallback last; `named` is who asks for it, in what is refused
+function runtimeSources(src: string, named: string): PictureSource[] {
   const settings = imageRuntime();
   if (!settings) {
     throw new Error(
-      `<Image src="${src.slice(0, 80)}"> names a picture resized at run time, and images.ts turns no runtime images on: ` +
-        "add runtime: {} to defineImages, or import the image from images/",
+      globalThis.__BORGO_BROWSER__ === true
+        ? `${named}: no runtime images`
+        : `${named} names a picture resized at run time, and images.ts turns no runtime images on: ` +
+          "add runtime: {} to defineImages, or import the image from images/",
     );
   }
   const refusal = runtimeSourceRefusal(src);
-  if (refusal) throw new Error(`<Image src="${src.slice(0, 80)}"> ${refusal}`);
-  if (typeof alt !== "string") throw new Error('<Image alt> is required: the text that stands for the image, or "" for one that is decoration');
-  const given = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n > 0;
-  if (!given(width) || !given(height)) {
-    throw new Error(
-      `<Image src="${src.slice(0, 80)}"> needs width and height: a picture named at run time has no size the build knows, ` +
-        "and the box is reserved from them - the proportions are kept, the picture is never stretched",
-    );
-  }
-  if (placeholder === "blur") throw new Error('<Image placeholder="blur"> is for an image of images/: a picture named at run time has no blurred pixels the build made');
-  const size = { width: width!, height: height! };
-  const responsive = typeof sizes === "string" && sizes.trim() !== "";
-  const sources = [
-    ...settings.formats.map((f) => ({ type: RUNTIME_TYPES[f], candidates: runtimeCandidates(settings, src, f) })),
-    { type: "", candidates: runtimeCandidates(settings, src, "") },
-  ];
-  const h = runtime.react.createElement;
-  const fallback = sources[sources.length - 1]!;
-  const ratio: CSSProperties = { aspectRatio: `${size.width} / ${size.height}`, objectFit: "cover", ...focusStyle(focus) };
-  const directed = renderArt(runtime, art, sizes, priority);
-  if (priority) {
-    const first = sources[0]!;
-    runtime.react.preload?.(fallbackSrc(first.candidates, size.width, responsive), {
-      as: "image",
-      ...(first.type ? { type: first.type } : {}),
-      imageSrcSet: srcsetFor(first.candidates, size.width, responsive),
-      ...(responsive ? { imageSizes: sizes } : {}),
-      fetchPriority: "high",
-      ...(directed.rest ? { media: directed.rest } : {}),
-    });
-  }
-  return h(
-    "picture",
-    null,
-    ...directed.elements,
-    ...sources.slice(0, -1).map((source) =>
-      h("source", {
-        key: source.type,
-        type: source.type,
-        srcSet: srcsetFor(source.candidates, size.width, responsive),
-        ...(responsive ? { sizes } : {}),
-        ...(directed.elements.length > 0 ? { width: size.width, height: size.height } : {}),
-      }),
-    ),
-    h("img", {
-      ...rest,
-      alt,
-      loading: priority ? "eager" : (loading ?? "lazy"),
-      decoding: rest.decoding ?? (priority ? undefined : "async"),
-      ...(priority ? { fetchPriority: "high" } : {}),
-      width: size.width,
-      height: size.height,
-      ...(responsive ? { sizes } : {}),
-      srcSet: srcsetFor(fallback.candidates, size.width, responsive),
-      src: fallbackSrc(fallback.candidates, size.width, responsive),
-      style: { ...ratio, ...style },
-    }),
-  );
+  if (refusal) throw new Error(`${named} ${refusal}`);
+  return [...settings.formats, "" as const].map((f) => ({ type: f && RUNTIME_TYPES[f], candidates: runtimeCandidates(settings, src, f) }));
 }

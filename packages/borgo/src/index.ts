@@ -104,6 +104,9 @@ import { INSTALL_EVENT, installApp, installWay, pwaState, type InstallWay } from
 export { DEFAULT_FORM_MESSAGES, defineForm, field, formMessage } from "./forms";
 export type { RouteRules, RuleRefusal } from "./rules";
 export type { Field, FileOptions, Form, FormFailure, FormMessages, FormResult, FormSchema, FormValues, ListOptions, NumberOptions, TextOptions, ChoiceOptions } from "./forms";
+// a hook or a component of borgo's in a page whose entry an older build wrote
+const noReact = (what: string) =>
+  new Error(globalThis.__BORGO_BROWSER__ === true ? `${what}: no react` : `${what} needs the react the app registers - run borgo build or borgo dev again`);
 export type { ActionPendingState as ActionPending } from "./internal";
 export { defineSites } from "./sites";
 export type { Site, SiteAnalytics, SiteDeclaration, SiteEntry, Sites, SitesConfig } from "./sites";
@@ -209,7 +212,7 @@ import { CSRF_FIELD, apiFetch, browserCsrfToken, navigate, setTheme } from "./cl
 // page learns is stale, from somewhere other than its own form - a websocket
 // event, a timer. Where there is no client navigation, the page reloads.
 export function revalidate(): Promise<void> {
-  if (typeof location === "undefined") {
+  if (globalThis.__BORGO_BROWSER__ !== true && typeof location === "undefined") {
     throw new Error("revalidate() runs in the browser: on the server the loader is already running");
   }
   const navigator = clientNavigator();
@@ -234,7 +237,7 @@ let browserClient: ApiClient | null = null;
  * session.
  */
 export const api: ApiClient = ((route: string, options?: ApiOptions<string>) => {
-  if (typeof location === "undefined") {
+  if (globalThis.__BORGO_BROWSER__ !== true && typeof location === "undefined") {
     throw new Error(
       'api() from "borgo-framework" runs in the browser: a loader or an action uses the api its context carries, ({ api }) => api("GET /api/...")',
     );
@@ -249,13 +252,12 @@ export const api: ApiClient = ((route: string, options?: ApiOptions<string>) => 
 export function CsrfField() {
   const runtime = csrfRuntime();
   if (!runtime) {
-    throw new Error("csrf runtime not registered - is the app on a current borgo build?");
+    throw noReact("<CsrfField />");
   }
   const { react, context, read } = runtime;
   const given = react.useContext(context);
   // on the server: this document has a use for the cookie
   react.useContext(read)?.();
-  const onServer = typeof document === "undefined";
   // in the browser, on a page the server issued no token with - it had no
   // field, and this one was reached by a client navigation - one is issued now.
   // On the server the token is written masked, a different string in every
@@ -264,7 +266,7 @@ export function CsrfField() {
   // browser takes the page over with the cookie's own token in the same
   // field, which is not a difference worth a hydration warning: the check
   // accepts both forms
-  const token = given ? (onServer ? maskCsrfToken(given) : given) : onServer ? "" : browserCsrfToken();
+  const token = globalThis.__BORGO_BROWSER__ !== true && typeof document === "undefined" ? (given ? maskCsrfToken(given) : "") : given || browserCsrfToken();
   return react.createElement("input", { type: "hidden", name: CSRF_FIELD, value: token, suppressHydrationWarning: true });
 }
 
@@ -279,7 +281,7 @@ export function CsrfField() {
 export function useHydrated(): boolean {
   const react = csrfRuntime()?.react;
   if (!react?.useSyncExternalStore) {
-    throw new Error("useHydrated() needs the react the app registers - run borgo build or borgo dev again");
+    throw noReact("useHydrated()");
   }
   return react.useSyncExternalStore(subscribeToNothing, hydratedHere, renderedOnServer);
 }
@@ -301,7 +303,7 @@ const renderedOnServer = () => false;
 export function useActionPending(action?: string): ActionPendingState {
   const react = csrfRuntime()?.react;
   if (!react?.useSyncExternalStore) {
-    throw new Error("useActionPending() needs the react the app registers - run borgo build or borgo dev again");
+    throw noReact("useActionPending()");
   }
   const state = react.useSyncExternalStore(subscribeActionPending, actionPendingSnapshot, idleOnServer);
   return action === undefined || state.action === action ? state : IDLE_ACTION;
@@ -317,13 +319,13 @@ const idleOnServer = () => IDLE_ACTION;
 //   <p>{t("count", { count })}</p>
 export function useT(namespace?: string): Translate {
   const runtime = csrfRuntime();
-  if (!runtime) throw new Error("useT() needs the react the app registers - run borgo build or borgo dev again");
+  if (!runtime) throw noReact("useT()");
   const payload = runtime.react.useContext(runtime.i18n);
-  if (!payload) throw new Error('useT() is for an app with i18n.ts: export const i18n = defineI18n({ languages: [...] })');
+  if (!payload) throw new Error(globalThis.__BORGO_BROWSER__ === true ? 'useT(): no i18n.ts' : 'useT() is for an app with i18n.ts: export const i18n = defineI18n({ languages: [...] })');
   return createTranslator(payload.lang, payload.messages ?? {}, {
     namespace,
     createElement: runtime.react.createElement,
-    missing: typeof window !== "undefined" && (window as { __BORGO_DEV__?: number }).__BORGO_DEV__ ? devMissing : undefined,
+    missing: globalThis.__BORGO_BROWSER__ !== true && typeof window !== "undefined" && (window as { __BORGO_DEV__?: number }).__BORGO_DEV__ ? devMissing : undefined,
   });
 }
 const saidMissing = new Set<string>();
@@ -341,9 +343,9 @@ const devMissing = (key: string, why: string) => {
 //   <a href={alternates.it} hrefLang="it">Italiano</a>
 export function useLanguage(): { lang: string; alternates: Record<string, string> } {
   const runtime = csrfRuntime();
-  if (!runtime) throw new Error("useLanguage() needs the react the app registers - run borgo build or borgo dev again");
+  if (!runtime) throw noReact("useLanguage()");
   const payload = runtime.react.useContext(runtime.i18n);
-  if (!payload) throw new Error('useLanguage() is for an app with i18n.ts: export const i18n = defineI18n({ languages: [...] })');
+  if (!payload) throw new Error(globalThis.__BORGO_BROWSER__ === true ? 'useLanguage(): no i18n.ts' : 'useLanguage() is for an app with i18n.ts: export const i18n = defineI18n({ languages: [...] })');
   return { lang: payload.lang, alternates: payload.alternates ?? {} };
 }
 
@@ -355,7 +357,7 @@ export function useLanguage(): { lang: string; alternates: Record<string, string
 //   <header style={{ background: data.color }}>{data.name}</header>
 export function useSite<D = unknown>(): Site<D> {
   const runtime = csrfRuntime();
-  if (!runtime) throw new Error("useSite() needs the react the app registers - run borgo build or borgo dev again");
+  if (!runtime) throw noReact("useSite()");
   const site = runtime.react.useContext(runtime.site);
   if (site && globalThis.__BORGO_TENANTS__ === true) throw new Error("useSite() is for an app with sites.ts, and this one has tenants: useTenant()");
   if (!site) throw new Error("useSite() is for an app with sites.ts: export const sites = defineSites({ sites: { ... } })");
@@ -372,7 +374,7 @@ export function useSite<D = unknown>(): Site<D> {
 //   <h1>{data.name}</h1>
 export function useTenant<D = TenantData>(): Tenant<D> {
   const runtime = csrfRuntime();
-  if (!runtime) throw new Error("useTenant() needs the react the app registers - run borgo build or borgo dev again");
+  if (!runtime) throw noReact("useTenant()");
   const tenant = runtime.react.useContext(runtime.site);
   if (!tenant || globalThis.__BORGO_TENANTS__ !== true) throw new Error("useTenant() is for an app with tenants: a function of api/ with //borgo:tenant above it, that says whose a host is");
   return tenant as unknown as Tenant<D>;
@@ -391,7 +393,7 @@ export function useTenant<D = TenantData>(): Tenant<D> {
 //   <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
 export function useTheme(): { theme: Theme; resolved: "light" | "dark" | undefined; axes: ThemeAxes; setTheme: (choice: ThemeChoice) => void } {
   const runtime = csrfRuntime();
-  if (!runtime?.react.useSyncExternalStore) throw new Error("useTheme() needs the react the app registers - run borgo build or borgo dev again");
+  if (!runtime?.react.useSyncExternalStore) throw noReact("useTheme()");
   const served = runtime.react.useContext(runtime.theme);
   // one string for react to compare: every part of the look and its resolved word
   const said = runtime.react.useSyncExternalStore(
@@ -435,7 +437,7 @@ export type ThemeToggleProps = {
 //   export default function Toggle() { return <ThemeToggle />; }
 export function ThemeToggle({ labels = {}, back, className, label = "Theme" }: ThemeToggleProps): import("react").ReactElement {
   const runtime = csrfRuntime();
-  if (!runtime) throw new Error("<ThemeToggle /> needs the react the app registers - run borgo build or borgo dev again");
+  if (!runtime) throw noReact("<ThemeToggle />");
   const h = runtime.react.createElement;
   const { theme } = useTheme();
   const button = (choice: Theme) =>
@@ -519,7 +521,7 @@ export function registerServiceWorker(path = "/sw.js") {
 //   useLaunch();
 export function useLaunch(to?: (url: URL) => string | URL | null | undefined): void {
   const react = csrfRuntime()?.react;
-  if (!react?.useSyncExternalStore) throw new Error("useLaunch() needs the react the app registers - run borgo build or borgo dev again");
+  if (!react?.useSyncExternalStore) throw noReact("useLaunch()");
   react.useSyncExternalStore(
     () => {
       const state = pwaState();
@@ -551,7 +553,7 @@ const subscribeToInstall = (listener: () => void) => {
 //   {way === "prompt" && <button onClick={install}>Install</button>}
 export function useInstall(): { way: InstallWay; install: () => Promise<boolean> } {
   const react = csrfRuntime()?.react;
-  if (!react?.useSyncExternalStore) throw new Error("useInstall() needs the react the app registers - run borgo build or borgo dev again");
+  if (!react?.useSyncExternalStore) throw noReact("useInstall()");
   return { way: react.useSyncExternalStore(subscribeToInstall, installWay, () => "none" as const), install: installApp };
 }
 
@@ -606,7 +608,7 @@ export type PackagesAdminProps = {
 // Nothing is drawn when no entry is left
 export function PackagesAdmin({ entries, roles, className, label = "Packages" }: PackagesAdminProps): import("react").ReactElement | null {
   const runtime = csrfRuntime();
-  if (!runtime) throw new Error("<PackagesAdmin /> needs the react the app registers - run borgo build or borgo dev again");
+  if (!runtime) throw noReact("<PackagesAdmin />");
   const h = runtime.react.createElement;
   const held = new Set(roles === undefined ? [] : typeof roles === "string" ? [roles] : roles);
   // an address of the app alone: the list is generated, and still never trusted with another site's

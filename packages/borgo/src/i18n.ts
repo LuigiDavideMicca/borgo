@@ -84,49 +84,65 @@ const KEY_PARAM = /\[\[\.\.\.(\w+)\]\]|\[\.\.\.(\w+)\]|\[(\w+)\]/g;
 // site, so it fails where it is written instead of in a 404 later
 export function defineI18n<const L extends string, const P extends Pathnames<L> = {}>(config: I18nConfig<L, P>): I18n<L, P> {
   const languages = [...config.languages];
-  if (languages.length === 0) throw new Error("defineI18n: languages is empty - list the languages of the site, the default first");
-  for (const lang of languages) {
-    if (typeof lang !== "string" || !safeLang(lang) || lang !== lang.toLowerCase()) {
-      throw new Error(`defineI18n: ${JSON.stringify(lang)} is not a language tag in lower case, such as "en" or "pt-br" - it is the first segment of every address`);
+  // what is refused here the build refuses, which reads the same file: a page of a production build does not ask again,
+  // and is not sent the words (build.ts, buildDefine)
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    if (languages.length === 0) throw new Error("defineI18n: languages is empty - list the languages of the site, the default first");
+    for (const lang of languages) {
+      if (typeof lang !== "string" || !safeLang(lang) || lang !== lang.toLowerCase()) {
+        throw new Error(`defineI18n: ${JSON.stringify(lang)} is not a language tag in lower case, such as "en" or "pt-br" - it is the first segment of every address`);
+      }
     }
+    if (new Set(languages).size !== languages.length) throw new Error("defineI18n: a language is listed twice");
   }
-  if (new Set(languages).size !== languages.length) throw new Error("defineI18n: a language is listed twice");
   const defaultLanguage = (config.defaultLanguage ?? languages[0]) as L;
-  if (!languages.includes(defaultLanguage)) throw new Error(`defineI18n: defaultLanguage ${JSON.stringify(defaultLanguage)} is not one of languages`);
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    if (!languages.includes(defaultLanguage)) throw new Error(`defineI18n: defaultLanguage ${JSON.stringify(defaultLanguage)} is not one of languages`);
+  }
   const pathnames = (config.pathnames ?? {}) as P;
-  for (const [key, value] of Object.entries(pathnames)) {
-    const wanted = paramShape(key);
-    if (!key.startsWith("/")) throw new Error(`defineI18n: pathnames key ${JSON.stringify(key)} must start with /`);
-    const each = typeof value === "string" ? Object.fromEntries(languages.map((l) => [l, value])) : value;
-    for (const [lang, path] of Object.entries(each as Record<string, string>)) {
-      if (!languages.includes(lang as L)) throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}] names ${JSON.stringify(lang)}, which is not one of languages`);
-      if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}].${lang} must be a path starting with /`);
-      if (paramShape(path) !== wanted) {
-        throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}].${lang} is ${JSON.stringify(path)} - it must have the params of the key, ${wanted || "none"}`);
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    for (const [key, value] of Object.entries(pathnames)) {
+      const wanted = paramShape(key);
+      if (!key.startsWith("/")) throw new Error(`defineI18n: pathnames key ${JSON.stringify(key)} must start with /`);
+      const each = typeof value === "string" ? Object.fromEntries(languages.map((l) => [l, value])) : value;
+      for (const [lang, path] of Object.entries(each as Record<string, string>)) {
+        if (!languages.includes(lang as L)) throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}] names ${JSON.stringify(lang)}, which is not one of languages`);
+        if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}].${lang} must be a path starting with /`);
+        if (paramShape(path) !== wanted) {
+          throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}].${lang} is ${JSON.stringify(path)} - it must have the params of the key, ${wanted || "none"}`);
+        }
       }
     }
   }
   const origin = (config.origin ?? "").replace(/\/+$/, "");
-  // the sitemap and the feeds fall back to it, and refuse it no differently
-  const refusal = config.origin === undefined || config.origin === "" ? null : originRefusal(config.origin);
-  if (refusal) throw new Error(`defineI18n: origin ${refusal}`);
-  const localePrefix = config.localePrefix ?? "always";
-  if (localePrefix !== "always" && localePrefix !== "as-needed" && localePrefix !== "never") {
-    throw new Error(`defineI18n: localePrefix is "always", "as-needed" or "never"`);
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    // the sitemap and the feeds fall back to it, and refuse it no differently
+    const refusal = config.origin === undefined || config.origin === "" ? null : originRefusal(config.origin);
+    if (refusal) throw new Error(`defineI18n: origin ${refusal}`);
   }
-  if (localePrefix === "never" && Object.keys(pathnames).length) {
-    throw new Error('defineI18n: pathnames translates addresses, and with localePrefix: "never" no address is in a language - leave pathnames out');
+  const localePrefix = config.localePrefix ?? "always";
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    if (localePrefix !== "always" && localePrefix !== "as-needed" && localePrefix !== "never") {
+      throw new Error(`defineI18n: localePrefix is "always", "as-needed" or "never"`);
+    }
+    if (localePrefix === "never" && Object.keys(pathnames).length) {
+      throw new Error('defineI18n: pathnames translates addresses, and with localePrefix: "never" no address is in a language - leave pathnames out');
+    }
   }
   const detect = detectOf(config.detect, localePrefix, languages);
-  // "" is what defineI18n itself gives a prefixed site, read back by the build
-  if (config.cookie !== undefined && config.cookie !== "" && config.cookie !== false && localePrefix !== "never" && !detect) {
-    throw new Error(`defineI18n: cookie is the visitor's choice under localePrefix: "never" - with a prefix, the address is the choice, and the cookie is read only by detect`);
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    // "" is what defineI18n itself gives a prefixed site, read back by the build
+    if (config.cookie !== undefined && config.cookie !== "" && config.cookie !== false && localePrefix !== "never" && !detect) {
+      throw new Error(`defineI18n: cookie is the visitor's choice under localePrefix: "never" - with a prefix, the address is the choice, and the cookie is read only by detect`);
+    }
   }
   const cookieWanted = localePrefix === "never" || (detect?.order.includes("cookie") ?? false);
   const cookie = cookieWanted && config.cookie !== false && config.cookie !== "" ? (config.cookie ?? LANGUAGE_COOKIE) : "";
-  if (detect?.order.includes("cookie") && !cookie) throw new Error('defineI18n: detect reads the cookie, and cookie is false - leave "cookie" out of detect.order, or name the cookie');
-  // a cookie's name is a token: nothing that ends the header or the pair
-  if (cookie && !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/.test(cookie)) throw new Error(`defineI18n: cookie ${JSON.stringify(config.cookie)} is not a cookie name - letters, digits and !#$%&'*+-.^_\`|~`);
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    if (detect?.order.includes("cookie") && !cookie) throw new Error('defineI18n: detect reads the cookie, and cookie is false - leave "cookie" out of detect.order, or name the cookie');
+    // a cookie's name is a token: nothing that ends the header or the pair
+    if (cookie && !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/.test(cookie)) throw new Error(`defineI18n: cookie ${JSON.stringify(config.cookie)} is not a cookie name - letters, digits and !#$%&'*+-.^_\`|~`);
+  }
   const i18n: I18n<L, P> = {
     languages,
     defaultLanguage,
@@ -154,30 +170,36 @@ export function xDefault(i18n: Pick<I18n, "defaultLanguage" | "detect" | "locale
 // detect, checked and with its defaults: the order, and the countries
 function detectOf<L extends string>(value: unknown, localePrefix: string, languages: readonly L[]): I18n<L>["detect"] {
   if (value === undefined || value === false || value === null) return null;
-  if (localePrefix === "as-needed") {
-    throw new Error('defineI18n: detect sends an address with no language to the visitor\'s, and with localePrefix: "as-needed" an address with no language is the default language\'s own page - leave detect out, or prefix every language');
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    if (localePrefix === "as-needed") {
+      throw new Error('defineI18n: detect sends an address with no language to the visitor\'s, and with localePrefix: "as-needed" an address with no language is the default language\'s own page - leave detect out, or prefix every language');
+    }
+    if (localePrefix !== "always") throw new Error('defineI18n: detect sends an address with no language to one, and with localePrefix: "never" no address names one - each request is in its language already');
   }
-  if (localePrefix !== "always") throw new Error('defineI18n: detect sends an address with no language to one, and with localePrefix: "never" no address names one - each request is in its language already');
   const config = (value === true ? {} : value) as DetectConfig<L>;
-  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("defineI18n: detect is true, or { order?, countries? }");
-  const unknown = Object.keys(config).filter((k) => k !== "order" && k !== "countries");
-  if (unknown.length) throw new Error(`defineI18n: detect.${unknown[0]} is not an option - order and countries are`);
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("defineI18n: detect is true, or { order?, countries? }");
+    const unknown = Object.keys(config).filter((k) => k !== "order" && k !== "countries");
+    if (unknown.length) throw new Error(`defineI18n: detect.${unknown[0]} is not an option - order and countries are`);
+  }
   const countries: Record<string, L> = {};
   if (config.countries !== undefined) {
-    if (!config.countries || typeof config.countries !== "object" || Array.isArray(config.countries)) throw new Error('defineI18n: detect.countries is { IT: "it", MX: "es" }');
+    if (globalThis.__BORGO_BROWSER__ !== true && (!config.countries || typeof config.countries !== "object" || Array.isArray(config.countries))) throw new Error('defineI18n: detect.countries is { IT: "it", MX: "es" }');
     for (const [country, lang] of Object.entries(config.countries)) {
-      if (!/^[A-Z]{2}$/.test(country)) throw new Error(`defineI18n: detect.countries: ${JSON.stringify(country)} is not a country - two upper-case letters, ISO 3166-1, as borgo.Country says it`);
-      if (!languages.includes(lang as L)) throw new Error(`defineI18n: detect.countries.${country} is ${JSON.stringify(lang)}, which is not one of languages`);
+      if (globalThis.__BORGO_BROWSER__ !== true && !/^[A-Z]{2}$/.test(country)) throw new Error(`defineI18n: detect.countries: ${JSON.stringify(country)} is not a country - two upper-case letters, ISO 3166-1, as borgo.Country says it`);
+      if (globalThis.__BORGO_BROWSER__ !== true && !languages.includes(lang as L)) throw new Error(`defineI18n: detect.countries.${country} is ${JSON.stringify(lang)}, which is not one of languages`);
       countries[country] = lang as L;
     }
   }
   const order = config.order ?? (Object.keys(countries).length ? DETECT_SOURCES : DETECT_SOURCES.filter((s) => s !== "country"));
-  if (!Array.isArray(order) || order.length === 0) throw new Error(`defineI18n: detect.order is a list of ${DETECT_SOURCES.join(", ")}`);
-  for (const source of order) {
-    if (!DETECT_SOURCES.includes(source)) throw new Error(`defineI18n: detect.order names ${JSON.stringify(source)} - ${DETECT_SOURCES.join(", ")} are the sources`);
+  if (globalThis.__BORGO_BROWSER__ !== true) {
+    if (!Array.isArray(order) || order.length === 0) throw new Error(`defineI18n: detect.order is a list of ${DETECT_SOURCES.join(", ")}`);
+    for (const source of order) {
+      if (!DETECT_SOURCES.includes(source)) throw new Error(`defineI18n: detect.order names ${JSON.stringify(source)} - ${DETECT_SOURCES.join(", ")} are the sources`);
+    }
+    if (new Set(order).size !== order.length) throw new Error("defineI18n: detect.order names a source twice");
+    if (order.includes("country") && !Object.keys(countries).length) throw new Error("defineI18n: detect.order reads the country, and detect.countries says no language of any");
   }
-  if (new Set(order).size !== order.length) throw new Error("defineI18n: detect.order names a source twice");
-  if (order.includes("country") && !Object.keys(countries).length) throw new Error("defineI18n: detect.order reads the country, and detect.countries says no language of any");
   return { order: [...order], countries };
 }
 
