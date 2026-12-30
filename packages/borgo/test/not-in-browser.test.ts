@@ -147,40 +147,28 @@ describe("what it costs", () => {
     return { files, drawn: [...Array(pages).keys()].map((n) => ({ file: `p${n}.tsx`, roots: [`pages/p${n}.tsx`] })) };
   };
   const counted = () => {
-    const did = { read: [] as string[], resolve: [] as string[], stat: [] as string[] };
+    const did = { read: [] as string[], resolve: [] as string[] };
     const on: Disk = {
-      stat: (path) => (did.stat.push(path), disk.stat(path)),
       read: (file) => (did.read.push(file), disk.read(file)),
       readAhead: (file) => (did.read.push(file), disk.readAhead(file)),
       resolve: (request, from) => (did.resolve.push(`${from} ${request}`), disk.resolve(request, from)),
     };
     return { did, on };
   };
-  test("each file is read once and each import looked for once, however many pages take them through a barrel; a save asks again for what changed alone", async () => {
+  test("each file is read once and each import looked for once, however many pages take them through a barrel", async () => {
     const { files, drawn } = app(40, 12);
     await asked(files, { sent: [] });
-    const once = async () => {
-      const { did, on } = counted();
-      const found = await notInBrowser(dir, drawn, () => [], true, on);
-      for (const all of Object.values(did)) expect(all.length).toBe(new Set(all).size);
-      return { found: found.length, read: did.read.length, resolve: did.resolve.length };
-    };
-    // 12 files from the barrel; "./index" from ui/ and "../ui" from pages/
-    expect(await once()).toEqual({ found: 12, read: Object.keys(files).length, resolve: 12 + 2 });
-    expect(await once()).toEqual({ found: 12, read: 0, resolve: 0 });
-    writeFileSync(join(dir, "ui/c3.tsx"), "export const C3 = () => <a>quiet now</a>;\n");
-    expect(await once()).toEqual({ found: 11, read: 1, resolve: 0 });
+    const { did, on } = counted();
+    expect(await notInBrowser(dir, drawn, () => [], true, on)).toHaveLength(12);
+    expect([...did.read].sort()).toEqual(Object.keys(files).map((file) => join(dir, file)).sort());
+    // "./index" from ui/, "../ui" from pages/, and what the barrel names
+    expect([did.resolve.length, new Set(did.resolve).size]).toEqual([12 + 2, 12 + 2]);
   });
-  test("a file that comes or goes is seen at the next save", async () => {
-    const drawn = [{ file: "index.tsx", roots: ["pages/index.tsx"] }];
-    const lines = async () => (await notInBrowser(dir, drawn, () => [], true)).map((one) => one.file);
-    expect(await asked(page('import { A } from "../ui/a";\nexport default () => <A />;\n'))).toEqual([]);
-    mkdirSync(join(dir, "ui/a"), { recursive: true });
-    const dead = "export const A = () => <a onClick={() => {}} />;\n";
-    writeFileSync(join(dir, "ui/a/index.tsx"), dead);
-    expect(await lines()).toEqual(["ui/a/index.tsx"]);
-    rmSync(join(dir, "ui/a"), { recursive: true });
-    expect(await lines()).toEqual([]);
+  test("a file is read again by the next build", async () => {
+    const files = page('import { A } from "../ui/a";\nexport default () => <A />;\n');
+    expect(await asked({ ...files, "ui/a.tsx": "export const A = () => <i />;\n" })).toEqual([]);
+    writeFileSync(join(dir, "ui/a.tsx"), "export const A = () => <a onClick={() => {}} />;\n");
+    expect((await notInBrowser(dir, [{ file: "index.tsx", roots: ["pages/index.tsx"] }], () => [], true)).map((one) => one.file)).toEqual(["ui/a.tsx"]);
   });
 });
 
@@ -196,11 +184,4 @@ test("the line says the place, the reason and the remedy, for each kind of page,
   warnNotRun(Array.from({ length: 13 }, () => one), true);
   warn.mockRestore();
   expect([heard.length, heard.at(-1)!.includes("and 3 more [BORGO_E4180]")]).toEqual([11, true]);
-  // borgo dev, save after save: what is new, also when the line moved or when it was mended for a while
-  heard.length = 0;
-  const other = { ...one, what: "useEffect()" };
-  const again = spyOn(console, "warn").mockImplementation((line: string) => void heard.push(line));
-  for (const found of [[one], [{ ...one, line: 9 }], [one, other], [other], [one, other]]) warnNotRun(found, true, true);
-  again.mockRestore();
-  expect(heard.map((line) => /calls (\w+)/.exec(line)![1])).toEqual(["useEffect", "useState"]);
 });

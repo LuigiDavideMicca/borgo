@@ -7,7 +7,7 @@
 // draws for sure, and the browser is sent whatever it may be sent - by a page that hydrates, an island, a "use client"
 // component. So `onClick={props.onClick}`, which may be nothing, is not told, nor `const [id] = useState(makeId)`, which
 // never changes, nor a package's own components, which are its author's.
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join as path, relative, resolve } from "node:path";
 import { c, g } from "./colors";
 
@@ -381,20 +381,12 @@ export function readModule(file: string, text: string, parsed: Parsed): Module |
   return module;
 }
 
-export type Disk = { stat: (path: string) => string; read: (file: string) => string; readAhead: (file: string) => Promise<string>; resolve: (request: string, dir: string) => string };
+export type Disk = { read: (file: string) => string; readAhead: (file: string) => Promise<string>; resolve: (request: string, dir: string) => string };
 export const disk: Disk = {
-  stat: (path) => {
-    const one = statSync(path, { throwIfNoEntry: false });
-    return one ? `${one.mtimeMs} ${one.isDirectory() ? "" : one.size}` : "";
-  },
   read: (file) => readFileSync(file, "utf8"),
   readAhead: (file) => Bun.file(file).text(),
   resolve: (request, dir) => Bun.resolveSync(request, dir),
 };
-// from one save to the next: what a file says, until it is written again, and where an import leads, until a file comes
-// or goes in the folders it was looked for in
-const kept = new Map<string, { stamp: string; module: Module | null }>();
-const places = new Map<string, { stamp: string; file: string | null }>();
 
 type Oxc = { parseSync: (file: string, text: string) => Parsed; parse: (file: string, text: string) => Promise<Parsed> };
 type Place = { file: string; module: Module; id: string };
@@ -408,8 +400,6 @@ function graphOf(root: string, oxc: Oxc, disk: Disk) {
     if (!memory.has(key)) memory.set(key, make());
     return memory.get(key)!;
   };
-  const stats = new Map<string, string>();
-  const stat = (path: string) => once(stats, path, () => disk.stat(path));
   const ofApp = (file: string) => {
     const rel = relative(root, file);
     return !rel.startsWith("..") && !isAbsolute(rel) && !/(^|[\\/])node_modules[\\/]/.test(rel);
@@ -418,48 +408,31 @@ function graphOf(root: string, oxc: Oxc, disk: Disk) {
   const read = (file: string): Module | null =>
     once(modules, file, () => {
       if (!READ.has(extname(file)) || !ofApp(file)) return null;
-      const stamp = stat(file);
-      const had = kept.get(file);
-      if (had && had.stamp === stamp) return had.module;
-      let module: Module | null = null;
       try {
         const text = disk.read(file);
-        module = readModule(file, text, oxc.parseSync(file, text));
-      } catch {}
-      if (stamp) kept.set(file, { stamp, module });
-      return module;
+        return readModule(file, text, oxc.parseSync(file, text));
+      } catch {
+        return null;
+      }
     });
-  // what the answer hangs on: the folders a relative import is looked for in, and for the others what names them
-  const settings = () => `${stat(path(root, "tsconfig.json"))} ${stat(path(root, "package.json"))}`;
-  const stampOf = (request: string, dir: string, file: string | null) => {
-    if (request.startsWith(".")) return `${stat(dirname(resolve(dir, request)))} ${stat(resolve(dir, request))}`;
-    return file && ofApp(file) ? `${settings()} ${stat(dirname(file))} ${stat(dirname(dirname(file)))}` : settings();
-  };
   const led = new Map<string, string | null>();
   const lead = (request: string, from: string): string | null =>
     once(led, `${dirname(from)}\0${request}`, () => {
-      const dir = dirname(from);
-      const key = `${dir}\0${request}`;
-      const had = places.get(key);
-      if (had && had.stamp === stampOf(request, dir, had.file)) return had.file;
-      let file: string | null = null;
       try {
-        const path = disk.resolve(request, dir);
-        if (isAbsolute(path)) file = path;
-      } catch {}
-      if (file || request.startsWith(".")) places.set(key, { stamp: stampOf(request, dir, file), file });
-      else places.delete(key);
-      return file;
+        const path = disk.resolve(request, dirname(from));
+        return isAbsolute(path) ? path : null;
+      } catch {
+        return null;
+      }
     });
   // the files that will be asked for in any case, read and parsed on other threads: the bundler's own plugins wait for this one
   const ahead = (files: readonly string[]) =>
     Promise.all(
       [...new Set(files)].map(async (file) => {
-        const stamp = stat(file);
-        if (!stamp || kept.get(file)?.stamp === stamp || !READ.has(extname(file)) || !ofApp(file)) return;
+        if (!READ.has(extname(file)) || !ofApp(file)) return;
         try {
           const text = await disk.readAhead(file);
-          kept.set(file, { stamp, module: readModule(file, text, await oxc.parse(file, text)) });
+          modules.set(file, readModule(file, text, await oxc.parse(file, text)));
         } catch {}
       }),
     );
@@ -705,14 +678,10 @@ export async function unsentAnswer(req: Request, url: URL, all: readonly NotRun[
   return Response.json({ html: overlayPanel(record), text: agentText(record), once: here.map(sameAs) }, { headers });
 }
 
-// one of them after a save that moved its line
+// one of them, wherever its line is after a save
 const sameAs = (one: NotRun) => `${one.file} ${one.component} ${one.what}`;
 const SHOWN = 10;
-// what the last build of this process said: borgo dev builds at every save, and says what is new
-let before = new Set<string>();
-export function warnNotRun(found: readonly NotRun[], engine2: boolean, dev = false): void {
-  const all = dev ? found.filter((one) => !before.has(sameAs(one))) : found;
-  before = new Set(found.map(sameAs));
+export function warnNotRun(all: readonly NotRun[], engine2: boolean): void {
   for (const one of all.slice(0, SHOWN)) console.warn(`  ${c.terracotta(g.change)} ${notRunLine(one, engine2)}`);
   if (all.length > SHOWN) console.warn(`  ${c.terracotta(g.change)} and ${all.length - SHOWN} more [BORGO_E4180]`);
 }

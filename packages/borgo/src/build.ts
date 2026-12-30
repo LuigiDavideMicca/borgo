@@ -3474,7 +3474,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     });
   }
   const stillAsked = await notRun;
-  warnNotRun(stillAsked, islandScopeBuild(), dev);
+  warnNotRun(stillAsked, islandScopeBuild());
   return {
     assets,
     chunkMap,
