@@ -58,6 +58,7 @@ import { writeRecord } from "./engine-record";
 import { engineWords, rendererSwitches } from "./ssr-string/switches";
 import { someSource } from "./app-sources";
 import { learnUses, usesDefine } from "./client-uses";
+import { dropEmptyScripts } from "./empty-outputs";
 import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
 import { bridgeDefine, sourceBridge } from "./bridge";
@@ -3153,7 +3154,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // what a page is told of while it is bundled, said once if it is bundled twice
   const saidOfPages = new Set<string>();
   const serverWords = dev ? null : new ServerWords(genDir);
-  const bundlePages = () => Bun.build({
+  const bundlePages = async () => dropEmptyScripts(await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,
       ...(hasIslands ? [`${genDir}/islands-client.tsx`] : []),
@@ -3196,7 +3197,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     ...(sourceMaps || dev ? { sourcemap: "external" as const } : {}),
     // bun's own throw is an AggregateError whose message is a bare trace
     throw: false,
-  });
+  }));
   let result = await bundlePages();
   // the graph has the last word on what the runtime is asked to hold for
   // borgo-framework/mutation - a file the look at the sources left out, a
@@ -3316,7 +3317,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       throw error;
     }
   } else if (boundaries?.entries.size) {
-    const bundleBoundaries = () => Bun.build({
+    const bundleBoundaries = async () => dropEmptyScripts(await Bun.build({
       entrypoints: [...boundaries.entries.values()],
       outdir: outDir,
       splitting: true,
@@ -3333,7 +3334,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...forPackages, appTranspile(define, dev, envSwap, undefined, null, compiler), imageImportPlugin(imagePlan?.images ?? null)],
       ...boundarySourceMaps(dev, sourceMaps),
       throw: false,
-    });
+    }));
     let bundle = await bundleBoundaries();
     if (bundle.success && learnUses(define, bundle.metafile)) {
       takeBack(bundle.outputs.map((o) => o.path));

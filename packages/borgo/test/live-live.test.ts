@@ -406,6 +406,31 @@ describe.skipIf(!servable)("live components, served", () => {
     expect([own.status, own.live, own.text]).toEqual([200, "1", expect.stringContaining("menu")]);
   });
 
+  // its islands and its boundaries share React, and nothing else: the bundler gives the nothing a file
+  test("no script of the build is empty, and every one that is named is there", async () => {
+    const { readdirSync, statSync } = await import("node:fs");
+    const assets = `${app.dir}/public/assets`;
+    const there = readdirSync(assets).filter((name) => name.endsWith(".js"));
+    expect(there.filter((name) => statSync(`${assets}/${name}`).size === 0)).toEqual([]);
+    const files = ["precache.json", "../../.borgo/build-output.json", "../../.borgo/boundaries.json", "../../.borgo/navigation.json", ...there];
+    const texts = await Promise.all(files.map(async (file) => [file, await Bun.file(`${assets}/${file}`).text().catch(() => "")] as const));
+    const said = texts.flatMap(([file, text]) => [...text.matchAll(/["'/]((?:client|islands-client|islands-react|b|nav)-[a-z0-9-]+\.js)["']/g)].map((one) => ({ file, name: one[1]! })));
+    expect(said.length).toBeGreaterThan(5);
+    expect(said.filter(({ name }) => !there.includes(name))).toEqual([]);
+  });
+
+  // (an island that is to live at once: a page that is drawn whole links what it needs, and so does a copy with a part drawn into it)
+  test("a kept page links React for its islands as one that is drawn whole does", async () => {
+    await web.kept("/islands");
+    const [entry, ...react] = (JSON.parse(await Bun.file(`${app.dir}/.borgo/build-output.json`).text()) as { modules: { islands: { react: string[] } } }).modules.islands.react;
+    expect(entry).toStartWith("islands-react-");
+    for (const as of ["", ada]) {
+      const { cache, text } = await web.get("/islands", as);
+      const linked = [...text.matchAll(/<link rel="modulepreload" href="\/assets\/([^"]+)"/g)].map((one) => one[1]!);
+      expect([as, cache, [entry!, ...react].filter((name) => !linked.includes(name))]).toEqual([as, "hit", []]);
+    }
+  });
+
   test("visitors at the same time are never given each other's", async () => {
     await web.kept("/slow");
     const all = await Promise.all(Array.from({ length: 30 }, (_, i) => web.get("/slow", [ada, bob, ""][i % 3])));
