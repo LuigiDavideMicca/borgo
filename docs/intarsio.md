@@ -41,7 +41,13 @@ The environment variables work as well. The first of these that says something i
 
 If a variable of `borgo start` says something else than the build, the start stops and names it ([BORGO_E2006](errors.md#borgo_e2006)): take the variable away, or build again with it. `borgo start --intarsio` is accepted when the build was made with it. A build that asked for nothing leaves no file, and its start listens to the variables, as before.
 
-To go back to `react-dom/server`, take the setting away, or write `"engine": "react"`, and build.
+[`borgo deploy push`](deploy.md#borgo-deploy-push) builds on the server, so a flag you type on your own machine does not reach it. Write the engine in `package.json`: that goes with the app.
+
+### Back to react-dom
+
+To go back for good, take the setting away, or write `"engine": "react"`, and build.
+
+To go back at once, without a build, start the same build with `BORGO_SSR=react`. `react-dom/server` then draws every page, and the start says so in one line. The pages are the same and answer the same. What you lose is what only Intarsio does: its speed, what [`keep()`](api-reference.md#borgo-frameworkkeep) keeps, `cache()` in server components (it calls the function each time), the static segments, and going between server pages without a document. It also holds for the processes of a later `borgo reload`. The other way is refused: a build made for `react-dom` has no files for Intarsio.
 
 ## Under borgo dev
 
@@ -54,23 +60,30 @@ To go back to `react-dom/server`, take the setting away, or write `"engine": "re
 
 ## The second drawing
 
-In development React warns about mistakes: a missing `key`, `class` for `className`, a field with a `value` and no `onChange`, a `NaN` in a style. Those words are in `react-dom`, and Intarsio has none of them. So when `borgo dev` has sent a page that Intarsio drew, `react-dom` draws the same page once more. What it draws is thrown away. Two things are kept:
+In development React warns about mistakes: a missing `key`, `class` for `className`, a field with a `value` and no `onChange`, a `NaN` in a style. Those words are in `react-dom`, and Intarsio has none of them. So when `borgo dev` has sent a page that Intarsio drew, it has the page drawn once more, by `react-dom` and by Intarsio. Both are thrown away. Two things are kept:
 
-- **its warnings**, in the terminal, with the line of your code when React knows it. Each is said once in a session, until you save a file;
-- **the comparison of the two pages.** They have to be the same. If they are not, the terminal and the overlay say where, with both sides ([BORGO_E4220](errors.md#borgo_e4220)). That is a fault of borgo's: please report it.
+- **the warnings of `react-dom`**, in the terminal, with the line of your code when React knows it. Each is said once, until you save a file;
+- **the comparison of the two.** They have to be the same. If they are not, the terminal and the overlay say where, with both sides ([BORGO_E4220](errors.md#borgo_e4220)). That is a fault of borgo's: please report it.
 
-The second drawing starts after the page has left, when the server has been quiet for a moment. It follows a `GET` that draws a document, and never the answer of an action. A page that `react-dom` drew in the first place has no second drawing.
+This is done in a process of its own, which `borgo dev` starts with the first page, starts again when you save, and ends with the session. It serves nobody and has no port. So the page you look at never waits for it, and nothing it does can reach a page: it shares no variable, no promise and no batch with the server.
 
-It is meant to leave no trace:
+**It draws with what the page had.** The server hands it a copy of the request, of what the loaders gave, of the answers to the page's `fetch` calls and of the answers to its questions of permission. A call gets the answer it had, and nothing is sent, not even a `GET`.
 
-- The api and `fetch` are not called again: it is given the answers the page had. This is true for a `POST` too. If it asks for something the page did not ask for, it is stopped, and nothing is said.
-- What your components print with `console` is not printed again.
-- Its errors are not shown, and one that takes more than five seconds is stopped.
+**It can change nothing.** Your app is loaded there a second time, so what a module does at its top runs there too. A file it writes, a connection it opens or a program it starts goes nowhere, and a SQLite database can only be read. An addon in machine code is the one thing borgo cannot hold back.
 
-**Your components run more than once for each page in development.** React does the same in the browser with `<StrictMode>`. A component must not change anything while it is drawn. If one writes a file or a database by itself, without `fetch`, it writes again. If one puts a value in a variable of its module, the second drawing puts another there.
+Some pages have no second drawing. Then you do not see React's warnings for them. `borgo dev` says why, once, and not again after you save a file:
 
-If requests of your app share a batch, a call made in the second drawing may be one that another page waits for. While a request is being answered, borgo sends such a call if it is a `GET`, and refuses it with an error that says so if it is not.
+- a loader gives a component something that cannot be copied to another process: a function (the `api` of a loader is one), an object of a class, a promise;
+- the page reads the answer of a `fetch` as a stream (`res.body`), cancels it, or does not wait for it;
+- the page and its answers are more than 4 MB;
+- a component asks there for something the page had not asked for. This is the case when your module keeps an answer from an earlier page: the other process does not have it;
+- a component writes, connects or starts something while it is drawn;
+- it takes more than six seconds, or it throws there.
 
-A component may give something else each time and be right: the hour, a random number, a counter. When the two pages differ, borgo draws each of them again several times. If one of them does not come out the same, the component is the reason, and borgo says nothing.
+A component that does one of the last three costs a process. After two, borgo leaves that page alone until you save. If your app cannot be loaded a second time at all, there is no second drawing, and the terminal says so.
 
-`BORGO_DEV_COMPARE=0` turns the second drawing off: no warnings of React's for the server's half of a page, and no comparison.
+Nor is there one for the answer of an action, or for a page that `react-dom` drew in the first place. When many pages are asked for at once, only the newest four wait: the others are left out.
+
+A component may give something else each time and be right: the hour, a random number, a counter. When the two differ, borgo draws each of them again several times. If one of them does not come out the same, the component is the reason, and borgo says nothing.
+
+`BORGO_DEV_COMPARE=0` turns the second drawing off: no warnings of React's for the server's half of a page, no comparison, and no second process. `borgo start` never has one, whatever its environment says.
