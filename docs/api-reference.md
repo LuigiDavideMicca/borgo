@@ -597,13 +597,14 @@ New in 2.0: [mutations from the browser](mutations.md). An entry of its own, so 
 
 ### `borgo-framework/keep`
 
-New in 2.0, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of `BORGO_ENGINE=2`: a component whose output is kept and used again. The rule and its limits are in [the design note](design/component-cache.md). Refused in what a browser is sent ([`BORGO_E4212`](errors.md#borgo_e4212)).
+New in 2.0, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of `BORGO_ENGINE=2`: a component whose output is kept and used again, and one that is drawn for each visitor on a page that is kept. [Kept components and live parts](kept-components.md) is the guide; the rule and its limits are in [the design note](design/component-cache.md). Refused in what a browser is sent ([`BORGO_E4212`](errors.md#borgo_e4212)).
 
 | Export | What it is for | Stability |
 | --- | --- | --- |
 | `keep(name, options, component)` | A component whose output is kept under its name, its props, the tenant and the site, and what it declares. `options`: `revalidate`, seconds or `"manual"`; `tags`, a list or a function of the props; `per`, what it reads besides: `"visitor"`, `"language"`, `"theme"`; `can`, the permissions it asks, `["tasks.create"]` or a function of the props that returns `[["tasks.delete", id]]`. The component is called with its props, which are null, booleans, numbers, strings, plain arrays and objects (2 KiB at most), and with `{ api, once, can, canEach, denied }`, which answer what `can:` declares, `site` or `tenant`, and what `per` names: `session` and `locals`, `lang` and `t`, `theme`. One that reads anything else of the request is not kept ([`BORGO_E4210`](errors.md#borgo_e4210)); a batch shared between requests, a `DataLoader` at the top of a module, cannot be seen and must be made with `once`. Called at the top of a module. | new |
+| `live(name, { fallback }, component)` | A component that is drawn for each visitor, also where its page is kept with `revalidate`: the front sends the kept page at once and asks for this alone. The component is called with its props, which are the kept page's and of the same kinds as those of `keep`, and with `{ session, locals, country, lang, t, theme, api, once, can, canEach, denied }` and `site` or `tenant`. `fallback` is part of the kept page: it is shown while the component is slow, and when it failed. It cannot redirect or set a cookie ([`BORGO_E4214`](errors.md#borgo_e4214)). Where the page cannot be kept with it the log says why ([`BORGO_E4215`](errors.md#borgo_e4215)). On a page that is not kept it is a component like any other. With one on it, a page behind a `guard` or `middleware.ts` can be kept: they answer first. | new |
 | `ignoreContext(storage)` | An `AsyncLocalStorage` whose value says nothing of who the visitor is, a tracer's: a kept component may read it. | new |
-| `KeepOptions`, `KeepContext`, `KeepPer` | Their types. | new |
+| `KeepOptions`, `KeepContext`, `KeepPer`, `LiveContext` | Their types. | new |
 
 ### `borgo-framework` — values
 

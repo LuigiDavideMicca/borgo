@@ -1,6 +1,6 @@
 # Design note: a component that is kept, and a kept page with live parts
 
-Status: **approved; steps 1 to 3 of [nine](#how-it-would-be-built) are built**: `keep`, its rule, its store and its purge. `live`, the kept page with live parts, stored client components and prerendering are not: what this page says of them is a plan. It covers row G6 of the 2.0 gap list: a component whose output is reused, and a page kept for everybody with parts drawn for one visitor. Both are for server pages (`hydrate = false`) with `BORGO_ENGINE=2`. The decisions are [at the end](#decisions).
+Status: **approved; steps 1 to 6 of [nine](#how-it-would-be-built) are built**: `keep`, its rule, its store and its purge, with client components and islands in it; `live`, and the kept page with live parts, behind a guard too. Answers to a navigation with live parts, client components in a live part, and prerendering are not: what this page says of them is a plan. [For who writes an app](../kept-components.md). It covers row G6 of the 2.0 gap list: a component whose output is reused, and a page kept for everybody with parts drawn for one visitor. Both are for server pages (`hydrate = false`) with `BORGO_ENGINE=2`. The decisions are [at the end](#decisions).
 
 The numbers were measured for this note on 29 December 2026 with Bun 1.5.0, Go 1.27.5 and React 19.3.1, on loopback, on a four-core i7-1165G7 with Windows **busy with other test runs**. Read the ratios, not the microseconds. The probes were small throwaway programs, not borgo.
 
@@ -214,13 +214,13 @@ A `per: ["visitor"]` copy can outlive a role that was taken away, by at most `re
 
 ### What is stored
 
-**Now, one string cut where its ids stand**, so that `useId` is the page's own in each place it lands. Until step 4 a kept component is therefore drawn in its place, for each request and with one line of the log, when it holds a client component, an `<Island>` or an `<OnlyIfDrawn>`, or stands inside a client component, a `<select>` or the head. An image in it is not preloaded, and the `<!-- -->` React writes between two texts is missing at its edges. In its place too is every one on the few pages react-dom draws while the renderer loads. A page kept with `revalidate` is not kept with such a component in it.
+**Text cut where its ids stand**, so that `useId` is the page's own in each place it lands, and where its client components and islands stand. A kept component is drawn in its place, for each request and with one line of the log, when it holds an `<OnlyIfDrawn>`, a client component with server children or one inside a `<Suspense>`, or stands inside a client component, a `<select>` or the head. An image in it is not preloaded, and the `<!-- -->` React writes between two texts is missing at its edges. In its place too is every one on the few pages react-dom draws while the renderer loads. A page kept with `revalidate` is not kept with such a component in it.
 
-**With step 4**, not one string: **pieces of HTML with the client boundaries and islands between them**, kept as type and props and drawn anew each time by the engine's existing machinery for finished HTML. So ids, tokens and the records at the end of the page are right in each page they land in. `useId` needs a prefix for each use: two separate renders both began at `_R_0_` in the probe. Refused in the first version, by name: a client component *with server children* inside `keep`, and `live` inside `keep`.
+**The client components and islands**, of React and of the other frameworks, are kept as type and props and drawn anew each time by the engine's existing machinery, in the contexts of the page. So ids, tokens and the records at the end of the page are right in each page they land in. Their props are what the fill saw, and so fall under its rule. `useId` needs a prefix for each use: two separate renders both began at `_R_0_` in the probe. Refused in the first version, by name: a client component *with server children* inside `keep`, and `live` inside `keep`.
 
 ## A kept page with live parts
 
-**Making the copy.** The front asks for the shared render as now. If the page drew a `live`, Bun answers in a framed form: first a list of the live parts (offset, name, props, fallback), then the bytes. The offsets are counted, never searched for in the HTML, where a visitor's text could forge a mark. The front keeps the pieces between, each already compressed, and forgets the frame if a count does not fit. Only borgo's renderer writes this form; a page it hands to react-dom is not kept and says so. The status is 200 or nothing is kept.
+**Making the copy.** The front asks for the shared render as now. If the page drew a `live`, Bun answers in a framed form: first a list of the live parts (offsets, name, props), then the bytes. Bun finds the offsets by marks that hold a random word made for that one render, which no text of the page could know, and takes the marks out; each must be there once and in order. The front keeps the pieces between, each already compressed, and forgets the frame if a count does not fit. Only borgo's renderer writes this form; a page it hands to react-dom is not kept and says so. The status is 200 or nothing is kept.
 
 **A request.** The app's Go middleware, redirects, language and theme come first, as now. Then:
 
@@ -260,7 +260,7 @@ The status is sent. These are the consequences, not defects to hide:
 | reads a permission that has no answer | its fallback |
 | is slow | in place within the budget, then late, then at the render's deadline its fallback |
 | draws an island | its script is named by the part's frame and written once, with the nonce, before the end of the page |
-| reads a React context provided above it on the page | an error that names the context: the page around it was not drawn |
+| reads a React context the page may provide above it, or holds a client component | it cannot be drawn without its page: the first visitor sees its fallback, the copy is dropped, and from then on the page is drawn whole and not kept, with one line that names the reason |
 | the visitor leaves | the request to Bun is aborted |
 | Bun is down or full, no guard | the kept page with its fallbacks, 200, counted. This is new: today a page with one personal part is an error then |
 
@@ -270,7 +270,7 @@ The status is sent. These are the consequences, not defects to hide:
 
 The format on `2.0/navigation` fits: a live part is its waiting part. The kept answer holds the lines up to the header, template and page; each part arrives as `["w", token, number, node]` or `["x", ...]` if it failed; the front writes the closing `["z", ...]`, because only it knows how many lines went. Two things must be agreed with that branch: the header's `code` must list the client components of *every* part the page can draw, since it leaves first; and the kept answer stays under its own key (`navigationKey`). `X-Borgo-Who` is said per request and is in no copy, as there.
 
-**Now, with steps 1 to 3 and the navigation together**: in an answer to a navigation a kept component is drawn in its place, for whoever asks, and the log says nothing of it, since nothing is wrong with the component. The shared render of an answer says so to the front (`X-Borgo-Unkept`), so that answer is not kept, while the document is: the copy would have neither the component's time nor its tags. To keep nodes beside the HTML belongs with step 4, which cuts what is kept into pieces, or with step 7.
+**Now, with steps 1 to 3 and the navigation together**: in an answer to a navigation a kept component is drawn in its place, for whoever asks, and the log says nothing of it, since nothing is wrong with the component. The shared render of an answer says so to the front (`X-Borgo-Unkept`), so that answer is not kept, while the document is: the copy would have neither the component's time nor its tags. To keep nodes beside the HTML belongs with step 7. **A page with a `live` too**: its answer is drawn whole, for who asks, and is not kept; the document is.
 
 ## Made at build
 
@@ -302,9 +302,9 @@ Each step can be merged alone, and does nothing for an app that does not use it.
 | 1, built | The fill: key, scope, doors in Bun, refusals; `keep` that never stores | 550 | every row of the table of reads, each also swallowed and after an `await` |
 | 2, built | The marks in Go, `IsFill`, and the purge log with its number | 350 | an answer that reads late; a gap in the log; a purge racing a lookup |
 | 3, built | The store: limits, one fill, stale, tags and lifetimes that travel up | 350 | the output equals the uncached one; floods; purge at every moment of a fill |
-| 4 | Stored pieces in the engine; ids; islands and client components in `keep` | 250 | two uses on one page; the comparison with react-dom |
-| 5 | Live parts: the frame, the pieces in Go, one gzip, in place and late | 800 | kept part plus parts equals the whole render, over a corpus; cuts at every byte |
-| 6 | Guards with the verdict first | 200 | nothing leaves before the verdict, looked at on the socket |
+| 4, built | Stored pieces in the engine; ids; islands and client components in `keep` | 250 | two uses on one page; the comparison with react-dom |
+| 5, built | Live parts: the frame, the pieces in Go, one gzip, in place and late | 800 | kept part plus parts equals the whole render, over a corpus; cuts at every byte |
+| 6, built | Guards with the verdict first | 200 | nothing leaves before the verdict, looked at on the socket |
 | 7 | Navigation answers; client components in live parts | 350 | the navigation branch's vectors, with parts |
 | 8 | Prerendering at build; `borgo export`; the comparison in dev; docs | 350 | a deploy whose first request is a hit |
 | 9 | The image without a renderer | 200 | every kind of page that must prevent it |

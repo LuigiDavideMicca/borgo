@@ -840,7 +840,9 @@ Name the locale too, as above: the server's default and the browser's are not th
 
 ## Cached pages
 
-A page that is the same for every visitor can say so, and stop rendering per request. Two things decide whether it really is cached: the copy is rendered as nobody - no session, no cookies - so a loader that reads `session` serves everyone the logged-out page; and a page `middleware.ts` can reach is never cached, so a matcher-less `middleware.ts` turns caching off for every page:
+A page that is the same for every visitor can say so, and stop rendering per request. Two things decide whether it really is cached: the copy is rendered as nobody - no session, no cookies - so a loader that reads `session` serves everyone the logged-out page; and a page `middleware.ts` can reach is never cached, so a matcher-less `middleware.ts` turns caching off for every page. In 2.0 a server page can be kept for everybody and still have a menu or a cart that is each visitor's, behind a guard too: [live parts](kept-components.md).
+
+In its simplest form:
 
 ```tsx
 import type { LoaderContext } from "borgo-framework";
