@@ -144,8 +144,7 @@ The last twenty the server saw and the last twenty a browser reported are kept a
     source?: { file, line, column, lines: { line: number, text: string }[] },
     frames: { file, line, column, fn?, app: boolean }[],
     route?: string,                               // "GET /tasks/3"
-    hydration?: string[],                         // the lines of the diff
-    diff?: string[],                              // of a "difference": what Intarsio drew and what react-dom draws
+    hydration?: string[],                         // the lines of the diff; of a "difference", Intarsio's side and react-dom's
     borgo: string,                                // the version
     docs: string                                  // node_modules/borgo-framework/docs/<page>
   }[]

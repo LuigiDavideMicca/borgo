@@ -7,7 +7,7 @@ import { cache } from "../../../src/cache";
 import { parseStack } from "../../../src/dev-errors";
 import { compareDrawings } from "../../../src/drawing-compare";
 import { reactContexts } from "../../../src/react-contexts";
-import { elementStack, secondDrawings, type SecondOptions } from "../../../src/second-drawing";
+import { devDrawings, elementStack, secondDrawings, type SecondOptions } from "../../../src/second-drawing";
 import { createStringSsr } from "../../../src/ssr-string/index";
 import { cases, resetCache } from "../corpus";
 import { collect, renderToHtml, Unsupported } from "../engine";
@@ -40,9 +40,10 @@ const out: Record<string, unknown> = {};
 
 // one page, and what came of it
 type El = () => React.ReactNode;
-const visit = async (el: El, more: { react?: El; options?: Partial<SecondOptions>; address?: string; twice?: boolean } = {}) => {
+const visit = async (el: El, more: { react?: El; options?: Partial<SecondOptions>; address?: string; twice?: boolean; route?: string } = {}) => {
   printed.length = calls.length = 0;
   const differs: unknown[] = [];
+  const reacts: string[] = [];
   const second = secondDrawings({ differs: (_, difference) => (differs.push(difference), difference), owners: () => elementStack(React), place: (stack) => parseStack(stack).filter((one) => one.file.endsWith("second.tsx")).map((one) => `${one.fn}:${one.line}`)[0], quiet: 5, ...more.options });
   const address = more.address ?? "/x";
   try {
@@ -50,7 +51,7 @@ const visit = async (el: El, more: { react?: El; options?: Partial<SecondOptions
       const element = el();
       const other = more.react?.() ?? element;
       const began = performance.now();
-      const stream = await second.page({ file: "pages/x.tsx", address, hydrated: true, ours: () => whole(element), react: (signal) => ready(other, signal) }, () => ssr(element, silent, "x") as never);
+      const stream = await second.page({ file: "pages/x.tsx", address, hydrated: true, ours: () => whole(element), react: async (signal) => (reacts.push(""), (reacts[reacts.length - 1] = await ready(other, signal))) }, () => ssr(element, silent, more.route ?? "x") as never);
       const html = await new Response(stream as never).text();
       const sent = performance.now() - began;
       const [atOnce, seen] = [printed.length, calls.length];
@@ -59,7 +60,7 @@ const visit = async (el: El, more: { react?: El; options?: Partial<SecondOptions
     };
     const first = await view();
     if (more.twice) await view();
-    return { ...first, differs, printed: [...printed], calls: [...calls] };
+    return { ...first, differs, reacts, printed: [...printed], calls: [...calls] };
   } finally {
     second.close();
   }
@@ -127,7 +128,79 @@ for (const [name, el] of Object.entries(impure)) (out.impure as Record<string, u
 const double = cache((n: number) => ({ n: n * 2 }));
 const Same = () => <p>{String(double(21) === double(21))}</p>;
 const same = await visit(() => <Same />);
-out.cached = { html: same.html, differs: same.differs };
+out.cached = { html: same.html, reacts: same.reacts, differs: same.differs };
+
+// react's own warnings, again for another request and in the drawings that make sure
+out.again = (await visit(() => <Rows />, { twice: true })).printed.filter((line) => line.includes("unique")).length;
+let w = 0;
+const Warns = () => <Odd {...{ [`aria-w${w++}`]: "x" }} />;
+out.rounds = (await visit(() => <p>x</p>, { react: () => <Warns /> })).printed.filter((line) => line.includes("aria-w")).length;
+// react-dom alone draws it one way and then another
+out.reactAlone = (await visit(() => <p>x</p>, { react: () => <Counter /> })).differs;
+
+// a page react-dom drew already, from the start or in a part that came later
+const Titled = async () => (await new Promise((r) => setTimeout(r, 5)), <title>x</title>);
+out.refusedLater = (await visit(() => <main><React.Suspense fallback="..."><Titled /></React.Suspense></main>, { route: "titled" })).reacts.length;
+{
+  const second = secondDrawings({ differs: () => {}, quiet: 1 });
+  let reacts = 0;
+  const page = { file: "pages/x.tsx", address: "/x", hydrated: true, ours: async () => "", react: async () => (reacts++, "") };
+  await new Response((await second.page(page, async () => new Response("x").body as never)) as never).text();
+  await new Promise((r) => setTimeout(r, 40));
+  second.close();
+  out.byReact = reacts;
+}
+
+// pages that are asked for one after the other are not held up by the second drawing of the first
+{
+  const second = secondDrawings({ differs: () => {}, quiet: 40 });
+  let reacts = 0;
+  let during = 0;
+  for (let i = 0; i < 12; i++) {
+    const page = { file: "pages/x.tsx", address: `/${i}`, hydrated: true, ours: async () => "", react: async () => (reacts++, `<p>${i}</p>`) };
+    await new Response((await second.page(page, () => ssr(<p>{i}</p>, silent, "x") as never)) as never).text();
+    during = reacts;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  await second.found("/11");
+  out.quiet = { during, after: reacts };
+  second.close();
+}
+
+// what a page asks of the api about its visitor
+{
+  const before = globalThis.fetch;
+  const second = secondDrawings({ differs: () => {}, quiet: 1 });
+  const questions: string[] = [];
+  const scope = second.asks({ ask: async (action: string, resources: string[]) => (questions.push(`${action} ${resources}`), { ok: true }) } as never) as any;
+  const May = async ({ what }: { what: string }) => <p>{JSON.stringify(await scope.ask("read", [what]))}</p>;
+  const drawn: string[] = [];
+  const see = async (first: string, then: string) => {
+    const page = { file: "pages/x.tsx", address: "/x", hydrated: true, ours: async () => "", react: async (signal: AbortSignal) => {
+      const html = await ready(<React.Suspense><May what={then} /></React.Suspense>, signal);
+      return drawn.push(html), html;
+    } };
+    await new Response((await second.page(page, () => ssr(<React.Suspense><May what={first} /></React.Suspense>, silent, "x") as never)) as never).text();
+    await second.found("/x");
+  };
+  await see("1", "1");
+  await see("2", "3");
+  out.permissions = { questions, drawn: drawn.filter((html) => html.includes("&quot;ok&quot;")).length };
+  second.close();
+  out.closed = [globalThis.fetch === before, (globalThis as any)[Symbol.for("borgo.ssr.cache")].again === undefined];
+}
+
+// what a difference shows is a visitor's as well: the terminal is given no control character
+{
+  printed.length = 0;
+  const second = devDrawings(React);
+  const page = (word: string) => <i title={word}>x</i>;
+  const given = { file: "pages/x.tsx", address: "/x", hydrated: true, ours: () => whole(page("\u001b[2Ja")), react: () => ready(page("\u001b[2Jb")) };
+  await new Response((await second.page(given, () => ssr(page("\u001b[2Ja"), silent, "x") as never)) as never).text();
+  const found = await second.found<{ hydration: string[] }>("/x");
+  second.close();
+  out.shown = { printed: [...printed], diff: found!.hydration };
+}
 
 // a difference: the renderer's fault, stood for by a page react-dom is given with one word changed
 const Page = ({ word }: { word: string }) => <main><ul><li>one</li><li className="x">{word}</li></ul></main>;

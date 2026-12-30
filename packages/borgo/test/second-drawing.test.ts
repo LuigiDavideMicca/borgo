@@ -1,6 +1,8 @@
 // The second drawing of borgo dev --intarsio (src/second-drawing.ts): what react-dom says of a page Intarsio drew
 import { beforeAll, describe, expect, test } from "bun:test";
 import { compareDrawings } from "../src/drawing-compare";
+import { DEV_CALLER_HEADER } from "../src/dev-errors";
+import { COMPARE_PATH, compareAnswer } from "../src/second-drawing";
 import { program } from "./ssr-string/run";
 
 describe("two documents of one page", () => {
@@ -42,6 +44,26 @@ describe("two documents of one page", () => {
   test("markup of the app's that nobody can read to its end is not called a difference", () => {
     const raw = '<main><!--$?--><template id="B:0"></template>w<!--/$--></main><div hidden id="S:0"><b><div></b></div><script>$RC("B:0","S:0")</script>';
     same(raw, "<main><!--$--><b><div></b><!--/$--></main>");
+    same('<main><!--$?--><template id="B:0"></template>w<!--/$--></main><div hidden id="S:0"></div><p>x</p></div><script>$RC("B:0","S:0")</script>', "<main><!--$--></div><p>x</p><!--/$--></main>");
+  });
+});
+
+describe("GET /__borgo/dev/compare.json", () => {
+  const found = { page: null as unknown };
+  const ask = async (headers: Record<string, string>, init: RequestInit = {}, path = COMPARE_PATH) => {
+    const url = new URL(`http://localhost:3000${path}?page=%2Fx`);
+    const res = await compareAnswer(new Request(url, { ...init, headers: { host: "localhost:3000", [DEV_CALLER_HEADER]: "1", ...headers } }), url, { found: async () => found.page } as never, { behindFront: true, token: "t".repeat(32) });
+    return res && res.status;
+  };
+  const token = { "X-Borgo-Dev": "t".repeat(32) };
+  test("is for a page of the session, on this machine, and only read", async () => {
+    expect(await ask(token)).toBe(204);
+    expect(await ask({})).toBe(403);
+    expect(await ask({ "X-Borgo-Dev": "u".repeat(32) })).toBe(403);
+    for (const said of ["0", ""]) expect(await ask({ ...token, [DEV_CALLER_HEADER]: said })).toBe(403);
+    expect(await ask({ ...token, host: "example.com" })).toBe(403);
+    expect(await ask(token, { method: "POST" })).toBe(405);
+    expect(await ask(token, {}, "/__borgo/dev/errors.json")).toBeNull();
   });
 });
 
@@ -70,7 +92,19 @@ describe("a page of borgo dev", () => {
   });
   test("a call the page had not made is not made, and ends the second drawing", () => expect(r.unknown).toEqual({ calls: ["GET /other/0"], differs: [], printed: [] }));
   test("a component that is not pure is no difference, and nothing is said of it", () => expect(r.impure).toEqual({ counter: [], parity: [], first: [], random: [], coin: [], now: [] }));
-  test("cache() answers once in either drawing", () => expect(r.cached).toEqual({ html: "<p>true</p>", differs: [] }));
+  test("cache() answers once in either drawing", () => expect(r.cached).toEqual({ html: "<p>true</p>", reacts: ["<p>true</p>"], differs: [] }));
+  test("a warning is said once: not for the next request, nor by the drawings that make sure of a difference", () => {
+    expect([r.again, r.rounds]).toEqual([1, 1]);
+  });
+  test("what react-dom alone does not draw twice alike is no difference", () => expect(r.reactAlone).toEqual([]));
+  test("a page react-dom drew, whole or in a part that came later, is not drawn by it again", () => expect([r.byReact, r.refusedLater]).toEqual([0, 0]));
+  test("it waits until no page is asked for", () => expect(r.quiet).toEqual({ during: 0, after: 12 }));
+  test("a permission is asked once for both drawings, and one the page had not asked ends the second", () => expect(r.permissions).toEqual({ questions: ["read 1", "read 2"], drawn: 1 }));
+  test("what it had taken in hand is given back", () => expect(r.closed).toEqual([true, true]));
+  test("what is shown of a page holds no control character", () => {
+    expect(r.shown.printed.join("")).toContain('+ Intarsio   <i title="?[2Ja">');
+    expect(r.shown.diff).toEqual(["  in i", '+ <i title="?[2Ja">', '- <i title="?[2Jb">']);
+  });
   test("a difference is said once, with its place", () => {
     const one = { at: "main > ul > li (2)", ours: '"two"', react: '"tow"' };
     expect(r.difference).toEqual({ differs: [one], found: one });

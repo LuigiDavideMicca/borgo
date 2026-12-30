@@ -196,7 +196,7 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
       const wait = setTimeout(own.give, Math.max(1, until - performance.now()));
       const ends = new Promise<null>((resolve) => stop.signal.addEventListener("abort", () => resolve(null)));
       try {
-        return await Promise.race([marks.run({ of, second: own }, () => draw(stop.signal)).catch(() => null), ends]);
+        return await Promise.race([marks.run({ of, second: own }, () => draw(stop.signal)), ends]);
       } finally {
         clearTimeout(wait);
         own.over = true;
