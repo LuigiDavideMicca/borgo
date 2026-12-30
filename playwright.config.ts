@@ -244,6 +244,8 @@ const config = defineConfig({
     {
       name: "site-template",
       testMatch: /site-template|template-forms/,
+      // both files pack packages/borgo, which writes its docs/ anew: never at once
+      workers: 1,
     },
     // export rebuilds the example's production assets and adds scratch pages,
     // so it runs last, alone, against its own static server
