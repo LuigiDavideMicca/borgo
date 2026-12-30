@@ -2,7 +2,7 @@
 // build makes of islands/ and what the server renders with it. The frameworks
 // are those of e2e/fixtures/client-entries, a member of the workspace; what a
 // browser does with the rest is e2e/adapter-islands.e2e.ts.
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as React from "react";
@@ -25,6 +25,8 @@ import { registerCsrf, registerIslands, withIslandWatch } from "../src/internal"
 const repo = join(import.meta.dir, "../../..");
 const home = join(repo, "e2e/fixtures/client-entries/node_modules");
 const adapters = [svelte(), vue(), solid()];
+// a build of three frameworks on a busy machine, which moves the directory of the tests after it when it is given up on
+setDefaultTimeout(60_000);
 const cwd = process.cwd();
 const dirs: string[] = [];
 
