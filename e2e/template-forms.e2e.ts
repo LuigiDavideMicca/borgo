@@ -151,6 +151,14 @@ test("text is taken from the notes form by its own success alone: not by a note 
   await expect(items.first()).toHaveText("slow");
   await expect(details).toHaveValue("");
   await expect(title).toHaveValue("the next one");
+  // a field with a text of its own goes back to that
+  await details.evaluate((field: HTMLTextAreaElement) => void (field.defaultValue = "a first line"));
+  await details.fill("mine");
+  await title.fill("with a default");
+  await send.click();
+  await expect(items.first()).toHaveText("with a default");
+  await expect(details).toHaveValue("a first line");
+  await title.fill("the next one");
   // no answer at all: nothing was accepted
   await page.unroute("**/*");
   await page.route("**/*", (route) => (route.request().method() === "POST" ? route.abort() : route.continue()));

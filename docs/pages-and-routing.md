@@ -720,7 +720,8 @@ export function Emptied({ sent }: { sent?: Record<string, string> }) {
   useEffect(() => {
     for (const [name, text] of Object.entries(sent ?? {})) {
       const field = mark.current?.form?.elements.namedItem(name);
-      if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value === text.replaceAll("\r\n", "\n")) field.value = "";
+      if (!(field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type !== "hidden"))) continue;
+      if (field.value === text.replaceAll("\r\n", "\n")) field.value = field.defaultValue;
     }
   }, [sent]);
   return hydrated ? <input type="hidden" name="in-place" value="yes" ref={mark} /> : null;
@@ -742,6 +743,8 @@ return form.has("in-place") ? { added: sent } : redirect("/notes");
 ```
 
 It happens on this form's own success and on nothing else: a refused post gives back an `error` and no text, a post with no answer gives back nothing, and a field in which somebody went on writing while the answer was on its way no longer holds what was sent. The fields are the same ones, so the keyboard stays where it was. The hidden field is there only once the page is alive, so without JavaScript the answer is the redirect, and a reload adds nothing twice.
+
+It is for text that the browser holds: an `<input>` or a `<textarea>` with no `value`, which goes back to its `defaultValue`. A `<select>`, a checkbox, a radio and a hidden field are left as they are. So is a field with `value` and `onChange`: its text is in your state, and an effect on `actionData` of your own sets it.
 
 Two shorter ways lose text. A `key` on the field made of the newest row's id gives an empty field whenever that row changes: when somebody else adds one, or when it is deleted. `form.reset()` after the answer also takes away what was typed in the meantime.
 
