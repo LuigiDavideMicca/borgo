@@ -596,6 +596,8 @@ test("env.ts rebuilds the pages and the api", () => {
   expect(rebuildSides("pages/env.ts")).toEqual(["app"]);
   expect(rebuildSides("api/x.go")).toEqual(["api"]);
   expect(rebuildSides("notes.md")).toEqual([]);
+  // where the imports lead
+  expect([rebuildSides("tsconfig.json"), rebuildSides("lib/tsconfig.json")]).toEqual([["app"], []]);
 });
 
 // the template's .gitignore promised the watcher never rebuilt on an upload,
