@@ -123,7 +123,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4213: { where: "render", meaning: "It cannot be told whose page is being drawn, so what asks about its visitor is refused; or a second react is installed, which borgo may not see draw." },
   BORGO_E4214: { where: "render", meaning: "A live component of a kept page answered with a Response or a cookie, which leave with headers that are gone." },
   BORGO_E4215: { where: "render", meaning: "A page with a live component is not kept: what stands on it, or how the component is drawn, needs the page drawn whole." },
-  BORGO_E4216: { where: "render", meaning: "A page kept with revalidate, and with no live component, reads the session where nobody is signed in: everybody is given the page of who is not." },
+  BORGO_E4216: { where: "render", meaning: "A page kept with revalidate, and with no live component, reads the session, or copies its loader's whole context, where nobody is signed in: everybody may be given the page of who is not." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   BORGO_E5002: { where: "cli", meaning: "`borgo audit` was run outside the root of a borgo app, or was given an environment file it cannot read." },

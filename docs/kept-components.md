@@ -96,11 +96,11 @@ The page's status and headers have left when it is drawn. So it cannot **redirec
 
 It may hold islands, of React and of other frameworks. It may not hold a `"use client"` component or an `<OnlyIfDrawn>`, nor read a React context that a component of the page provides: it is drawn without the page around it. The first visitor who meets such a part sees its fallback. For the next minute the page is drawn whole for each request and is not kept, and the log says why ([`BORGO_E4215`](errors.md#borgo_e4215)). Then it is kept again, since it may have been one visitor's branch that needed it.
 
-HTML you write yourself, with `dangerouslySetInnerHTML`, is put in the page as it is, by a part in its place as by any page. In a late part it cannot reach the rest of the page, but a `<script>` in HTML that is not closed properly does not run.
+HTML you write yourself, with `dangerouslySetInnerHTML`, is put in the page as it is, by a part in its place as by any page. In a late part it cannot reach the rest of the page, but a `<script>` in HTML that is not closed properly does not run. Under a policy with `require-trusted-types-for 'script'` such a late part, sent as text because it could not be sent as markup, stays its fallback.
 
 ### The rest of the page is everybody's
 
-On a page with a live part, everything outside it follows the rule of `keep`. If the loader or a component of the kept part reads the session, a cookie, the visitor's country, or calls a route of your api that does, the page is not kept, and the log says what it read. Read it in a live component.
+On a page with a live part, everything outside it follows the rule of `keep`. If the loader or a component of the kept part reads the session, a cookie, the visitor's country, or calls a route of your api that does, the page is not kept, and the log says what it read. Read it in a live component. A loader that copies its whole context, as `({ params, ...rest })`, has read all of it.
 
 **The props of an island there are everybody's too**: they are in the copy as they were when it was drawn. An island that needs something of the visitor stands in a live component.
 
@@ -126,9 +126,13 @@ Copies of pages are also written to [`BORGO_CACHE_DIR`](deploy.md), and those of
 
 A copy made before the page had a guard is not served once the front knows of the guard, nor is one from the disk. `borgo start` and `borgo reload` begin with the new pages at once. If you restart the render service alone, as [two containers](deploy.md#two-containers-the-split) allow, the front asks it every two seconds which start it is of, so for **about two seconds** the old copy may still be answered. Replace the front too if that is too long.
 
-What a CDN or a [mirror](mirror.md) kept is another matter. The page was public, and they were told how long to keep it. When the front sees the guard arrive, it purges the page there, if [purges are set up](cdn.md). `borgo reload` does the same. A front that was itself started again cannot know what an earlier one gave out: call `borgo.Revalidate("/path")` after that deploy, or the old page may be answered from there until its `s-maxage` and `stale-while-revalidate` are over.
+What a CDN or a [mirror](mirror.md) kept is another matter. The page was public, and they were told how long to keep it. When the front sees the guard arrive, it purges the page there, if [purges are set up](cdn.md). `borgo reload` does the same: a copy the old build is still drawing is not given out as public, and the page is purged once more when the old build has answered everybody. Two builds that answer in turn behind one address, as in a rolling deploy, cause at most one purge of a path in ten seconds, and one after the last change.
 
-Because of that, **the loader of such a page must work with no session**. If it fails when nobody is signed in, the page is drawn for each request.
+A page with a parameter is purged by what is before it: a guard added to `/doc/:id` drops all of `/doc/*` there, and one added to `/:slug` drops the whole site, once for that deploy.
+
+A front that was itself started again cannot know what an earlier one gave out: call `borgo.Revalidate("/path")` after that deploy, or the old page may be answered from there until its `s-maxage` and `stale-while-revalidate` are over.
+
+The copy is drawn with nobody signed in, so **the loader of such a page must work with no session**. If it fails then, the page is drawn for each request.
 
 ## Going between pages by data
 
@@ -142,7 +146,7 @@ With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-with
 | Memory of kept pages, with their live parts | `BORGO_CACHE_BYTES`, as any [cached page](pages-and-routing.md#cached-pages) |
 | One kept component | 1 MiB |
 | How long a page waits for its parts in place | 100 ms in all; behind a guard, from its answer |
-| Renders that live parts may hold at once | three in four of `BORGO_MAX_RENDERS`, and one at least. With none free the page is shown with its fallbacks; one behind a guard is answered `503` with `Retry-After` |
+| Renders that live parts may hold at once | three in four of `BORGO_MAX_RENDERS`, and one at least; one client holds no more of them than its share of all renders. With none free the page is shown with its fallbacks. A guard is asked in a place like any page's, not in one of these |
 
 `borgo reload` starts with nothing kept. A page the old build kept is finished by the old build.
 

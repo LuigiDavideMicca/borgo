@@ -29,7 +29,9 @@ type oneBuild struct {
 	// built with BORGO_NAVIGATION
 	navigation bool
 	guards     atomic.Bool
-	server     *httptest.Server
+	// the visitor's cookie chooses the language, which no cdn keys on
+	oneLanguage atomic.Bool
+	server      *httptest.Server
 	// a page under /held waits here, and so does a shared render of /held-copy
 	hold    chan struct{}
 	holding chan string
@@ -59,7 +61,12 @@ func newOneBuild(t *testing.T, word, boot string) *oneBuild {
 			if b.table != nil {
 				b.table()
 			}
-			fmt.Fprintf(w, `{"boot":%s,"navigation":%t,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"],"guarded":%t},{"pattern":"/held-copy","seconds":60,"tags":["kept"]}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.navigation, b.bridge, b.guards.Load(), b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
+			table := fmt.Sprintf(`{"boot":%s,"navigation":%t,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"],"guarded":%t},{"pattern":"/held-copy","seconds":60,"tags":["kept"],"guarded":%t}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.navigation, b.bridge, b.guards.Load(), b.guards.Load(), b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
+			if b.oneLanguage.Load() {
+				table, _, _ = strings.Cut(table, `,"i18n"`)
+				table += "}"
+			}
+			io.WriteString(w, table)
 			return
 		}
 		b.renders.Add(1)
@@ -126,7 +133,7 @@ func aFrontOf(t *testing.T, first *oneBuild, id string) (*frontBuilds, *httptest
 		t.Fatal(err)
 	}
 	api := apiUnderTest()
-	b := &frontBuilds{api: api, key: testInternalKey, timeout: 10 * time.Second}
+	b := &frontBuilds{api: api, key: testInternalKey, timeout: 10 * time.Second, opts: frontOptions{cdn: true, security: &securityConfig{cdn: true}}}
 	u, _ := url.Parse(first.server.URL)
 	g := &servedBuild{id: id, boot: first.boot, site: site, assets: newAssetIndexLogged(outputs, false)}
 	g.pages = newIsr(nil, isrPersistFromEnv(outputs), func(string) {})

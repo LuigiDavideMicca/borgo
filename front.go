@@ -962,12 +962,13 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	f.draw(w, r)
+	f.draw(w, r, nil)
 }
 
 // draw has the render service answer a page as its visitor asks for it: the
-// page, or the live parts of one that is kept (isr_live.go)
-func (f *front) draw(w http.ResponseWriter, r *http.Request) {
+// page, or the live parts of one that is kept (isr_live.go), which hold a place
+// of within beside the one of the gate
+func (f *front) draw(w http.ResponseWriter, r *http.Request, within *renderGate) {
 	// what the app's middleware forwarded, encoded before the hop: locals.go
 	r, ok := withEncodedLocals(w, r)
 	if !ok {
@@ -1007,7 +1008,12 @@ func (f *front) draw(w http.ResponseWriter, r *http.Request) {
 		}
 		mine = release
 	}
-	if !f.gate.enter(r.Context().Done()) {
+	// (after the share: a request that waits for its client's holds no place
+	// another client waits for)
+	if entered := within.enter(r.Context().Done()); !entered || !f.gate.enter(r.Context().Done()) {
+		if entered {
+			within.leave()
+		}
 		mine()
 		if r.Context().Err() != nil {
 			w.WriteHeader(statusClientClosed)
@@ -1018,6 +1024,7 @@ func (f *front) draw(w http.ResponseWriter, r *http.Request) {
 	}
 	leave := sync.OnceFunc(func() {
 		f.gate.leave()
+		within.leave()
 		mine()
 	})
 	defer leave()
@@ -1044,15 +1051,43 @@ func livePlaces(gate *renderGate) int {
 }
 
 // liveParts is draw for the live parts of a kept page, within their places.
-// With none free nothing is said (respondLive): the page is shown with its
-// fallbacks, and one whose guard was to be asked is a 503 to come back after
+// With none free the page is shown with its fallbacks.
+//
+// A guard is asked as an uncached page is drawn: in a place of the gate and in
+// none of these, or the slow parts of one page would keep every guard from
+// being asked. Its parts want theirs once it has let the visitor in, and may
+// do without for as long as the page waits for them (liveInPlace): what is
+// ready by then never needed one
 func (f *front) liveParts(places *renderGate) func(http.ResponseWriter, *http.Request) {
+	if places == nil {
+		return func(w http.ResponseWriter, r *http.Request) { f.draw(w, r, nil) }
+	}
+	soon := &renderGate{slots: places.slots, wait: liveInPlace}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !places.enter(r.Context().Done()) {
+		a := liveAskOf(r)
+		if a == nil || !a.guarded {
+			f.draw(w, r, places)
 			return
 		}
-		defer places.leave()
-		f.draw(w, r)
+		ctx, stop := context.WithCancel(r.Context())
+		defer stop()
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.decided:
+			}
+			if a.verdict != liveLetIn {
+				return
+			}
+			if !soon.enter(ctx.Done()) {
+				stop()
+				return
+			}
+			<-ctx.Done()
+			soon.leave()
+		}()
+		f.draw(w, r.WithContext(ctx), nil)
 	}
 }
 

@@ -387,18 +387,15 @@ func TestLivePartsLeavePlacesForTheOtherPages(t *testing.T) {
 	}
 }
 
-// with no place to ask its guard in, a page is not shown and its visitor is
-// told to come back
+// with no place among the renders to ask its guard in, a page is not shown and
+// its visitor is told to come back
 func TestAGuardWithNoPlaceToBeAskedInIsAnError(t *testing.T) {
 	i, _, policy := guardedCopyOf(t)
-	places := newRenderGate(1, time.Millisecond)
-	places.enter(nil)
-	drawn := false
-	f := &front{}
-	busy := f.liveParts(places)
-	i.parts = func(w http.ResponseWriter, r *http.Request) { busy(w, r); drawn = true }
+	f := &front{gate: newRenderGate(1, time.Millisecond)}
+	f.gate.enter(nil)
+	i.parts = f.liveParts(newRenderGate(1, time.Millisecond))
 	w, _ := serve(t, i, policy, "/q?id=ada")
-	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !drawn {
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
 		t.Errorf("%d %v", w.Code, w.Header())
 	}
 	noneOfTheCopy(t, "busy", w.Body.String())
@@ -470,10 +467,10 @@ func TestAReloadPurgesWhatIsNoLongerEverybodys(t *testing.T) {
 		mu.Lock()
 		got := slices.Sorted(maps.Keys(purged))
 		mu.Unlock()
-		if slices.Equal(got, []string{"path /kept"}) {
+		if slices.Equal(got, []string{"path /held-copy", "path /kept"}) {
 			return
 		}
-		if len(got) > 1 || time.Now().After(end) {
+		if len(got) > 2 || time.Now().After(end) {
 			t.Fatalf("purged %v", got)
 		}
 	}

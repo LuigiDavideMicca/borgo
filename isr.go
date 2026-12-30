@@ -1511,6 +1511,9 @@ type isr struct {
 	noted    map[string]bool
 	notedAge []string
 	refused  map[string]isrRefusal
+	// the paths purged for a new table of pages a moment ago (purgeInTurn)
+	tablePurges map[string]*tablePurge
+	purgeAfter  func(time.Duration, func()) // time.AfterFunc, or a test's
 	// queued under the lock, done after it: file removals and log lines.
 	// Both used to happen inline, where a slow disk or a stalled stderr
 	// held the mutex every page request takes

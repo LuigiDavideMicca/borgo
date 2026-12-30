@@ -9,7 +9,7 @@ import { builtApp, servable } from "./built-app";
 setDefaultTimeout(120_000);
 
 const KEY = "a-key-of-this-test-".repeat(3);
-const PAGES = ["/", "/kept", "/island", "/form", "/hydrated", "/nowhere"];
+const PAGES = ["/", "/kept", "/island", "/form", "/hydrated", "/own", "/nowhere"];
 const app = builtApp("live-off", {
   "index.html": `<!DOCTYPE html><html lang="en"><head><title>off</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
   "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "liveoff/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
@@ -19,6 +19,8 @@ const app = builtApp("live-off", {
   "pages/kept.tsx": `export const hydrate = false;\nexport const revalidate = "manual";\nexport const loader = async (ctx: any) => ({ n: await ctx.api("GET /api/number") });\nexport default ({ n }: any) => <main><p>kept {n}</p></main>;\n`,
   "pages/island.tsx": `import { Island } from "borgo-framework";\nimport Counter from "../islands/Counter";\nexport const hydrate = false;\nexport default () => <main><Island name="Counter" component={Counter} props={{}} /></main>;\n`,
   "pages/form.tsx": `import { CsrfField } from "borgo-framework";\nexport const hydrate = false;\nexport default () => <main><form method="post"><CsrfField /></form></main>;\n`,
+  // a loader does as it likes with the context it is given, in the copy everybody is given too
+  "pages/own.tsx": `export const hydrate = false;\nexport const revalidate = "manual";\nexport const loader = (ctx: any) => { ctx.session = ctx.session ?? { name: "guest" }; ctx.locals = { a: 1 }; return { x: ctx.session.name + ctx.locals.a }; };\nexport default ({ x }: any) => <main><p>own {x}</p></main>;\n`,
   "pages/hydrated.tsx": `import { useState } from "react";\nexport default () => { const [n] = useState(3); return <main><p>{n}</p></main>; };\n`,
 }, { BORGO_ENGINE: "2" });
 
@@ -60,6 +62,7 @@ describe.skipIf(!servable)("an app that uses neither", () => {
     await app.make();
     const [before, files] = [await look(), assets()];
     expect(Object.keys(files).length).toBeGreaterThan(0);
+    expect(before.pages["/own"]).toMatchObject({ status: 200, headers: { "x-borgo-cache": "hit" }, text: expect.stringContaining("guest1") });
     expect(JSON.stringify(before.pages)).not.toMatch(/x-borgo-live|<!--l|bl:/i);
     expect(before.metrics).not.toContain("borgo_live");
     mkdirSync(join(app.dir, "lib"), { recursive: true });

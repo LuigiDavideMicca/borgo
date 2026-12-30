@@ -283,31 +283,77 @@ func (i *isr) newTable(was, is []policyEntry) {
 	i.mu.Lock()
 	clear(i.refused)
 	i.mu.Unlock()
-	for _, path := range noLongerShared(was, is) {
+	paths := noLongerShared(was, is)
+	for _, path := range paths {
 		i.invalidatePath(path)
-		purgePath(path)
-		// a page of a tenant is purged by its tag, as RevalidateIn does
-		if tenant.On() {
-			emitPurge(purgeKindTag, everyTenantTag)
-		}
+	}
+	for _, path := range everybodysPurges(paths) {
+		i.purgeInTurn(path)
 	}
 }
 
-// follow is newTable for the build that takes another's place under one
-// front: what the old one gave a cdn or a mirror as everybody's, and this one
-// does not, is purged there. Its table may take a moment to be read
-func (p *policySource) follow(old *policySource, serving func() *servedBuild, g *servedBuild) {
-	if p == nil || old == nil || p.onTable == nil {
+// everybodysPurges is what the pages of these paths are purged by: each path,
+// and once the tag of every tenant ("") where a page may be a tenant's, as
+// RevalidateIn has it
+func everybodysPurges(paths []string) []string {
+	if len(paths) > 0 && tenant.On() {
+		return append(slices.Clone(paths), "")
+	}
+	return paths
+}
+
+func purgeOfTable(path string) {
+	if path == "" {
+		emitPurge(purgeKindTag, everyTenantTag)
+	} else {
+		purgePath(path)
+	}
+}
+
+// tablePurgeEvery: a path is purged for a new table at most once in this long.
+// In a rolling deploy two builds answer in turn behind one address, and each
+// answer of the other one is a new table
+const tablePurgeEvery = 10 * time.Second
+
+type tablePurge struct {
+	at time.Time
+	// said again since: purged once more when its time has passed, so what was
+	// given out under any table before the last is gone in the end
+	again bool
+}
+
+func (i *isr) purgeInTurn(path string) {
+	i.mu.Lock()
+	now := i.now()
+	for of, p := range i.tablePurges {
+		if now.Sub(p.at) >= tablePurgeEvery {
+			delete(i.tablePurges, of)
+		}
+	}
+	p := i.tablePurges[path]
+	if p != nil {
+		if !p.again {
+			p.again = true
+			after := i.purgeAfter
+			if after == nil {
+				after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+			}
+			after(tablePurgeEvery-now.Sub(p.at), func() {
+				i.mu.Lock()
+				p.at, p.again = i.now(), false
+				i.mu.Unlock()
+				purgeOfTable(path)
+			})
+		}
+		i.mu.Unlock()
 		return
 	}
-	was := old.current.Load()
-	for was != nil && serving() == g {
-		if is, ok := p.routes(); ok {
-			p.onTable(was.entries, is.entries)
-			return
-		}
-		time.Sleep(policyRetryAfter)
+	if i.tablePurges == nil {
+		i.tablePurges = map[string]*tablePurge{}
 	}
+	i.tablePurges[path] = &tablePurge{at: now}
+	i.mu.Unlock()
+	purgeOfTable(path)
 }
 
 // look asks the render service which boot of it answers, with no page to

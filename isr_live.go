@@ -555,6 +555,10 @@ func staysIn(html string) bool {
 			continue // a "<" of a text
 		}
 		name := rest[:len(rest)-len(strings.TrimLeft(rest, "abcdefghijklmnopqrstuvwxyz0123456789-:"))]
+		// (a name goes on to a space, a "/" or the end, whatever is in it)
+		if after := rest[len(name):]; after == "" || strings.IndexByte(" \t\n\r\f/>", after[0]) < 0 {
+			return false
+		}
 		end := tagEnd(rest)
 		if end < 0 {
 			return false
@@ -591,29 +595,21 @@ func staysIn(html string) bool {
 // tagEnd is where the tag that s begins with ends, after its ">", or -1 for
 // one not written as name="value": a quote opens a value there alone
 func tagEnd(s string) int {
-	valued := false
 	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
+		switch s[i] {
 		case '>':
 			return i + 1
-		case '<', '`':
+		case '<', '`', '"', '\'':
 			return -1
-		case ' ', '\t', '\n', '\r', '\f', '/':
-			valued = false
 		case '=':
-			if before := s[i-1]; valued || !(isUnreserved(before) || before == ':' || before == '@') || i+1 == len(s) || strings.IndexByte(" \t\n\r\f", s[i+1]) >= 0 {
+			if before := s[i-1]; !(isUnreserved(before) || before == ':' || before == '@') || i+1 == len(s) || s[i+1] != '"' && s[i+1] != '\'' {
 				return -1
 			}
-			valued = true
-		case '"', '\'':
-			if s[i-1] != '=' {
-				return -1
-			}
-			end := strings.IndexByte(s[i+1:], c)
+			end := strings.IndexByte(s[i+2:], s[i+1])
 			if end < 0 {
 				return -1
 			}
-			i += end + 1
+			i += end + 2
 		}
 	}
 	return -1

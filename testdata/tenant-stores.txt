@@ -15,6 +15,7 @@ isr.saveGen             tenant  by cache key
 isr.toSave              tenant  by cache key
 isr.landed              tenant  by cache key
 isr.refused             tenant  by cache key
+isr.tablePurges         shared  the patterns of the build's pages, which are everybody's
 isr.noted               tenant  by cache key: what was logged once of a page
 tenantMemo.policies     tenant  hangs from one tenant's answer: its pages' policies with its tags
 mirror.counts           shared  a mirror's own counts, by outcome

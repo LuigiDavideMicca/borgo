@@ -447,7 +447,7 @@ A page that exports `revalidate` and shows a component made with `live()` is dra
 
 ## BORGO_E4216
 
-A page that exports `revalidate`, and shows no component made with `live()`, read the session while the copy of it was drawn that everybody is given. Nobody is signed in there, so whoever is signed in sees the page of who is not. Nothing of a visitor is in the copy, and the page is kept as before: this is a warning, once for each page. Read the session in a [live component](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors), or in the browser; or drop `revalidate`, and the page is drawn for each request.
+A page that exports `revalidate`, and shows no component made with `live()`, read the session while the copy of it was drawn that everybody is given. Nobody is signed in there, so whoever is signed in may see the page of who is not. A loader that copies its whole context, as `({ params, ...rest })` or `{ ...ctx }`, has read the session too, as far as borgo can tell: if it does nothing with it, take what it needs by name and the warning goes. Nothing of a visitor is in the copy, and the page is kept as before: this is a warning, once for each page. Read the session in a [live component](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors), or in the browser; or drop `revalidate`, and the page is drawn for each request.
 
 ## BORGO_E5001
 

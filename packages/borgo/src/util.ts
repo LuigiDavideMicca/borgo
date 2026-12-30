@@ -1959,6 +1959,20 @@ export function freshCookieRequest(req: Request, setCookies: string[]): Request 
 // the match a request already did, handed on
 export type RouteMatch = { route: Route; params: RouteParamValues };
 
+// An entry of the context that says when it is read. For all else it is the
+// plain property it stands for: assigned, redefined, deleted or copied, it is
+// the loader's own from there on, on the object that was written to
+function toldWhenRead<T extends object>(ctx: T, name: string, read: () => unknown): T {
+  return Object.defineProperty(ctx, name, {
+    enumerable: true,
+    configurable: true,
+    get: read,
+    set(this: object, value: unknown) {
+      Object.defineProperty(this, name, { value, enumerable: true, configurable: true, writable: true });
+    },
+  });
+}
+
 // The request of the copy everybody is served, as a page's loader is given it.
 // It has nobody's cookie; who asks for one is told on, since the page they get
 // is the one of who is not signed in. A clone of it says nothing
@@ -1969,6 +1983,8 @@ function nobodysRequest(req: Request, read: (what: string) => void): Request {
   for (const method of ["get", "has"] as const) {
     const real = Headers.prototype[method];
     Object.defineProperty(own.headers, method, {
+      configurable: true,
+      writable: true,
       value: (name: string) => {
         if (/^(cookie|authorization|user-agent|x-forwarded-for)$/i.test(name)) read(`the ${name.toLowerCase()} header`);
         return (real as (this: Headers, name: string) => unknown).call(own.headers, name);
@@ -2075,25 +2091,22 @@ export function routeLoaders(wiring: {
     const read = wiring.sharedRead?.(req);
     const noted = (name: "session" | "locals", told: () => void) => {
       const value = ctx[name];
-      Object.defineProperty(ctx, name, { enumerable: true, configurable: true, get: () => (told(), value) });
+      toldWhenRead(ctx, name, () => (told(), value));
     };
     noted("session", () => (read?.("the session"), wiring.sharedSession?.(req)));
     if (read) {
       noted("locals", () => read("the locals of api/middleware.go"));
       ctx.request = nobodysRequest(ctx.request, read);
     }
-    return Object.defineProperty(ctx, "country", {
-      enumerable: true,
-      get() {
-        read?.("the visitor's country");
-        if (!warnedShared.has(route.file)) {
-          warnedShared.add(route.file);
-          warn(
-            `pages/${route.file} read the visitor's country while rendering the copy the cache shares with every visitor: it is "" there. Decide by country in middleware.ts or api/middleware.go, or leave revalidate off this page`,
-          );
-        }
-        return country;
-      },
+    return toldWhenRead(ctx, "country", () => {
+      read?.("the visitor's country");
+      if (!warnedShared.has(route.file)) {
+        warnedShared.add(route.file);
+        warn(
+          `pages/${route.file} read the visitor's country while rendering the copy the cache shares with every visitor: it is "" there. Decide by country in middleware.ts or api/middleware.go, or leave revalidate off this page`,
+        );
+      }
+      return country;
     });
   };
   // the route without its guards: they are asked before the copy is sent (askGuards), and what
@@ -2104,7 +2117,7 @@ export function routeLoaders(wiring: {
       const loader = one.loader as ((ctx: object) => unknown) | undefined;
       if (typeof loader !== "function") return one;
       const get = () => (read?.("what the guard handed down"), {});
-      return { ...one, loader: (ctx: object) => loader(Object.defineProperty(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), "guarded", { enumerable: true, configurable: true, get })) };
+      return { ...one, loader: (ctx: object) => loader(toldWhenRead(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), "guarded", get)) };
     };
     return {
       ...route,

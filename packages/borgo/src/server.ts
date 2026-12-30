@@ -1751,7 +1751,7 @@ export async function serve({
     // or is not kept for another reason, is said by who does not keep it
     if (shared && !framed && res.status === 200 && sessionInCopy.has(req) && !headers.has(UNKEPT_HEADER) && !headers.has(PRIVATE_RENDER_HEADER) && !sessionSaid.has(route.file)) {
       sessionSaid.add(route.file);
-      console.error(`  ${c.red(g.err)} pages/${route.file} read the session while rendering the copy the cache shares with every visitor: nobody is signed in there, so whoever is sees the page of who is not. Read it in a live component (borgo-framework/keep), or in the browser, or drop revalidate from the page [BORGO_E4216]`);
+      console.error(`  ${c.red(g.err)} pages/${route.file} read the session while rendering the copy the cache shares with every visitor, or copied the whole context of its loader, session and all: nobody is signed in there, so whoever is may see the page of who is not. Read it in a live component (borgo-framework/keep), or in the browser, or drop revalidate from the page [BORGO_E4216]`);
     }
     if (!framed) return new Response(body, { status: res.status, headers });
     const head = new TextEncoder().encode(framed.head);
