@@ -121,7 +121,7 @@ describe.skipIf(!hasReact)("after a build stopped halfway", () => {
         );
         // a busy machine may finish the build between two looks: that one was
         // not stopped, and the next is
-        let stopped = 0;
+        let stopped: number | null = 0;
         for (let i = 0; stopped === 0 && i < 8; i++) {
           page(`two ${i}`);
           stopped = stop();
