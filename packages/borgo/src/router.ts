@@ -667,9 +667,6 @@ export async function passed(route: Route, given: LoaderContext<RouteParamValues
   return said instanceof Response ? said : null;
 }
 
-/** The route without its guards: they are asked elsewhere, before what its loaders say is sent to anybody. */
-export const unguarded = (route: Route): Route => ({ ...route, module: { ...route.module, guard: undefined }, layouts: route.layouts.map((layout) => ({ ...layout, guard: undefined })) });
-
 // Runs the loaders of a route: its layouts' and its own, started together - a
 // layout level does not add a round trip. They are heard outermost first, and
 // the first that throws or answers with a Response decides without waiting

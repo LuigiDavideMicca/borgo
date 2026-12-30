@@ -38,7 +38,6 @@ import {
   passed,
   rememberGuarded,
   routeGuards,
-  unguarded,
   resolveHead,
   safeHeadAttrs,
   safeHeadLink,
@@ -2067,7 +2066,6 @@ export function routeLoaders(wiring: {
       };
       noted("session", "the session");
       noted("locals", "the locals of api/middleware.go");
-      if (wiring.verdictFirst?.(req, route)) noted("guarded", "what the guard handed down");
       ctx.request = nobodysRequest(ctx.request, read);
     }
     return Object.defineProperty(ctx, "country", {
@@ -2084,6 +2082,23 @@ export function routeLoaders(wiring: {
       },
     });
   };
+  // the route without its guards: they are asked before the copy is sent (askGuards), and what
+  // they hand down is one visitor's
+  const unguarded = (req: Request, route: Route): Route => {
+    const read = wiring.sharedRead?.(req);
+    const loads = <T extends { loader?: unknown }>(one: T): T => {
+      const loader = one.loader as ((ctx: object) => unknown) | undefined;
+      if (typeof loader !== "function") return one;
+      const get = () => (read?.("what the guard handed down"), {});
+      return { ...one, loader: (ctx: object) => loader(Object.defineProperty(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), "guarded", { enumerable: true, configurable: true, get })) };
+    };
+    return {
+      ...route,
+      module: { ...loads(route.module), guard: undefined },
+      layouts: route.layouts.map((layout) => ({ ...loads(layout), guard: undefined })),
+      ...(route.slots ? { slots: route.slots.map((slots) => Object.fromEntries(Object.entries(slots).map(([name, slot]) => [name, loads(slot)]))) } : {}),
+    } as Route;
+  };
   return {
     // the guards alone, as they run in front of the loaders: for a page that is kept, whose parts are asked for
     askGuards: (req, route, params, onSetCookie) => (guarded(route) ? passed(route, context(req, req, route, params, onSetCookie)) : Promise.resolve(null)),
@@ -2091,7 +2106,7 @@ export function routeLoaders(wiring: {
       route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
           // the copy for whoever the guards let in: they are asked before it is sent (askGuards)
-          loadRoute(wiring.verdictFirst?.(req, route) ? unguarded(route) : route, context(req, req, route, params, onSetCookie), {
+          loadRoute(wiring.verdictFirst?.(req, route) ? unguarded(req, route) : route, context(req, req, route, params, onSetCookie), {
             bare: route === serverError,
             // a slot that failed to load is shown as failed, and said here: nothing else would
             onSlotError: (error, slot) => {

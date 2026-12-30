@@ -56,6 +56,8 @@ export const middleware = (request: Request, { url, session }: any) => {
   "pages/mw.tsx": page(""),
   "pages/mw-rewrite.tsx": page(""),
   // reads what the guard handed down in the part that is everybody's
+  "pages/deep/_layout.tsx": `export const guard = (ctx: any) => (ctx.session ? { name: ctx.session.name } : undefined);\nexport const loader = async (ctx: any) => ({ name: ctx.guarded.name ?? "" });\nexport default ({ children, name }: any) => <div>{name}{children}</div>;\n`,
+  "pages/deep/index.tsx": page(guarded(`if (!ctx.session) return redirect("/login");`), `<p>${SECRET}</p><Hello />`).replaceAll("../lib/", "../../lib/"),
   "pages/handed.tsx": page(guarded(`if (!ctx.session) return redirect("/login"); return { name: ctx.session.name };`), `<p>${SECRET} {props.name}</p><Hello />`, `export const loader = async (ctx: any) => ({ name: ctx.guarded.name ?? "nobody" });`),
   // behind a guard, and nothing on it is live
   "pages/none.tsx": page(guarded(`if (!ctx.session) return redirect("/login");`), `<p>${SECRET}</p>`),
@@ -157,7 +159,7 @@ describe.skipIf(!servable)("a kept page behind a guard, served", () => {
   });
 
   test("the copy is nobody's: one that needs what the guard handed down is not kept, nor one with nothing live", async () => {
-    for (const [path, line] of [["/handed", "what the guard handed down"], ["/none", "it has no live component"]] as const) {
+    for (const [path, line] of [["/handed", "what the guard handed down"], ["/deep", "what the guard handed down"], ["/none", "it has no live component"]] as const) {
       for (let i = 0; i < 3; i++) await web.get(path, as.ada);
       const one = await web.get(path, as.ada);
       expect([path, one.cache]).toEqual([path, "bypass"]);
