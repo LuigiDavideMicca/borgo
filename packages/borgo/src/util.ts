@@ -2589,6 +2589,7 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
   // env/env.gen.go first: the go build that follows compiles it, and an
   // app with no api/ still has a go side that may read the environment
   try {
+    (await import("./go-major")).refuseOtherMajor();
     await writeGoEnv(process.cwd(), { fresh });
   } catch (error) {
     console.error(`  ${c.red(g.err)} ${(error as Error).message}`);

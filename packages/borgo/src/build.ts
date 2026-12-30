@@ -1357,10 +1357,12 @@ export function layoutFilesOf(pageFiles: readonly string[], layoutsFor: (file: s
 // the record of each package as the last manifest checked it, by name
 let buildSurfaces: { dev: boolean; record: Record<string, string> } | null = null;
 
+export const NO_PAGES = "no pages/ directory here - run borgo from the app root (the folder holding pages/)";
+
 export async function generateManifest(dev = false, imagesConfig?: Promise<ImagesConfig | null>, clientConfig?: ClientConfig | null) {
   const adapterIslands = adapterIslandsOf(clientConfig === undefined ? await readClientConfig() : clientConfig);
   if (!existsSync("pages")) {
-    throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
+    throw new Error(NO_PAGES);
   }
   // before the first generated file: that is what a later boot mistakes for a finished build
   markBuildStarted();

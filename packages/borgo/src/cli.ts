@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import {
   buildAssets,
   debugEnabled,
+  NO_PAGES,
   readBuildImages,
   rebuildBeforeServing,
   reportBuildFailure,
@@ -19,6 +20,7 @@ import { registerImageImports } from "./images-build";
 import { askedWords, followBuild, type Asked } from "./engine-record";
 import { holdEngine, INTARSIO_FLAG } from "./ssr-string/switches";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
+import { binaryOfOtherMajor, refuseOtherMajor } from "./go-major";
 import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build";
 
 const command = process.argv[2];
@@ -106,8 +108,14 @@ switch (command) {
   case "dev": {
     // ./server (in `start`) must stay lazy: it resolves the app's react at
     // module scope, and a bare `borgo` outside a project must keep working
-    const { dev } = await import("./dev");
-    await framed(dev);
+    await framed(async () => {
+      // what no session can begin without, before it writes anything: outside an app the first to fail was `go build`,
+      // over a go.mod that is not there
+      if (!existsSync("pages")) throw new Error(NO_PAGES);
+      if (!hasGo()) throw new Error(GO_MISSING);
+      refuseOtherMajor();
+      await (await import("./dev")).dev();
+    });
     break;
   }
 
@@ -129,6 +137,12 @@ switch (command) {
     if (!hasGo()) {
       console.error(`  ${c.red(g.err)} ${GO_MISSING}`);
       failed("toolchain", GO_MISSING);
+    }
+    try {
+      refuseOtherMajor();
+    } catch (error) {
+      reportBuildFailure(error, debug);
+      failed("codegen", error);
     }
     if (!(await runBorgogen())) failed("codegen", "code generation failed (api types or the go env package)");
     const bin = `dist/${goBinName()}`;
@@ -287,6 +301,12 @@ switch (command) {
       frontGone = frontDownExit(process.env);
     } catch (error) {
       console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
+      process.exit(1);
+    }
+    // before the pages are built again for it: a render service alone has no binary here
+    const ofOther = half.mode === "render" ? null : binaryOfOtherMajor(`dist/${goBinName()}`);
+    if (ofOther) {
+      console.error(`  ${c.red(g.err)} ${ofOther}`);
       process.exit(1);
     }
     if (half.mode === "front") {

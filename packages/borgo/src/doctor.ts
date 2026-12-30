@@ -24,6 +24,7 @@ import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder 
 import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
 import { askedWords, ENGINE_RECORD, followBuild } from "./engine-record";
 import { rendererSwitches } from "./ssr-string/switches";
+import { otherMajor } from "./go-major";
 import { BORGO_GO_MODULE, majorSuffix } from "./upgrade";
 
 // info: bad news worth printing that is not a broken environment; never counts
@@ -858,13 +859,13 @@ export function checkDeps(d: DoctorEnv): Check | null {
   }
   const mod = d.readFile("go.mod") ?? "";
   // 2.x is borgo/v2 to Go, and 1.x borgo: another module, not another version
-  const suffix = majorSuffix(framework);
-  const paths = [...mod.matchAll(/^[ \t]*(?:require[ \t]+)?(github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?)[ \t]+v\d/gm)].map((m) => m[1]!);
-  if (paths.length > 0 && !paths.includes(`${BORGO_GO_MODULE}${suffix}`)) {
+  const other = otherMajor(mod, framework);
+  if (other) {
     return {
       name,
       ok: false,
-      detail: `go.mod requires ${paths[0]}, and borgo-framework ${framework} goes with ${BORGO_GO_MODULE}${suffix}`,
+      detail: `go.mod requires ${other}, and borgo-framework ${framework} goes with ${BORGO_GO_MODULE}${majorSuffix(framework)}`,
+      code: "BORGO_E1006",
       fix: "bunx borgo upgrade --write, then go mod tidy",
     };
   }
