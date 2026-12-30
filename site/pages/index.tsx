@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import type { Head, HeadContext, LoaderContext } from "borgo-framework";
 import { content, href, Image, Island } from "borgo-framework";
-import piazzaShot from "@/images/showcase/piazza.png";
+import piazzaShot from "@/images/showcase/piazza-front.png";
 import { BuildingOf, HOUSES, LastHill, LIVE, Plan, Scene } from "@/components/Scene";
 import { Team } from "@/components/Team";
 import { PLACES } from "@/components/walls";
-import { version } from "@/lib/releases";
+import { version } from "@/lib/version";
 import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SPONSOR, doc, seo } from "@/lib/site";
 
 // A server page, drawn by Intarsio (package.json): the browser is sent it
@@ -19,32 +19,12 @@ export const revalidate = 30;
 
 export async function loader({ api }: LoaderContext) {
   const status = await api("GET /api/status");
-  // the newest campaign of bench/results, as content.ts's schema cut it down
-  const bench = content.getCollection("bench")[0]?.data;
-  if (!bench) throw new Error("no benchmark run in bench/results");
-  const rows = (id: string) => new Map((bench.scenarios.find((s) => s.id === id)?.rows ?? []).map((r) => [r.app, r.median]));
-  const [pages, files] = [rows("ssr-page"), rows("static-asset")];
-  const of = (from: Map<string, number>, app: string) => {
-    const value = from.get(app);
-    if (value === undefined) throw new Error(`the newest benchmark run has no figure for ${app}`);
-    return Math.round(value);
-  };
-  return {
-    version: version(),
-    status,
-    bench: {
-      day: bench.capturedAt.slice(0, 10),
-      drift: bench.driftCount,
-      of: bench.comparisons,
-      pages: { borgo: of(pages, "borgo"), astro: of(pages, "astro"), next: of(pages, "nextjs") },
-      files: { borgo: of(files, "borgo"), elysia: of(files, "elysia") },
-    },
-  };
+  return { status };
 }
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
 
-export const head = ({ version }: Props, ctx: HeadContext): Head => {
+export const head = (_: Props, ctx: HeadContext): Head => {
   const { origin } = ctx;
   return {
     ...seo(ctx, href("/"), "borgo"),
@@ -76,7 +56,6 @@ export const head = ({ version }: Props, ctx: HeadContext): Head => {
 };
 
 const fmt = (n: number) => n.toLocaleString("en-US");
-const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
 const Out = ({ to, children }: { to: string; children: ReactNode }) => (
   <a href={to} rel="noopener">
@@ -131,7 +110,7 @@ const STORIES: Array<{ title: string; steps: Array<[where: string, what: ReactNo
 // what each home page transfers on a first visit, and how much of it is code:
 // measured on 30 December 2026, one run each, 1440 x 900, an empty cache
 const HOMES: Array<[name: string, total: number, code: number]> = [
-  ["borgo", 229, 74],
+  ["borgo", 155, 78],
   ["SolidStart", 310, 98],
   ["Astro", 338, 9],
   ["Nuxt", 1363, 827],
@@ -145,17 +124,27 @@ const NOT: Array<[need: string, say: ReactNode]> = [
   ["You want users and roles decided for you.", "Cookies, hashing, sign-in and CSRF are provided. The user store, and who may do what, stay in your hands."],
 ];
 
-export default function Home({ status, bench }: Props) {
+export default function Home({ status }: Props) {
   return (
     <main className="home">
       <section className="hero" aria-labelledby="home-h">
         <Scene />
         <div className="hero-text">
           <h1 id="home-h">Finished pages, with live pieces set in.</h1>
-          <p>
-            borgo is a React framework with a Go server inside. Its engine, Intarsio, draws the whole page on your machine and sends code only for the pieces that
-            move.
-          </p>
+          {/* one place for two paragraphs: which of them is read, the switch below says */}
+          <div className="hero-say">
+            <p>
+              borgo is a React framework with a Go server inside. Its engine, Intarsio, draws the whole page on your machine and sends code only for the pieces that
+              move.
+            </p>
+            <p className="joints-say" id="joints-say">
+              <b>
+                {HOUSES.all} houses, and only the {HOUSES.code} yellow ones send code.
+              </b>{" "}
+              The {HOUSES.kept} blue ones are kept and used again. The rest is finished HTML. This page is made the same way: its {LIVE.length} live pieces have a
+              yellow edge now.
+            </p>
+          </div>
           <div className="go">
             <a className="btn primary" href={doc("getting-started")}>
               Start building
@@ -179,13 +168,6 @@ export default function Home({ status, bench }: Props) {
             Close the joints
           </span>
         </label>
-        <p className="joints-say" id="joints-say">
-          <b>
-            {HOUSES.all} houses, and only the {HOUSES.code} yellow ones send code.
-          </b>{" "}
-          The {HOUSES.kept} blue ones are kept and used again for the next visitor. The rest is finished HTML. This page is built the same way: its {LIVE.length} live
-          pieces now have a yellow edge.
-        </p>
       </section>
 
       <section className="pick" aria-labelledby="modes-h">
@@ -217,6 +199,8 @@ export default function Home({ status, bench }: Props) {
               {"\n  "}&lt;/div&gt;{"\n"});
             </code>
           </pre>
+        </div>
+        <div className="pick-notes">
           <ul className="pick-key">
             <li id="say-client" data-lights="client">
               <b>Search</b> sends its code to the browser.
@@ -250,7 +234,9 @@ export default function Home({ status, bench }: Props) {
           </fieldset>
         </div>
         <div className="follow-map">
-          <Plan />
+          <div className="follow-pin">
+            <Plan />
+          </div>
         </div>
         <div className="follow-body">
           {STORIES.map((s, i) => (
@@ -289,6 +275,10 @@ export default function Home({ status, bench }: Props) {
           <p>
             <i lang="it">Borgo</i> is Italian for a small walled village, with all it needs inside. An app needs eight places.
           </p>
+          <p className="walls-new" id="new-h">
+            <a href={href("/changelog")}>What changed in each release</a>
+            <a href={href("/docs")}>All the documentation</a>
+          </p>
         </div>
         <div className="places">
           {PLACES.map((p) => (
@@ -319,10 +309,6 @@ export default function Home({ status, bench }: Props) {
             </article>
           ))}
         </div>
-        <p className="walls-new" id="new-h">
-          <a href={href("/changelog")}>What changed in each release</a>
-          <a href={href("/docs")}>All the documentation</a>
-        </p>
       </section>
 
       <section className="numbers" aria-labelledby="bench-h">
@@ -359,26 +345,25 @@ export default function Home({ status, bench }: Props) {
           </ul>
           <p>
             <span className="key">The strip along the bottom is code.</span> A first visit to each site on 30 December 2026: one run, 1440 × 900, nothing in the cache. borgo's
-            figure is this site as it was on 1.7. What the page in front of you weighs is written at its foot.
+            figure is this page, on 2.0. What it weighed for you is written at its foot.
           </p>
         </div>
         <div className="slower">
           <h3>Where borgo is slower, or heavier</h3>
           <ul>
             <li>
-              <b>Static files.</b> {fmt(bench.files.borgo)} requests a second, where Elysia serves {fmt(bench.files.elysia)}.
+              <b>Static files.</b> Elysia serves more than three times as many a second in <a href={href("/benchmarks")}>our own runs</a>.
             </li>
             <li>
               <b>An empty page with one API call.</b> With 8 visitors at once, 2.0 serves about 3% fewer pages a second than 1.7.
             </li>
             <li>
-              <b>Code on the home page.</b> 74 kB here, 9 kB at Astro. React is most of it.
+              <b>Code on the home page.</b> {HOMES[0]![2]} kB here, 9 kB at Astro. React is most of it.
             </li>
           </ul>
           <p>
-            Against other frameworks, on {day(bench.day)} and with borgo 1.1: {fmt(bench.pages.borgo)} server-rendered pages a second, Astro {fmt(bench.pages.astro)},
-            Next.js {fmt(bench.pages.next)}. The harness is ours, and in {bench.drift} of {bench.of} comparisons two sweeps differed by more than their own noise.{" "}
-            <a href={href("/benchmarks")}>Every scenario, and how to run them yourself</a>
+            How borgo stands beside Next.js, Astro, Hono, Elysia and others is on the benchmarks page: every scenario, the version and the date of each run, and the
+            rows borgo loses. <a href={href("/benchmarks")}>See the benchmarks</a>
           </p>
         </div>
       </section>
@@ -400,13 +385,13 @@ export default function Home({ status, bench }: Props) {
 
       <section className="built" aria-labelledby="piazza-h">
         <a className="shot" href={PIAZZA} rel="noopener" aria-label="piazza, running at piazza.luigimicca.com">
-          <Image src={piazzaShot} alt="A room in piazza: rooms on the left, a conversation with reactions" sizes="(min-width: 1000px) 56vw, 100vw" />
+          <Image src={piazzaShot} alt="The front page of piazza: Where the village talks, the team chat you run yourself" sizes="(min-width: 1000px) 56vw, 100vw" />
         </a>
         <div>
           <h2 id="piazza-h">piazza, a team chat that runs on it</h2>
           <p>
-            Rooms, threads, files, search, bots and sign-in with a company account, in nine languages, on one small server. It is the largest thing built with borgo,
-            and its hardest test: what was difficult there changed the framework.
+            Rooms, threads, files, search, bots and sign-in with a company account, in eleven languages, on one small server. It is the largest app
+            built with borgo, and what was difficult there changed the framework.
           </p>
           <p className="go">
             <a className="btn primary" href={PIAZZA} rel="noopener">
@@ -427,7 +412,7 @@ export default function Home({ status, bench }: Props) {
             from the ground up and took the name of a village. Version 1.0 came out on 5 December 2026.
           </p>
           <p className="more">
-            <Out to={CASE_STUDY}>Why borgo exists, and what building it taught him</Out>
+            <Out to={CASE_STUDY}>Why borgo exists</Out>
           </p>
         </div>
         <div id="sponsor">

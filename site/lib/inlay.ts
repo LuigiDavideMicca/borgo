@@ -84,8 +84,39 @@ export type House = {
   windows?: [number, number];
 };
 
+/** what a house hides of the things behind it */
+export function silhouette({ x, y, w, h, roof = "ridge" }: House): Point[] {
+  const depth = w * 0.42;
+  const lift = depth * 0.3;
+  const right: Point[] = [[x + w, y], [x + w + depth, y - lift], [x + w + depth, y - h - lift]];
+  if (roof === "point") return [[x, y], ...right, [x + (w + depth) / 2, y - h - w * 0.95], [x, y - h]];
+  if (roof === "flat") return [[x, y], ...right, [x + depth, y - h - lift], [x, y - h]];
+  return [[x, y], ...right, [x + w / 2 + depth, y - h - w * 0.42 - lift], [x + w / 2, y - h - w * 0.42], [x, y - h]];
+}
+
+/** whether two convex shapes touch, or come nearer than the margin */
+export function touch(a: readonly Point[], b: readonly Point[], margin = 0): boolean {
+  for (const shape of [a, b]) {
+    for (let i = 0; i < shape.length; i++) {
+      const [[px, py], [qx, qy]] = [shape[i]!, shape[(i + 1) % shape.length]!];
+      const long = Math.hypot(qx - px, qy - py) || 1;
+      const across = ([x, y]: Point) => ((x - px) * (qy - py) - (y - py) * (qx - px)) / long;
+      const [s, t] = [a.map(across), b.map(across)];
+      if (Math.max(...s) + margin <= Math.min(...t) || Math.max(...t) + margin <= Math.min(...s)) return false;
+    }
+  }
+  return true;
+}
+
+/** houses in the order given, the nearest last: a window or a door that a
+ *  nearer house would cut in two is not made */
+export function town(rnd: () => number, houses: readonly House[]): string[] {
+  const shapes = houses.map(silhouette);
+  return houses.map((at, i) => house(rnd, at, (hole) => shapes.slice(i + 1).some((s) => touch(hole, s, 2))));
+}
+
 /** a house seen from its corner, standing on y with its front from x to x + w */
-export function house(rnd: () => number, { x, y, w, h, kind = "plain", roof = "ridge", door, arch, windows }: House): string {
+export function house(rnd: () => number, { x, y, w, h, kind = "plain", roof = "ridge", door, arch, windows }: House, hidden: (hole: Point[]) => boolean = () => false): string {
   const [front, side, slope, far] = WOODS[kind];
   const depth = w * 0.42;
   const lift = depth * 0.3;
@@ -114,7 +145,8 @@ export function house(rnd: () => number, { x, y, w, h, kind = "plain", roof = "r
     for (let i = 0; i < cols; i++) {
       if (!windows && rnd() <= 0.12) continue;
       const left = cols === 1 ? x + (w - size) / 2 : x + w * 0.2 + ((w * 0.6 - size) * i) / (cols - 1);
-      o += piece("i", a + 2, [[left, top], [left + size, top], [left + size, top + size * 1.5], [left, top + size * 1.5]]);
+      const hole: Point[] = [[left, top], [left + size, top], [left + size, top + size * 1.5], [left, top + size * 1.5]];
+      if (!hidden(hole)) o += piece("i", a + 2, hole);
     }
   }
   if (arch) {
@@ -124,7 +156,8 @@ export function house(rnd: () => number, { x, y, w, h, kind = "plain", roof = "r
   } else if (door) {
     const dw = w * 0.2;
     const left = x + (w - dw) / 2;
-    o += piece("i", a + 2, [[left, y], [left, y - w * 0.36], [left + dw, y - w * 0.36], [left + dw, y]]);
+    const hole: Point[] = [[left, y], [left, y - w * 0.36], [left + dw, y - w * 0.36], [left + dw, y]];
+    if (!hidden(hole)) o += piece("i", a + 2, hole);
   }
   return o;
 }

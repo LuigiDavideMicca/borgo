@@ -4,7 +4,7 @@
   overflow-x: clip;
 }
 .home > section {
-  padding: clamp(68px, 9vw, 136px) max(var(--gut), calc(50% - 700px));
+  padding: clamp(56px, 9vw, 136px) max(var(--gut), calc(50% - 700px));
 }
 .home h2 {
   font-size: clamp(36px, 4.6vw, 66px);
@@ -22,27 +22,38 @@
 
 // ----------------------------------------------------- 1. the village
 
+// The hero is as tall as the window, and everything in it fits: the words on
+// the sky, which is the one quiet ground, and the village beside them or below.
 .home > .hero {
   position: relative;
-  height: min(900px, 100svh);
-  min-height: 680px;
-  padding-top: calc(var(--nav-h) + clamp(24px, 9svh, 88px));
+  height: clamp(600px, 100svh, 1000px);
+  padding-top: calc(var(--nav-h) + clamp(18px, 9svh, 96px));
   padding-bottom: 0;
+}
+.hero .scene {
+  --art: min(100cqh, 62cqw);
 }
 .hero-text {
   position: relative;
   z-index: 2;
-  max-width: 760px;
 }
 .hero h1 {
-  font-size: clamp(44px, 6.3vw, 92px);
+  font-size: clamp(40px, min(6.3vw, 12.4svh), 92px);
   letter-spacing: -0.04em;
   line-height: 0.97;
+  max-width: 7.6em;
 }
-.hero-text > p {
-  font: 400 20px/1.5 var(--display);
-  max-width: min(32em, 45vw);
-  margin-top: 22px;
+.hero-say {
+  display: grid;
+  max-width: min(32em, 40vw);
+  margin-top: clamp(14px, 2.4svh, 22px);
+}
+.hero-say > p {
+  grid-area: 1 / 1;
+  font: 400 clamp(17px, 2.5svh, 20px) / 1.45 var(--display);
+}
+.hero .go {
+  margin-top: clamp(18px, 3svh, 28px);
 }
 .hero .cmd {
   background: var(--bg);
@@ -54,12 +65,12 @@
 .joints {
   position: absolute;
   z-index: 3;
-  right: max(var(--gut), calc(50% - 700px));
-  bottom: 26px;
+  right: min(max(var(--gut), calc(50% - 700px)), 14vw);
+  bottom: 24px;
   display: inline-flex;
   align-items: center;
-  min-height: 52px;
-  padding: 0 1.5rem;
+  min-height: 48px;
+  padding: 0 1.4rem;
   border-radius: 99px;
   background: var(--hot);
   color: var(--on-hot);
@@ -86,20 +97,16 @@
 .joints:has(:checked) .joints-on {
   display: inline;
 }
-.home p.joints-say {
-  position: absolute;
-  z-index: 3;
-  left: max(var(--gut), calc(50% - 700px));
-  bottom: 26px;
-  max-width: 470px;
-  padding: 16px 22px;
-  border-radius: 18px;
-  background: var(--bg);
-  font: 400 16px/1.5 var(--display);
+// the paragraph on what the joints show stands where the other one was
+.hero-say > p {
+  transition:
+    opacity 0.3s,
+    visibility 0.3s;
+}
+.hero:has(.joints :checked) .hero-say > :first-child,
+.hero:not(:has(.joints :checked)) .joints-say {
   visibility: hidden;
   opacity: 0;
-  transform: translateY(12px);
-  transition: 0.4s;
 }
 
 .pc {
@@ -112,11 +119,18 @@
   opacity: 0;
   transition: opacity 0.5s;
 }
+.lead {
+  fill: none !important;
+  stroke: var(--ink);
+  stroke-width: 2.5;
+  opacity: 0;
+  transition: opacity 0.5s;
+}
 .tag {
   opacity: 0;
-  transform: translateY(16px);
+  transform: scale(0.8);
   transform-box: fill-box;
-  transform-origin: 50% 100%;
+  transform-origin: 50% 50%;
   transition: 0.5s;
 }
 .tag rect {
@@ -143,14 +157,12 @@
   .sh {
     opacity: 0.35;
   }
+  .lead {
+    opacity: 1;
+  }
   .tag {
     opacity: 1;
     transform: scale(var(--tag, 1));
-  }
-  .joints-say {
-    visibility: visible;
-    opacity: 1;
-    transform: none;
   }
 }
 // and the page itself opens too: its live pieces are the ones with a yellow edge
@@ -168,7 +180,7 @@
 
 .pick {
   display: grid;
-  grid-template: "say app" auto "code app" 1fr / minmax(0, 1fr) minmax(0, 1fr);
+  grid-template: "say app" auto "code app" auto "code notes" 1fr / minmax(0, 1fr) minmax(0, 1fr);
   column-gap: clamp(32px, 6vw, 96px);
 }
 .pick-say {
@@ -176,6 +188,10 @@
 }
 .pick-code {
   grid-area: code;
+}
+.pick-notes {
+  grid-area: notes;
+  padding-left: clamp(0px, 3.2vw, 44px);
 }
 .pick-code pre {
   margin: 34px 0 0;
@@ -234,8 +250,6 @@
 .app {
   grid-area: app;
   align-self: start;
-  position: sticky;
-  top: 28px;
   padding: clamp(22px, 3.2vw, 44px);
   border-radius: 28px;
   background: var(--soft);
@@ -329,11 +343,10 @@
 
 .home > .follow {
   position: relative;
-  overflow: hidden;
+  overflow: clip;
   display: grid;
   grid-template: "head map" auto "body map" 1fr / minmax(0, 5fr) minmax(0, 7fr);
   column-gap: clamp(24px, 4vw, 64px);
-  min-height: 1000px;
   background: var(--deep);
   color: var(--on-deep);
 }
@@ -342,26 +355,27 @@
   position: relative;
   z-index: 1;
 }
+// the map keeps the window beside the words, however long the words are
 .follow-map {
   grid-area: map;
-  position: relative;
+  margin-block: calc(-1 * clamp(56px, 9vw, 136px));
+  margin-right: calc(-1 * max(var(--gut), 50vw - 700px));
 }
-// where the words begin, the wood is cut
-.follow-map::before {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  inset: -140px auto -140px -8%;
-  width: 17%;
-  background: var(--deep);
-  clip-path: polygon(0 0, 88% 0, 34% 21%, 62% 43%, 26% 66%, 70% 100%, 0 100%);
+.follow-pin {
+  position: sticky;
+  // taller than most windows: it stays with its middle in the middle of them
+  top: min(0px, 50svh - 550px);
+  height: min(100%, max(100svh, 1100px));
+  overflow: hidden;
+  // where the words begin, the wood is cut
+  clip-path: polygon(8% 0, 100% 0, 100% 100%, 7% 100%, 0 68%, 5% 43%, 1% 21%);
 }
 .plan {
   position: absolute;
-  top: 400px;
-  left: 50%;
-  width: 112%;
-  transform: translate(-46%, -50%);
+  top: 50%;
+  left: 53%;
+  width: min(104%, 112svh, 1160px);
+  transform: translate(-50%, -51%);
   aspect-ratio: 900 / 760;
   overflow: visible;
 }
@@ -547,19 +561,23 @@
 
 .pulse {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.2rem 1rem;
+  align-items: baseline;
+  gap: 14px;
   width: fit-content;
   margin-top: 34px;
-  border-radius: 10px;
+  padding: 12px 18px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--on-deep) 11%, transparent);
   font: 400 16px/1.5 var(--display);
 }
 .pulse b {
   font-weight: 600;
+}
+.pulse-up {
   font-variant-numeric: tabular-nums;
 }
 .pulse-dot {
+  flex: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;
@@ -663,7 +681,14 @@
   overflow: clip;
 }
 .walls-say {
-  max-width: 760px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: clamp(32px, 6vw, 96px);
+  align-items: end;
+}
+.walls-say h2 {
+  grid-row: 1 / 3;
+  max-width: 8em;
 }
 .places {
   display: grid;
@@ -680,14 +705,25 @@
   height: 208px;
   overflow: visible;
 }
+// each length of street begins at its own house, so that it never runs over the
+// houses before it; the first of a row has the length to the edge as well
+.west,
+.building .on {
+  display: none;
+}
+.place:nth-child(4n + 1) .west {
+  display: inline;
+}
 // the street is one drawing used eight times, and a rule about the theme does
 // not reach inside a <use>: it takes its colours by inheritance
-#street .n {
+#street .n,
+#west .n {
   --h: 168;
   --s: 42%;
   --l: var(--street, 40%);
 }
-#street .k {
+#street .k,
+#west .k {
   --h: 176;
   --s: 58%;
   --l: var(--street-2, 22%);
@@ -791,9 +827,9 @@
 .walls-new {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 32px;
-  margin-top: 56px;
-  font: 600 19px/1.6 var(--display);
+  gap: 6px 28px;
+  margin-top: 14px;
+  font: 600 18px/1.6 var(--display);
 }
 
 // ------------------------------------------------------- 5. the numbers
@@ -868,6 +904,21 @@
 }
 .beams em {
   position: relative;
+}
+// a short bar cannot hold its figure: each has it at its end
+.weights .beams li {
+  padding-right: 56px;
+}
+.weights .beams b {
+  overflow: visible;
+}
+.weights .beams i {
+  border-radius: 0 0 0 12px;
+}
+.weights .beams em {
+  position: absolute;
+  left: calc(100% + 8px);
+  color: var(--ink);
 }
 .engine .beams li + li {
   margin-top: 14px;
@@ -989,14 +1040,19 @@
 .start .snip {
   background: var(--bg);
 }
-.start .snip pre {
-  min-height: 116px;
-  padding: 18px;
+.start .snip {
+  padding-bottom: 10px;
 }
 .start .copy {
-  position: absolute;
-  right: 10px;
-  top: 10px;
+  margin-bottom: 0;
+}
+.start .snip pre {
+  min-height: 116px;
+  padding: 18px 18px 6px;
+}
+.start .copy {
+  display: block;
+  margin: 0 10px 10px auto;
   background: var(--soft);
 }
 .start .copy[data-copied] {
@@ -1008,10 +1064,13 @@
 .start a {
   color: inherit;
 }
+// the hill begins under the words, trees and all
 .last {
+  position: relative;
+  left: calc(-1 * max(var(--gut), 50vw - 700px));
   width: calc(100% + 2 * max(var(--gut), 50vw - 700px));
-  margin: -40px calc(-1 * max(var(--gut), 50vw - 700px)) 0;
-  height: clamp(190px, 22vw, 320px);
+  height: clamp(170px, 18vw, 280px);
+  margin-top: 24px;
   overflow: hidden;
   pointer-events: none;
 }
@@ -1022,63 +1081,68 @@
   .places {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .place:nth-child(2n + 1) .west {
+    display: inline;
+  }
+}
+
+// a small drawing has larger labels
+@media (max-width: 1240px), (max-height: 780px) {
+  .home {
+    --tag: 1.35;
+  }
 }
 
 @media (max-width: 1000px) {
+  // the words, and under them the village: what they leave of the window
   .home > .hero {
-    height: auto;
-    min-height: 0;
-    padding-bottom: 440px;
-    transition: padding-bottom 0.4s;
+    --words: 466px;
+    --under: 64px;
+    height: clamp(740px, 100svh, 960px);
+    padding-top: calc(var(--nav-h) + 24px);
   }
-  .hero-text > p {
-    max-width: min(32em, 72vw);
+  .hero .scene {
+    --art: min((100cqh - var(--words) - var(--under)) * 1.52, 120cqw);
+    --floor: var(--under);
+  }
+  .hero-say {
+    max-width: 34em;
   }
   .hero .sun {
-    left: 80%;
+    bottom: calc(var(--art) * 0.5 + var(--floor));
+    left: calc(var(--cx) + var(--art) * 0.2);
+    width: calc(var(--art) * 0.13);
   }
   .joints {
     right: var(--gut);
-    bottom: 20px;
-  }
-  // open, the hill grows below the village, and the words stand on it
-  .home p.joints-say {
-    left: var(--gut);
-    right: var(--gut);
-    bottom: 86px;
-    max-width: none;
-  }
-  .hero .land,
-  .hero .sun {
-    transition: bottom 0.4s;
-  }
-  .hero:has(.joints :checked) {
-    padding-bottom: 580px;
-    --floor: 140px;
+    bottom: 16px;
   }
   .pick {
     display: block;
   }
   .app {
-    position: static;
     margin-top: 32px;
+  }
+  .pick-notes {
+    padding: 0;
   }
   .home > .follow {
     display: block;
-    min-height: 0;
   }
   .follow-map {
-    height: min(97vw, 700px);
     margin: 28px calc(-1 * var(--gut)) 0;
-    overflow: hidden;
   }
-  .follow-map::before {
-    display: none;
+  .follow-pin {
+    position: relative;
+    top: 0;
+    height: min(104vw, 800px);
+    min-height: 0;
+    clip-path: none;
   }
   .plan {
-    top: 50%;
+    left: 50%;
     width: 106%;
-    transform: translate(-50%, -55%);
+    transform: translate(-50%, -51%);
   }
   .numbers .engine,
   .numbers .weights {
@@ -1103,6 +1167,9 @@
   .built .shot {
     border-radius: 18px;
   }
+  .walls-say {
+    display: block;
+  }
   .home > .behind {
     row-gap: 52px;
   }
@@ -1120,43 +1187,34 @@
     line-height: 1.55;
   }
   .home > section {
-    padding-block: 46px;
+    padding-block: 36px;
   }
   .home h2 + p {
     font-size: 17px;
     margin-top: 0.9rem;
   }
-  .home > .hero {
-    padding-top: calc(var(--nav-h) + 28px);
-  }
   .pulse {
     margin-top: 24px;
   }
   .last {
-    height: 160px;
+    height: 150px;
   }
-  .hero .sun {
-    left: calc(var(--cx) + var(--art) * 0.126);
-  }
-  .hero-text > p {
-    max-width: none;
-    font-size: 18px;
-    margin-top: 16px;
-  }
-  .hero .go {
-    margin-top: 18px;
+  // the command is for a keyboard, and stands in the three steps too
+  .hero .cmd {
+    display: none;
   }
   .home > .hero {
-    padding-bottom: 372px;
+    --words: 392px;
+    --under: 70px;
+    --tag: 1.75;
+    height: clamp(740px, 100svh, 860px);
+    padding-top: calc(var(--nav-h) + 14px);
   }
-  .home p.joints-say {
-    font-size: 15.5px;
-    padding: 14px 18px;
+  .hero h1 {
+    font-size: clamp(38px, 10.6vw, 50px);
   }
-  .hero:has(.joints :checked) {
-    padding-bottom: 556px;
-    --floor: 184px;
-    --tag: 1.45;
+  .hero-say > p {
+    font-size: 17px;
   }
   .pick-code pre {
     font-size: 13.5px;
@@ -1169,7 +1227,7 @@
     font-size: 17px;
   }
   .plan {
-    width: 128%;
+    width: 126%;
   }
   .sign .grow {
     transform: scale(1.25);
@@ -1192,6 +1250,9 @@
     flex: 0 0 min(300px, 80vw);
     scroll-snap-align: start;
   }
+  .place:nth-child(n + 2) .west {
+    display: none;
+  }
   .building {
     height: 190px;
   }
@@ -1207,22 +1268,12 @@
   .weights .beams li {
     grid-template-columns: 92px minmax(0, 1fr);
   }
-  // too narrow to hold its figure, a bar has it at its end
-  .weights .beams li {
-    padding-right: 52px;
-  }
   .weights .beams b {
     height: 38px;
     border-radius: 8px;
-    overflow: visible;
   }
   .weights .beams i {
     border-radius: 0 0 0 8px;
-  }
-  .weights .beams em {
-    position: absolute;
-    left: calc(100% + 8px);
-    color: var(--ink);
   }
   .weights .beams li {
     margin-top: 6px;

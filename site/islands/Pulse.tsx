@@ -12,7 +12,7 @@ const span = (seconds: number) => {
   return `${seconds}s`;
 };
 
-// The strip under the village. What the server rendered is already true; once
+// The line under the three requests. What the server rendered is already true; once
 // this hydrates it holds one event stream from the Go process and keeps it so.
 export default function Pulse({ borgo, go, here, up }: { borgo: string; go: string; here: number; up: number }) {
   const [beat, setBeat] = useState<Beat>({ here, up });
@@ -43,18 +43,10 @@ export default function Pulse({ borgo, go, here, up }: { borgo: string; go: stri
   return (
     <div className="pulse" data-live={live ? "" : undefined}>
       <span className="pulse-dot" aria-hidden="true" />
-      <span className="pulse-item">
-        <b>{live ? "Live" : "Rendered"}</b> from this server
-      </span>
-      <span className="pulse-item">
-        borgo <b>{borgo}</b> on <b>{go.replace(/^go/, "Go ")}</b>
-      </span>
-      <span className="pulse-item">
-        up <b>{span(beat.up)}</b>
-      </span>
-      <span className="pulse-item" aria-live="polite">
-        <b>{readers}</b> {readers === 1 ? "reader" : "readers"} here now
-      </span>
+      <p>
+        <b>{live ? "Live" : "When this page was drawn"}:</b> borgo {borgo} on {go.replace(/^go/, "Go ")}, up for <span className="pulse-up">{span(beat.up)}</span>,{" "}
+        {readers} {readers === 1 ? "reader" : "readers"} on this site.
+      </p>
     </div>
   );
 }
