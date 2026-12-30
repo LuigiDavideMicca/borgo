@@ -1,7 +1,7 @@
 // What the build refuses in a question to borgo-framework/permissions, and
 // what it lets by: a promise is truthy, and tsc says nothing of it.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseSync } from "oxc-parser";
@@ -338,3 +338,19 @@ test("borgo check says both of the folder it is run in, whatever answers", async
     site.stop(true);
   }
 }, 60_000);
+
+// borgo dev reads the app while somebody's scratch folder goes away: the save
+// that met it left every page an error until the next one
+test("a source that is gone when it is read is no source, and the others are read", async () => {
+  const root = mkdtempSync(join(tmpdir(), "borgo-gone-"));
+  try {
+    for (const dir of ["pages", "aside"]) mkdirSync(join(root, dir));
+    writeFileSync(join(root, "pages/index.tsx"), `import { can } from "borgo-framework/permissions";\nexport const loader = () => { if (can("a")) return 1; };\n`);
+    // listed, and nothing is there: what the reading of one that has just been removed meets
+    symlinkSync(join(root, "aside/was-here"), join(root, "aside/gone.ts"), "junction");
+    expect((await appPermissionMistakes(root)).map((m) => m.file)).toEqual(["pages/index.tsx"]);
+  } finally {
+    rmSync(join(root, "aside/gone.ts"), { force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});

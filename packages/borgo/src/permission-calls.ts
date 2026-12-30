@@ -506,8 +506,19 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
 
 const SKIPPED = new Set(["node_modules", "public", "dist", ".git", ".borgo", "test", "tests", "e2e"]);
 
+// what goes away between the listing and the reading - a scratch folder, a
+// checkout under borgo dev - and what this user may not read are no source of
+// the app: whatever does need one says so itself
+const readable = <T>(read: () => T, otherwise: T): T => {
+  try {
+    return read();
+  } catch {
+    return otherwise;
+  }
+};
+
 function* sourcesOf(dir: string, at = ""): Generator<string> {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of readable(() => readdirSync(dir, { withFileTypes: true }), [])) {
     if (entry.isDirectory()) {
       if (!entry.name.startsWith(".") && !(at === "" && SKIPPED.has(entry.name)) && entry.name !== "node_modules") yield* sourcesOf(join(dir, entry.name), `${at}${entry.name}/`);
     } else if ([".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs"].includes(extname(entry.name)) && !/\.(d|test|spec)\.[a-z]+$/.test(entry.name)) yield at + entry.name;
@@ -523,7 +534,7 @@ export async function appQuestions(root = process.cwd()): Promise<ReturnType<typ
   const asking: Array<{ file: string; source: string }> = [];
   if (!existsSync(join(root, "pages"))) return said;
   for (const file of sourcesOf(root)) {
-    const source = readFileSync(join(root, file), "utf8");
+    const source = readable(() => readFileSync(join(root, file), "utf8"), "");
     if (mayAsk(file, source)) asking.push({ file, source });
   }
   if (!asking.length) return said;
