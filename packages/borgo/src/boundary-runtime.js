@@ -510,7 +510,7 @@ function Slot({ k }) {
   // Nodes that stand directly in the boundary around - where the template does - answer events as its own do
   // (the first time what waited in a template is in the document, the islands' entry of the page, where an app has
   // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
-  // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
+  // ISLANDS_DOOR. In a try: an element of the app's own HTML with that id is what a browser answers by that
   // name while no entry has set it, and a call that throws here would take the page's tree with it)
   const all = held || [];
   all[0] = adopted || h("template", { key: "t", ref: (t) => { if (t) { now(m); m.f = 0; for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} out((m.e = t), m); } else { const t = m.e, first = m.n[0]; if (outs.delete(t) && first && up.call(first)) call(up.call(first), "insertBefore", t, first); for (const n of m.n) drop(n); } } });

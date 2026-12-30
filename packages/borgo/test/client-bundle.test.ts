@@ -30,9 +30,11 @@ const registries = `import { registerCsrf, registerImageRuntime, registerIslands
 const pageEntry = (slots: boolean) =>
   `import { Component, Fragment, ${slots ? "Suspense, " : ""}createContext, createElement, useContext, useSyncExternalStore } from "react"; import { flushSync, preload } from "react-dom"; import { hydrateRoot } from "react-dom/client"; ` +
   `${registries} import { mount } from "${SRC}/runtime"; mount({ createElement, hydrateRoot, Component, ${slots ? "Suspense, " : ""}routes: [], notFound: null, flushSync });`;
-const islandsEntry =
+// (two files: the page's, and the one with React that it downloads for its first island)
+const islandsEntry = `import { mountIslands } from "${SRC}/runtime"; mountIslands({ names: {}, load: () => import("./islands-react") });`;
+const islandsReactEntry =
   'import { Fragment, createContext, createElement, useContext, useSyncExternalStore } from "react"; import { preload } from "react-dom"; import { hydrateRoot } from "react-dom/client"; ' +
-  `${registries} import { mountIslands } from "${SRC}/runtime"; mountIslands({ createElement, hydrateRoot, islands: {} });`;
+  `${registries} import { islandsReact } from "${SRC}/runtime"; export const react = islandsReact({ createElement, hydrateRoot, islands: {} });`;
 
 // a page that calls useMutation, in an app that does: what the hook costs it
 const mutatingEntry = `${pageEntry(false)} import { useMutation, useShown } from "${SRC}/mutation"; globalThis.__used = [useMutation, useShown];`;
@@ -91,15 +93,19 @@ beforeAll(async () => {
   dir = mkdtempSync(join(import.meta.dir, ".bundle-"));
   writeFileSync(join(dir, "page.ts"), pageEntry(false));
   writeFileSync(join(dir, "islands.ts"), islandsEntry);
+  writeFileSync(join(dir, "islands-react.ts"), islandsReactEntry);
+  // both, as a page has them whose island is live
+  writeFileSync(join(dir, "islandsLive.ts"), `import { react } from "./islands-react"; ${islandsEntry.replace('import("./islands-react")', "Promise.resolve({ react })")}`);
   writeFileSync(join(dir, "slotted.ts"), pageEntry(true));
   writeFileSync(join(dir, "mutating.ts"), mutatingEntry);
   writeFileSync(join(dir, "navigating.ts"), pageEntry(false).replace("hydrateRoot }", "createRoot, hydrateRoot }").replace("mount({", "mount({ createRoot,"));
   // the build's own answers, for an app without slots and for one with them
   const plain = { ...buildDefine(false, {}), ...slotsDefine(false), ...mutationsDefine(false), ...tenantsDefine(false), ...navigationDefine(false), ...usesDefine(false, dir), ...imageRemoteDefine(false) };
   const reactItself = ["react", "react-dom", "react-dom/client"];
-  ships = await bundled(["page", "islands"], plain);
+  ships = await bundled(["page", "islands", "islandsLive"], plain);
   own = {
     ...(await bundled(["page", "islands"], plain, reactItself)),
+    ...(await bundled(["islandsLive"], plain, reactItself)),
     ...(await bundled(["slotted"], { ...buildDefine(false, {}), ...mutationsDefine(false), ...tenantsDefine(false), ...navigationDefine(false), ...slotsDefine(true) }, reactItself)),
     ...(await bundled(["mutating"], { ...plain, ...mutationsDefine(true) }, reactItself)),
     // with BORGO_NAVIGATION: the same page, that hands the tab to a page by data and takes it back
@@ -137,8 +143,13 @@ describe("the client entries of a production build", () => {
   // the bundler follows a name through a list of exports to the module that
   // holds it only where package.json says the modules have no side effects
   test.if(pkg.sideEffects === false)("a page of islands does not ship the navigation, nor a page without messages t()", () => {
-    expect(ships.islands).toContain("data-borgo-island");
-    for (const said of ["borgo:scroll:", "data-borgo-native", "borgo-announcer"]) expect(ships.islands).not.toContain(said);
+    for (const entry of ["islands", "islandsLive"]) {
+      expect(ships[entry]).toContain("data-borgo-island");
+      for (const said of ["borgo:scroll:", "data-borgo-native", "borgo-announcer"]) expect(ships[entry]).not.toContain(said);
+    }
+    // nor React, which comes with the first island that is to live
+    expect(ships.islandsLive).toContain("Minified React error");
+    expect(ships.islands).not.toContain("Minified React error");
     for (const entry of ["page", "islands"]) expect(ships[entry]).not.toContain("PluralRules");
   });
 
@@ -186,8 +197,7 @@ describe.if(sameBun)("the weight of borgo's own code in the client entries", () 
   // the rule of 2.0: the same source ships no more JavaScript than under 1.7.0.
   // The two entries as that tag generated them (they registered the runtime
   // images of an app without any), bundled the same way from its sources
-  // Paid for by every page of islands, for its safety: the table that says what is mounted (island-table.ts). In
-  // 1.7 any marker in the page's markup mounted an island, with the props it said
+  // (a page of islands was one file there, with React in it. `paid`: what an entry may weigh over it, and why)
   test(`an app that uses nothing newer ships no more of it than under ${budget.reference.version}`, () => {
     for (const [entry, was] of Object.entries(budget.reference.entries)) {
       const paid = budget.reference.paid[entry] ?? { bytes: 0, gzip: 0 };

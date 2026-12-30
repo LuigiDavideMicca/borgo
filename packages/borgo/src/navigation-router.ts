@@ -474,7 +474,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
 }
 
 // what the files of the page know of the tab, each with a copy of its own where the build makes two of them: the entries of
-// server pages (boundary.ts, tellPage) and the islands' (boundaries.ts, islandsShownLater)
+// server pages (boundary.ts, tellPage) and the islands' (boundaries.ts, ISLANDS_DOOR)
 const door = (name: "__bl" | "__bi") => mine(name as never) as ((...said: unknown[]) => void) | undefined;
 const tell = () => {
   if (language) door("__bl")?.(language), door("__bi")?.(undefined, language);

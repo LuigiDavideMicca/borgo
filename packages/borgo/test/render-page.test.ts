@@ -905,6 +905,15 @@ describe("prepareShell", () => {
     );
   });
 
+  test("the files of the islands' entry are linked before it, and those it downloads only where one is to live at once", () => {
+    const s = prepareShell(SHELL, false, {}, "https://cdn.test", "1", { entry: ["shared-1.js"], react: ["islands-react-1.js", "react-1.js"] });
+    const link = (name: string) => `<link rel="modulepreload" href="https://cdn.test/assets/${name}"${NONCE_SLOT}>`;
+    const script = `<script${NONCE_SLOT} type="module" src="https://cdn.test/assets/islands-client.js"${ISLANDS_SLOT}></script>`;
+    expect(s.zeroJsEnd.plain).not.toContain("modulepreload");
+    expect(s.zeroJsEnd.islands).toContain(`</div>${link("shared-1.js")}${script}`);
+    expect(s.zeroJsEnd.eager).toContain(`</div>${link("shared-1.js")}${link("islands-react-1.js")}${link("react-1.js")}${script}`);
+  });
+
   test("the client script tag is found regardless of attribute order", () => {
     const shuffled = SHELL.replace(
       '<script type="module" src="/assets/client.js"></script>',

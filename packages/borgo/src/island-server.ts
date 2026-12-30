@@ -72,6 +72,8 @@ export class PageIslands extends IslandIds {
   private sent = new Set<string>();
   private rest = "";
   private own: ReturnType<typeof unsaid>;
+  // the islands of other frameworks, by name (adapter-server.ts): theirs are rows of the table too
+  others: object = {};
   // `kept`: the page is a copy, and this is a part of it that is drawn for one visitor (live-server.ts). The copy has its
   // key and its rows, and the part is drawn with a key of its own, which `settled` replaces: everybody can read the
   // copy's, and a text in the part that says it must not pass for the marker of an island that was thrown away
@@ -132,14 +134,19 @@ export class PageIslands extends IslandIds {
     const rows = this.told();
     return rows.length ? { key: this.key, rows } : null;
   }
-  // the table, and what the tag of an entry that reads it carries; nothing on a page without an island
-  tail(redact: (text: string) => string): { table: string; tag: string } {
+  // the table, and what the tag of an entry that reads it carries; nothing on a page without an island. `eager`: one of
+  // React's is to live as the page is there, so what it needs is asked for with the page
+  tail(redact: (text: string) => string): { table: string; tag: string; eager: boolean } {
     const rows = this.told().map(([, row]) => row);
-    if (!rows.length) return { table: "", tag: "" };
+    if (!rows.length) return { table: "", tag: "", eager: false };
     const key = this.kept?.key ?? this.key;
     return {
       table: `<script type="application/json" data-borgo-islands="${key}">${redact(inScript(`{${rows.join(",")}}`))}</script>`,
       tag: ` data-borgo-loader="${key}"`,
+      eager: rows.some((row) => {
+        const [, name, client] = /^"[^"]*":\[("(?:[^"\\]|\\.)*"),"((?:[^"\\]|\\.)*)"/.exec(row)!;
+        return client !== "visible" && client !== "idle" && !Object.hasOwn(this.others, JSON.parse(name!) as string);
+      }),
     };
   }
 }

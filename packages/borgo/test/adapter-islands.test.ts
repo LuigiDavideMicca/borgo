@@ -375,7 +375,7 @@ test("tsc holds <Island> to the props of the component it names, and leaves Reac
       'export const a = <Island name="S" props={{ text: 1 }} />;',
       'export const b = <Island name="V" />;',
       'export const c = <Island name="D" props={{ txt: "a" }} />;',
-      'export const d = <Island name="R" client="idle" />;',
+      'export const d = <Island name="R" client="only" />;',
     ].join("\n"),
   });
   await within(dir, () => generateManifest(false));
@@ -855,7 +855,7 @@ test("an app without adapters: its entries name none of this", async () => {
   const page = { "pages/index.tsx": "export default () => null;", "islands/R.tsx": "export default () => null;" };
   const without = app(page);
   await within(without, () => generateManifest(false));
-  const entries = () => ["client.tsx", "islands-client.tsx", "islands.gen.ts", "page-routes.d.ts"].map((name) => readFileSync(join(process.cwd(), ".borgo", name), "utf8")).join("\n");
+  const entries = () => ["client.tsx", "islands-client.tsx", "islands-react.tsx", "islands.gen.ts", "page-routes.d.ts"].map((name) => readFileSync(join(process.cwd(), ".borgo", name), "utf8")).join("\n");
   const plain = await within(without, entries);
   expect(plain).not.toMatch(/adapter|islandElement|interface Islands/);
   expect(plain).toContain("registerIslands(islands, createElement);");

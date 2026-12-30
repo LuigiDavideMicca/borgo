@@ -867,7 +867,7 @@ export async function serve({
   const shellWith = (head: string, last: string, devMark: string, devHead = "") => {
     const withHead = withFontHead(source, devHead + fontHead + (pwaHead ?? "") + head + packaged.headHtml);
     const withFonts = last ? withHead?.replace("</head>", () => `${last}</head>`) ?? null : withHead;
-    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark + buildMark) };
+    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark + buildMark, dev ? undefined : readModulePreloads().islands) };
   };
   const first = shellOf(siteEntries[0] ?? null);
   if (first.withFonts === null) {

@@ -7,7 +7,8 @@ import { renderToString } from "react-dom/server";
 import { Island } from "../src/index";
 import { fileKeys, PageIslands } from "../src/island-server";
 import { registerCsrf, registerIslands } from "../src/internal";
-import { mountIslands } from "../src/islands-runtime";
+import { islandsReact } from "../src/islands-react";
+import { mountIslands, type IslandsReact } from "../src/islands-runtime";
 import { drawnPage, serverElement } from "./island-page";
 
 const h = React.createElement;
@@ -36,11 +37,25 @@ describe("what the server says", () => {
     expect(table(html)).toEqual({ i0: ["Label", "load", { text: "one" }], i1: ["Label", "visible", { text: "two" }] });
   });
 
+  test("what React's islands need is asked for with the page where one of them is to live at once", () => {
+    const eager = (...rows: [name: string, client: string][]) => {
+      const told = new PageIslands(() => "k3y");
+      told.others = { Vue: {} };
+      rows.forEach(([name, client], n) => told.row(`i${n}`, name, client, '{"client":"load"}'));
+      told.see(new TextEncoder().encode(rows.map((_, n) => `<div data-borgo-iid="i${n}" data-borgo-key="${told.key}"></div>`).join("")));
+      return told.tail((text) => text).eager;
+    };
+    expect(eager(["Label", "visible"], ["Label", "idle"], ["Vue", "load"])).toBe(false);
+    expect(eager(["Label", "visible"], ['La"bel', "load"])).toBe(true);
+    // (a name the object's prototype has is no island of another framework)
+    expect(eager(["toString", "load"])).toBe(true);
+  });
+
   test("a page with no island has no key, no table and no tag", () => {
     let minted = 0;
     const told = new PageIslands(() => `${minted++}`);
     told.see(new TextEncoder().encode("<p>plain</p>"));
-    expect([told.tail((text) => text), minted]).toEqual([{ table: "", tag: "" }, 0]);
+    expect([told.tail((text) => text), minted]).toEqual([{ table: "", tag: "", eager: false }, 0]);
   });
 
   test("an island in an island has no row, and its marker no key", () => {
@@ -238,7 +253,9 @@ describe("what the browser mounts", () => {
     const asked: string[] = [];
     const makes = ((type: unknown, props: { text?: string } | null) => ({ type, props })) as never;
     const hydrateRoot = ((el: Element, tree: unknown) => void asked.push(`${el.id || el.getAttribute("data-borgo-iid")} ${/"text":"(\w+)"/.exec(JSON.stringify(tree))?.[1]}`)) as never;
-    const look = mountIslands({ createElement: makes, hydrateRoot, islands: known as never });
+    // (the file with React in it is here at once: a promise would be here a moment later)
+    const react = islandsReact({ createElement: makes, hydrateRoot, islands: known as never });
+    const look = mountIslands({ names: known as never, load: () => ({ then: (here: (file: { react: IslandsReact }) => void) => (here({ react }), Promise.resolve()) }) as never });
     return { asked, look };
   };
   const forged = (more = "") => `<div id="forged" data-borgo-island="Label" data-borgo-client="load" data-borgo-props='{"text":"evil"}'${more}></div>`;
@@ -283,6 +300,98 @@ describe("what the browser mounts", () => {
     expect(mounted(ours.replace('["Label"', '["constructor"')).asked).toEqual([]);
   });
 
+  // what is downloaded, and when: the file with React in it is a promise of the test's
+  const waiting = (body: string) => {
+    document.body.innerHTML = body;
+    const seen: { margin: string; arrive: () => void }[] = [];
+    const real = globalThis.IntersectionObserver;
+    (globalThis as { IntersectionObserver: unknown }).IntersectionObserver = class {
+      constructor(then: (all: { isIntersecting: boolean }[]) => void, { rootMargin }: { rootMargin: string }) {
+        seen.push({ margin: rootMargin, arrive: () => then([{ isIntersecting: true }]) });
+      }
+      observe() {}
+      disconnect() {}
+    };
+    const log: string[] = [];
+    const files: PromiseWithResolvers<{ react: IslandsReact }>[] = [];
+    const react: IslandsReact = {
+      start: (el, [, , props], drawn) => (log.push(`${drawn ? "drawn" : "start"} ${(props as { text: string }).text}`), { unmount: () => void log.push(`end ${(props as { text: string }).text}`) }),
+      language: (said) => void log.push(`language ${said.lang}`),
+    };
+    const ask = mountIslands({ names: { Label: 1 }, load: () => (files.push(Promise.withResolvers()), files.at(-1)!.promise) });
+    (globalThis as { IntersectionObserver: unknown }).IntersectionObserver = real;
+    return { ask, log, files, seen, comes: async (n = 0) => (files[n]!.resolve({ react }), await Bun.sleep(0)) };
+  };
+  test("visible islands ask for nothing until one is near, and none starts before it is seen", async () => {
+    const { log, files, seen, comes } = waiting(far);
+    expect([files.length, seen.map((one) => one.margin)]).toEqual([0, ["50%", "0%", "50%", "0%"]]);
+    seen[0]!.arrive();
+    await comes();
+    expect([files.length, log]).toEqual([1, []]);
+    seen[2]!.arrive(), seen[3]!.arrive();
+    expect([files.length, log]).toEqual([1, ["start two"]]);
+    seen[1]!.arrive();
+    expect(log).toEqual(["start two", "start one"]);
+  });
+
+  test("one that is to live at once asks as the page is read, and a marker that is not the server's asks for nothing", async () => {
+    const { log, files, comes } = waiting(ours);
+    expect(files.length).toBe(1);
+    await comes();
+    expect(log).toEqual(["start one"]);
+    for (const body of [forged(), forged(' data-borgo-iid="i0" data-borgo-key="x"') + far, forged(' data-borgo-iid="i0" data-borgo-key="k3y"') + ours]) expect(waiting(body).files.length).toBe(0);
+  });
+
+  test("one that is no longer in the page as React comes is not started, and is once it is back and asked for", async () => {
+    const { ask, log, comes } = waiting(ours);
+    const el = document.querySelector("[data-borgo-iid]")!;
+    el.remove();
+    await comes();
+    expect(log).toEqual([]);
+    document.body.append(el);
+    ask(), ask();
+    expect(log).toEqual(["start one"]);
+  });
+
+  test("a download that fails is said, and asked for again when the network is back, for those that wait", async () => {
+    const { log, files, comes } = waiting(ours);
+    const real = globalThis.reportError;
+    const reported: unknown[] = [];
+    globalThis.reportError = (error) => void reported.push(error);
+    try {
+      files[0]!.reject(new Error("gone"));
+      await Bun.sleep(0);
+    } finally {
+      globalThis.reportError = real;
+    }
+    expect([said.join(), reported.length, files.length]).toEqual([expect.stringContaining("the islands of this page could not be loaded"), 1, 1]);
+    self.dispatchEvent(new Event("online"));
+    await comes(1);
+    self.dispatchEvent(new Event("online"));
+    expect([log, files.length]).toEqual([["start one"], 2]);
+  });
+
+  test("a navigation while React comes: what goes is not started, what it drew is, in the language it told", async () => {
+    globalThis.__BORGO_NAVIGATION__ = true;
+    try {
+      const { ask, log, comes } = waiting(ours);
+      const was = document.querySelector("[data-borgo-iid]")!;
+      ask((el) => el === was);
+      const el = document.createElement("div");
+      el.setAttribute("data-borgo-island", "Label");
+      ask(el, undefined, ["Label", "load", { text: "next" }]);
+      ask(undefined, { lang: "it" } as never);
+      document.body.append(el);
+      ask();
+      await comes();
+      expect(log).toEqual(["language it", "drawn next"]);
+      ask((at) => at === el);
+      expect(log.at(-1)).toBe("end next");
+    } finally {
+      delete (globalThis as { __BORGO_NAVIGATION__?: boolean }).__BORGO_NAVIGATION__;
+    }
+  });
+
   test("on a page React hydrates whole, and in one a navigation came to, no table is read", () => {
     for (const name of ["__BORGO_ROUTE__", "__bq"]) {
       (self as never as Record<string, unknown>)[name] = "x";
@@ -295,6 +404,7 @@ describe("what the browser mounts", () => {
 registerCsrf({ createElement: h, createContext: React.createContext, useContext: React.useContext, useSyncExternalStore: React.useSyncExternalStore });
 registerIslands(islands, serverElement);
 const ours = page(isle("one"));
+const far = page(isle("one", { client: "visible" }), isle("two", { client: "visible" }));
 
 // (the token of a navigation has letters past f, whose number in hex has a letter of its own: j is 6a)
 test("a word is taken out in whichever case its references are written", async () => {

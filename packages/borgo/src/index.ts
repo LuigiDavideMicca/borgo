@@ -470,11 +470,12 @@ export interface Islands {}
 // the props of a component that is a function
 export type PropsOfIsland<C> = C extends (props: infer P) => unknown ? (unknown extends P ? {} : P) : Record<string, unknown>;
 
-// `client`: when the browser takes the island over. "idle" and "only" (not
-// rendered on the server) are for the islands of other frameworks
+// `client`: when the browser takes the island over, and on a page that ships
+// no bundle downloads React for it. "only" (not rendered on the server) is for
+// the islands of other frameworks
 export type IslandProps<N extends string = string> = N extends keyof Islands
   ? { name: N; client?: "load" | "visible" | "idle" | "only" } & ({} extends Islands[N] ? { props?: Islands[N] } : { props: Islands[N] })
-  : { name: N; props?: Record<string, unknown>; client?: "load" | "visible" };
+  : { name: N; props?: Record<string, unknown>; client?: "load" | "visible" | "idle" };
 
 export function Island<N extends string>(props: IslandProps<N>): import("react").ReactElement;
 export function Island({ name, props = {}, client = "load" }: { name: string; props?: Record<string, unknown>; client?: string }): any {

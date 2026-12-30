@@ -54,7 +54,9 @@ export class DocumentIslands {
     private index: AdapterIndex,
     private base: string,
     private page: PageIslands | null,
-  ) {}
+  ) {
+    if (page) page.others = index.islands;
+  }
   get key(): string | null {
     return this.page?.key ?? null;
   }

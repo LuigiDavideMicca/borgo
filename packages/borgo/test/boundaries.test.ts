@@ -17,7 +17,7 @@ import {
   classifyPages,
   onceLoaded,
   crossProps,
-  islandsShownLater,
+  ISLANDS_DOOR,
   moduleFacts,
   referenceTable,
   serverManifestSource,
@@ -588,18 +588,13 @@ describe("an app with islands beside its boundaries", () => {
     expect(boundariesJoinPages({ ...app, islandPlugins: true })).toBe(false);
   });
 
-  test("its islands' entry ends by leaving the page's runtime a way to ask for the islands shown later, by the name the runtime asks, and hydrates each by what the entry hydrates with", async () => {
-    for (const hydrate of ["hydrateRoot", "scoped"]) {
-      const lines = islandsShownLater(hydrate);
-      const js = new Bun.Transpiler({ loader: "ts" }).transformSync(lines.join("\n"));
-      // called once as the entry runs, as the entry of an app without boundaries calls mountIslands: what it
-      // returns looks again, and hydrates no island twice
-      expect(js).toMatch(new RegExp(`self\\.__bi = mountIslands\\(\\{ createElement, hydrateRoot${hydrate === "hydrateRoot" ? "(: hydrateRoot)?" : `: ${hydrate}`}, islands \\}\\);`));
-    }
+  test("its islands' entry leaves the page's runtime a way to ask for the islands shown later, by the name the runtime asks", async () => {
+    // the answer of its one call of mountIslands: what that returns looks again, and hydrates no island twice
+    expect(new Bun.Transpiler({ loader: "ts" }).transformSync(`${ISLANDS_DOOR}mountIslands(of);`)).toMatch(/self\.__bi = mountIslands\(of\);/);
     const runtime = await Bun.file(join(dirname(import.meta.dir), "src/boundary-runtime.js")).text();
     expect(runtime).toContain("self.__bi?.()");
     // ...and nothing of it is in what every app with islands is sent
-    for (const file of ["islands-runtime.ts", "runtime.ts", "internal.ts"]) expect(await Bun.file(join(dirname(import.meta.dir), "src", file)).text()).not.toContain("__bi");
+    for (const file of ["islands-runtime.ts", "islands-react.ts", "runtime.ts", "internal.ts"]) expect(await Bun.file(join(dirname(import.meta.dir), "src", file)).text()).not.toContain("__bi");
   });
 
   test("the entry of a page asks the islands' entry only in an app that has islands: in an app without any the call is not in the entry at all", async () => {
