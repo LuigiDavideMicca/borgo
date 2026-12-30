@@ -244,6 +244,16 @@ test.describe("under borgo dev's own policy", () => {
     answer = answered();
     await page.reload();
     await answer;
+    // another page says its own, and neither says it again
+    await page.goto(`${base}/still-too`);
+    await expect(panel.locator("h1")).toContainText("StillToo calls useEffect()");
+    for (const path of ["/still", "/still-too"]) {
+      answer = answered();
+      await page.goto(base + path);
+      expect((await answer).status()).toBe(200);
+      await page.waitForTimeout(200);
+      await expect(panel).toHaveCount(0);
+    }
     // a page beside it is asked nothing of
     answer = answered();
     await page.goto(`${base}/click`);

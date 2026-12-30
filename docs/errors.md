@@ -392,7 +392,7 @@ A warning of the build. [`react-compiler.json`](react-compiler.md) names a file 
 
 ## BORGO_E4180
 
-A warning of `borgo dev` and `borgo build`, with either engine. A page that says `hydrate = false`, or `pages/_500.tsx`, draws a component that needs the browser: it calls `useState`, `useReducer`, `useEffect`, `useMutation` or another hook of state or effects, or it puts a function on an element, as in `<button onClick={...}>`. React draws the component on the server and the browser is sent no code of it, so the page looks right and the button does nothing. The line gives the file, the place, the component and the pages that draw it. In `borgo dev` the page itself says it too, once in a tab.
+A warning of `borgo dev` and `borgo build`, with either engine. A page that says `hydrate = false`, or `pages/_500.tsx`, draws a component that needs the browser: it calls `useState`, `useReducer`, `useEffect`, `useMutation` or another hook of state or effects, it is a class component with `setState` or `componentDidMount`, or it puts a function on an element, as in `<button onClick={...}>`. React draws the component on the server and the browser is sent no code of it, so the page looks right and the button does nothing. The line gives the file, the place, the component and the pages that draw it. In `borgo dev` a save says what is new, and the page itself says it too, each once in a tab.
 
 - **With [Intarsio](intarsio.md)**, move the part that needs the browser to a file that begins with `"use client"`, and render it from the page.
 - **With the default engine**, make it an [island](client-navigation.md#islands). There `"use client"` does nothing by itself.
@@ -400,6 +400,8 @@ A warning of `borgo dev` and `borgo build`, with either engine. A page that says
 - **In `_500.tsx`**, which is never hydrated, use a link or a form.
 
 It is a warning and not an error because the page is right as far as it goes: a component written for a page that hydrates may be shown on this one as a picture of itself. Nothing is said of a component that also reaches the browser by a page that hydrates, an island or a client component, of the hooks that work on a server (`useId`, `useMemo`, `useContext`, `use`, ...), of a state whose setter is not taken, of a handler that is only passed on (`onClick={props.onClick}`), or of the components of a package. A function given to a client component is [another mistake](#borgo_e4151).
+
+A wrong warning costs more than a missing one, so where the source leaves a doubt nothing is said. Not caught: a handler in a spread (`<button {...props}>`) or one that may be nothing (`onClick={busy ? undefined : save}`), React taken apart inside of a function (`const { useState } = React` in a component), a component picked by a computed name (`all[kind]`), and one loaded by a `lazy()` whose `import()` has a `.then`.
 
 ## BORGO_E4201
 

@@ -423,11 +423,12 @@ async function showOnPage(wire: typeof wireOverlay, path: string): Promise<void>
   if (typeof token !== "string") return;
   const answer = await fetch(`${path}?page=${encodeURIComponent(location.pathname + location.search)}`, { headers: { "X-Borgo-Dev": token } }).catch(() => null);
   if (answer?.status !== 200 || document.getElementById("borgo-overlay")) return;
-  const { html, text, once } = (await answer.json()) as { html: string; text: string; once?: string };
-  // (what is said once in a tab: it is there again at every load, and the page works)
+  const { html, text, once } = (await answer.json()) as { html: string; text: string; once?: string[] };
+  // (each of these is said once in a tab: they are there again at every load, and the page works)
   try {
-    if (once && sessionStorage.getItem("borgo:said") === once) return;
-    if (once) sessionStorage.setItem("borgo:said", once);
+    const said: string[] = JSON.parse(sessionStorage.getItem("borgo:said") ?? "[]");
+    if (once?.every((one) => said.includes(one))) return;
+    if (once) sessionStorage.setItem("borgo:said", JSON.stringify([...new Set([...said, ...once])]));
   } catch {}
   const host = document.createElement("div");
   host.id = "borgo-overlay";
