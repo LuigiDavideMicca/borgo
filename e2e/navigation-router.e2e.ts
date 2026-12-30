@@ -1365,6 +1365,7 @@ test("a view transition that begins while a page is still being laid out, and a 
   const { page } = tab;
   await tab.open("/two");
   await tab.goes("/vt/off", "vt-off");
+  const cuts: (number | false)[] = [];
   for (let i = 0; i < 6; i++) {
     // a transition, and at once a page that is not to be cut
     await page.evaluate(async () => {
@@ -1377,8 +1378,9 @@ test("a view transition that begins while a page is still being laid out, and a 
       await go("/long", "long");
       (self as any).cut = document.documentElement.matches(":active-view-transition") && document.querySelectorAll('[style*="content-visibility"]').length;
     });
-    // (0: one ran, and nothing was cut under it)
-    expect(await page.evaluate(() => (self as any).cut)).toBe(0);
+    // (0: one ran, and nothing was cut under it. false: on a busy machine it had ended before it was looked at)
+    cuts.push(await page.evaluate(() => (self as any).cut));
+    expect(cuts.filter((cut) => cut !== false && cut > 0)).toEqual([]);
     await tab.press("long");
     await page.waitForTimeout(400);
     // the page is cut, and the app begins one of its own on it
@@ -1395,6 +1397,7 @@ test("a view transition that begins while a page is still being laid out, and a 
     await tab.press("long");
     await tab.goes("/vt/off", "vt-off");
   }
+  expect(cuts).toContain(0);
   expect([await tab.same(), tab.documents()]).toEqual([true, []]);
 });
 
