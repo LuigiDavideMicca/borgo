@@ -86,3 +86,4 @@ tailwind.ts:made  build  borgo build
 keep-watch.ts:filling  request  the fill an async context is of
 keep-watch.ts:ignored  setting  the app's own async contexts, by the object
 react-contexts.ts:made  setting  one follower for each React, by the object; whose page is drawn is on the page itself
+react-contexts.ts:handed shared the Reacts borgo was handed, to watch them: nothing of a visitor or of a tenant
