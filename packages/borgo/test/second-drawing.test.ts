@@ -92,6 +92,10 @@ describe("a page of borgo dev", () => {
   });
   test("a call the page had not made is not made, and ends the second drawing", () => expect(r.unknown).toEqual({ calls: ["GET /other/0"], differs: [], printed: [] }));
   test("a component that is not pure is no difference, and nothing is said of it", () => expect(r.impure).toEqual({ counter: [], parity: [], first: [], random: [], coin: [], now: [] }));
+  test("another visitor's answer is not given, nor what was found of another site's page", () => {
+    expect(r.mine[0]).not.toContain("answer");
+    expect(r.hosts).toEqual([null, 1]);
+  });
   test("cache() answers once in either drawing", () => expect(r.cached).toEqual({ html: "<p>true</p>", reacts: ["<p>true</p>"], differs: [] }));
   test("a warning is said once: not for the next request, nor by the drawings that make sure of a difference", () => {
     expect([r.again, r.rounds]).toEqual([1, 1]);

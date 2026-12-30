@@ -42,6 +42,7 @@ const ALLOWED: Record<string, [line: string, why: string][]> = {
     ["for (const one of copy.stores as ReadonlySet<AsyncLocalStorage<unknown>>) if (outside(() => rawStore(one)) !== nothingIn(one)) return asyncContext();", "compared, as the first"],
     ["if (asking.ambient() !== at) at.astray = true;", "compared: the page's own, `at`, is what is used"],
   ],
+  "second-drawing.ts": [["const here = marks.here() ?? marks.ambient();", "borgo dev: whether it is a drawing that is thrown away; what such a one is answered with was said to the same cookie"]],
   "ssr-string/engine.js": [["if (als && als.ambient() !== r) return als.run(r, withState, r, fn);", "compared, to enter it once"]],
 };
 

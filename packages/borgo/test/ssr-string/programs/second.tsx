@@ -101,6 +101,10 @@ const Asks = async () => {
 };
 const asked = await visit(() => <React.Suspense fallback="..."><Asks /></React.Suspense>);
 out.calls = { calls: asked.calls, differs: asked.differs, html: asked.html };
+// the same address for another visitor is another call
+let who = 0;
+const Mine = async () => <p>{await fetch("/me", { headers: { cookie: `v=${who++}` } }).then((r) => r.text())}</p>;
+out.mine = (await visit(() => <React.Suspense fallback="..."><Mine /></React.Suspense>)).reacts;
 let turn = 0;
 const Other = async () => <p>{await fetch(`/other/${turn++}`).then((r) => r.text())}</p>;
 const other = await visit(() => <React.Suspense fallback="..."><Other /></React.Suspense>);
@@ -143,7 +147,10 @@ out.reactAlone = (await visit(() => <p>x</p>, { react: () => <Counter /> })).dif
 const Titled = async () => (await new Promise((r) => setTimeout(r, 5)), <title>x</title>);
 out.refusedLater = (await visit(() => <main><React.Suspense fallback="..."><Titled /></React.Suspense></main>, { route: "titled" })).reacts.length;
 {
-  const second = secondDrawings({ differs: () => {}, quiet: 1 });
+  const second = secondDrawings({ differs: () => 1, quiet: 1 });
+  const one = { file: "pages/x.tsx", address: "/x", host: "a.test", hydrated: true, ours: async () => "<p>x</p>", react: async () => "<p>y</p>" };
+  await new Response((await second.page(one, () => ssr(<p>x</p>, silent, "x") as never)) as never).text();
+  out.hosts = [await second.found("/x", "b.test"), await second.found("/x", "a.test")];
   let reacts = 0;
   const page = { file: "pages/x.tsx", address: "/x", hydrated: true, ours: async () => "", react: async () => (reacts++, "") };
   await new Response((await second.page(page, async () => new Response("x").body as never)) as never).text();

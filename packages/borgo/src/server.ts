@@ -1302,7 +1302,7 @@ export async function serve({
         renderToStream: async (element, init) => {
           // (never of an action's answer, nor of a copy somebody keeps)
           const compares = req.method === "GET" && !shared ? second : null;
-          const drawnTwice = { file: `pages/${route.file}`, address: addressOf(req), scope: () => scopes.get(req) };
+          const drawnTwice = { file: `pages/${route.file}`, address: addressOf(req), host: req.headers.get("host"), scope: () => scopes.get(req) };
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {

@@ -32,8 +32,9 @@ export type Again = {
 export type SecondPage = Again & {
   // "pages/x.tsx"
   file: string;
-  // the address the browser has it under: path and query
+  // the address the browser has it under, path and query, and the name of the site or the tenant
   address: string;
+  host?: string | null;
   hydrated: boolean;
   // the scope of the request that asked for it, once it has one: asks()
   scope?: () => PermissionScope | undefined;
@@ -54,7 +55,7 @@ export type SecondDrawings = {
   /** Whether what runs is a drawing after the first. */
   again(): boolean;
   /** What was found of the page last drawn for an address, once it is known. */
-  found<T>(address: string): Promise<T | null>;
+  found<T>(address: string, host?: string | null): Promise<T | null>;
   close(): void;
 };
 export type SecondOptions = {
@@ -74,13 +75,16 @@ const LONGEST = 4 * 1024 * 1024;
 const decoder = new TextDecoder();
 const never = new Promise<never>(() => {});
 
-// which call it is; null: one whose body cannot be told
+const keyed = (host: string | null | undefined, address: string) => `${host ?? ""} ${address}`;
+
+// which call it is, and of whom; null: one whose body cannot be told
 function callOf(input: Parameters<typeof fetch>[0], init?: RequestInit): string | null {
   const from = input instanceof Request ? input : null;
   const body = init?.body;
   if (body != null && typeof body !== "string" && !(body instanceof URLSearchParams)) return null;
   if (from?.body && body == null) return null;
-  return JSON.stringify([(init?.method ?? from?.method ?? "GET").toUpperCase(), from ? from.url : String(input), body == null ? "" : String(body)]);
+  const headers = new Headers(init?.headers ?? from?.headers);
+  return JSON.stringify([headers.get("cookie"), headers.get("authorization"), (init?.method ?? from?.method ?? "GET").toUpperCase(), from ? from.url : String(input), body == null ? "" : String(body)]);
 }
 
 export function secondDrawings(options: SecondOptions): SecondDrawings {
@@ -181,7 +185,7 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
 
   const pages = new Map<string, { told: Promise<unknown>; tell: (found: unknown) => void }>();
   const said = new Set<string>();
-  let queue: { address: string; run: () => Promise<void> }[] = [];
+  let queue: { key: string; run: () => Promise<void> }[] = [];
   let last = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
@@ -240,9 +244,10 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
       const inside = AsyncLocalStorage.snapshot();
       let tell!: (found: unknown) => void;
       const told = new Promise<unknown>((resolve) => (tell = resolve));
-      pages.get(page.address)?.tell(null);
-      pages.delete(page.address);
-      pages.set(page.address, { told, tell });
+      const key = keyed(page.host, page.address);
+      pages.get(key)?.tell(null);
+      pages.delete(key);
+      pages.set(key, { told, tell });
       if (pages.size > 32) {
         const [oldest] = pages.keys();
         pages.get(oldest!)!.tell(null);
@@ -268,8 +273,8 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
         }
         if (!whole) return;
         const first = decoder.decode(Buffer.concat(parts));
-        queue = queue.filter((one) => one.address !== page.address);
-        queue.push({ address: page.address, run: () => inside(() => second(page, first, of)).catch(() => null).then(tell) });
+        queue = queue.filter((one) => one.key !== key);
+        queue.push({ key, run: () => inside(() => second(page, first, of)).catch(() => null).then(tell) });
         next();
       };
       return Object.assign(watched(), { allReady: stream.allReady }) as unknown as Drawn;
@@ -298,7 +303,7 @@ export function secondDrawings(options: SecondOptions): SecondDrawings {
       return answer.finally(() => void answering--);
     },
     again: () => Boolean(mark()?.second),
-    found: async (address) => (await pages.get(address)?.told) as never ?? null,
+    found: async (address, host) => (await pages.get(keyed(host, address))?.told) as never ?? null,
     close() {
       delete slot.again;
       if (globalThis.fetch === fetches) globalThis.fetch = send;
@@ -354,7 +359,7 @@ export async function compareAnswer(req: Request, url: URL, second: SecondDrawin
   if (req.method !== "GET") return Response.json({ error: "GET" }, { status: 405, headers });
   if (!sameSecret(req.headers.get("x-borgo-dev"), options.token ?? devToken)) return Response.json({ error: "what was compared is told to a page of the running dev session: its token in the X-Borgo-Dev header" }, { status: 403, headers });
   let wait: ReturnType<typeof setTimeout> | undefined;
-  const found = await Promise.race([second.found<DevError>(url.searchParams.get("page") ?? ""), new Promise<null>((resolve) => (wait = setTimeout(() => resolve(null), options.patience ?? 8_000)))]);
+  const found = await Promise.race([second.found<DevError>(url.searchParams.get("page") ?? "", req.headers.get("host")), new Promise<null>((resolve) => (wait = setTimeout(() => resolve(null), options.patience ?? 8_000)))]);
   clearTimeout(wait);
   if (!found) return new Response(null, { status: 204, headers });
   const { overlayPanel } = await import("./overlay");
