@@ -282,7 +282,7 @@ The format on `2.0/navigation` fits: a live part is its waiting part. The kept a
 
 - `borgo-framework/keep` not imported: `getStore` and `fetch` are not touched, no purge number is sent, no log of purges is kept, the frame is never asked for. Documents and bundles are the same bytes, held by a test that compares them.
 - Imported: a watched `getStore` costs 21 ns instead of 12 outside a fill, and the empty context of a fill 87 ns.
-- In `borgo dev` pages are drawn by react-dom, so nothing is kept. Every door is checked but one: a React context read at its default. That one is reported by `borgo start`. `borgo check`, which crawls the production build, is where it should fail.
+- In `borgo dev` nothing is kept, whichever engine draws the page: a component is drawn once for what it reads and once in its place. Every door is checked but one: a React context read at its default. That one is reported by `borgo start`. `borgo check`, which crawls the production build, is where it should fail.
 
 ## Left out, on purpose
 

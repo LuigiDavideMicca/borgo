@@ -23,6 +23,7 @@ What a visitor sees, and what the browser does with it.
 | --- | --- |
 | [Pages and routing](pages-and-routing.md) | pages and loaders, redirects (`redirects.ts`), layouts, `<head>` management, streaming SSR, form actions, cached pages, error pages |
 | [The typed bridge](typed-bridge.md) | Go API routes, borgogen, typed request bodies, type overrides, honest limits |
+| [Intarsio](intarsio.md) | borgo's own engine for pages (2.0, opt-in): how to turn it on, what `borgo dev` does with it |
 | [Client navigation and hydration](client-navigation.md) | client-side transitions, prefetching, scroll restoration, code splitting, hydration modes, islands |
 | [Mutations from the browser](mutations.md) | `useMutation` and `useShown`: a change on screen before its answer, taken back when it is refused, and the pages it made old read again by tag |
 | [Islands of another framework](adapter-islands.md) | an island written in Svelte, Vue or Solid: drawn by the server, hydrated, styled in the head; writing an adapter. Provisional |

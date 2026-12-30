@@ -135,7 +135,7 @@ The last twenty the server saw and the last twenty a browser reported are kept a
   version: 1,
   errors: {
     id: number, at: string,                       // ISO time
-    kind: "render" | "client" | "rejection" | "hydration" | "build",
+    kind: "render" | "client" | "rejection" | "hydration" | "build" | "difference",
     reportedBy: "server" | "browser",             // who said it: a browser's report is data, taken as given
     count?: number,                               // how many times in a row, when more than once
     code?: string,                                // BORGO_E####
@@ -145,6 +145,7 @@ The last twenty the server saw and the last twenty a browser reported are kept a
     frames: { file, line, column, fn?, app: boolean }[],
     route?: string,                               // "GET /tasks/3"
     hydration?: string[],                         // the lines of the diff
+    diff?: string[],                              // of a "difference": what Intarsio drew and what react-dom draws
     borgo: string,                                // the version
     docs: string                                  // node_modules/borgo-framework/docs/<page>
   }[]
@@ -196,13 +197,13 @@ All four answer the caller [the other dev tools answer](#who-may-ask) and nobody
 
 ### Who may ask
 
-The overlay has three addresses - `errors.json`, `error` (the browser's report) and `open` (the editor) - and they exist under `borgo dev` only: in production every `/__borgo/` address is a `404`, and no production bundle carries any of the overlay. Under `borgo dev` they answer the developer, and the developer is all of this at once:
+The overlay has three addresses - `errors.json`, `error` (the browser's report) and `open` (the editor) - and, with [Intarsio](intarsio.md#the-second-drawing), a fourth, `compare.json`, where a page asks what the second drawing of it found. They exist under `borgo dev` only: in production every `/__borgo/` address is a `404`, and no production bundle carries any of the overlay. Under `borgo dev` they answer the developer, and the developer is all of this at once:
 
 - **A request from this machine**, by the connection itself.
 - **For a loopback name**: `localhost`, `127.0.0.1`, `[::1]`, a name under `.localhost`.
 - **Written, when a browser says where, by a page of the same origin.**
 - **Through no proxy.** A request that carries `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto` or `X-Real-IP` came through a reverse proxy or a tunnel, which connects from `127.0.0.1` and writes whatever `Host` it is told to: it is refused, whatever else it says. So `borgo dev` behind `ngrok`, a dev container's forwarded port that adds those headers, or nginx on the same machine shows the pages and not the dev tools; open `http://localhost:<port>` itself for those.
-- **With a secret.** `error` and `open` take the session's token - made from the session's secret, one way, so it is the same after every save and says nothing of the secret - which borgo writes into the developer's own pages and into the overlay's page - in the document, where only a page of that origin reads it - and which no address ever answers with. `errors.json` takes that token, or the `secret` of `.borgo/dev.json`, which is how a tool that is not a browser reads it: `borgo mcp` does. The secret of the file reads the errors and does nothing else: it reports none and opens no editor.
+- **With a secret.** `error` and `open` take the session's token - made from the session's secret, one way, so it is the same after every save and says nothing of the secret - which borgo writes into the developer's own pages and into the overlay's page - in the document, where only a page of that origin reads it - and which no address ever answers with. `compare.json` takes it too. `errors.json` takes that token, or the `secret` of `.borgo/dev.json`, which is how a tool that is not a browser reads it: `borgo mcp` does. The secret of the file reads the errors and does nothing else: it reports none and opens no editor.
 
 A phone on the network, a page of another site open in the same browser, a public name pointed at `127.0.0.1`, a program on the machine with no secret and anything behind a tunnel are all answered `403` - whatever `BORGO_HOST` the session listens on.
 
@@ -457,7 +458,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 
 | Command | What it does |
 | --- | --- |
-| `borgo dev` | both servers, file watching, fast refresh, error overlay |
+| `borgo dev` | both servers, file watching, fast refresh, error overlay; `--intarsio` draws the pages with [Intarsio](intarsio.md), as it does for `build`, `export` and `check` |
 | `borgo build` | generates types, builds client assets into `public/assets/`, compiles the Go binary into `dist/` |
 | `borgo start` | runs from the build output, supervising both processes |
 | `borgo export` | prerenders exportable pages into `dist/site/` — see [static export](deploy.md#static-export) |
