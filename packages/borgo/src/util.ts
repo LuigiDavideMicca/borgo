@@ -38,6 +38,7 @@ import {
   passed,
   rememberGuarded,
   routeGuards,
+  unguarded,
   resolveHead,
   safeHeadAttrs,
   safeHeadLink,
@@ -2089,10 +2090,9 @@ export function routeLoaders(wiring: {
     runLoader: (req, route, params, onSetCookie) =>
       route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
-          loadRoute(route, context(req, req, route, params, onSetCookie), {
+          // the copy for whoever the guards let in: they are asked before it is sent (askGuards)
+          loadRoute(wiring.verdictFirst?.(req, route) ? unguarded(route) : route, context(req, req, route, params, onSetCookie), {
             bare: route === serverError,
-            // the copy for whoever the guards let in: they are asked before it is sent (askGuards)
-            unguarded: wiring.verdictFirst?.(req, route) ?? false,
             // a slot that failed to load is shown as failed, and said here: nothing else would
             onSlotError: (error, slot) => {
               noteSlotFailure(req, slot);

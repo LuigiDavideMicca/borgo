@@ -105,6 +105,7 @@ import {
   ROUTES_PATH,
   pageAddress,
   pageParts,
+  readBodyWithin,
   withCookies,
   sessionFrom,
   localsFrom,
@@ -1432,6 +1433,11 @@ export async function serve({
   const keptBehind = new Set(policyTable.filter((entry) => entry.guarded).map((entry) => entry.pattern));
   const verdictFirst = (req: Request, route: Route): boolean =>
     keptBehind.size > 0 && Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1" && keptBehind.has(route.pattern) && !new URL(req.url).searchParams.has("__borgo");
+  // (middleware.ts would decide of nobody: it is asked with the parts, for who asks)
+  const copyBehind = (req: Request, url: URL): boolean => {
+    const page = keptBehind.size > 0 ? matchPage(url.pathname) : null;
+    return page !== null && verdictFirst(req, page.route);
+  };
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
   // own of that shape would be dropped with a site it is not of. A page that
   // is not cached has no copy to drop, and may have a tags of its own
@@ -1557,8 +1563,7 @@ export async function serve({
     }
 
     let pathname = url.pathname;
-    const behind = keptBehind.size > 0 ? matchPage(url.pathname) : null;
-    if (pageMw && !(behind && verdictFirst(req, behind.route))) {
+    if (pageMw && !copyBehind(req, url)) {
       const told = nav?.told(req) ?? req;
       const decision = await decidePage(pageMw, told, told === req ? url : new URL(told.url), {
         session: sessionFrom(req, render),
@@ -1745,13 +1750,17 @@ export async function serve({
   }
 
   // the parts of a kept page, asked for by the front for the visitor of a request
+  const LIVE_ASK_LIMIT = 16 << 20;
   const partsAsked = new WeakMap<Request, LiveAsk & { build: string }>();
   // (outside of everything that knows a request: what is asked for is the page at this address, as its visitor asks for it)
   const withParts = (page: (req: Request) => Promise<Response>) => async (req: Request) => {
     if (!render || !req.headers.has(LIVE_HEADER) || internalKeyRejects(req, switches.internalKey)) return page(req);
     const headers = new Headers(req.headers);
     for (const name of [LIVE_HEADER, SHARED_RENDER_HEADER, "content-length", "content-type"]) headers.delete(name);
-    const ask = (await req.json()) as LiveAsk & { build: string };
+    // (what the front was given with the copy, which has a size it is not kept over)
+    const said = req.body && (await readBodyWithin(req.body, LIVE_ASK_LIMIT));
+    if (!said) return notThisPage();
+    const ask = JSON.parse(new TextDecoder().decode(said)) as LiveAsk & { build: string };
     const own = new Request(req.url, { headers, signal: req.signal });
     partsAsked.set(own, ask);
     return page(own);

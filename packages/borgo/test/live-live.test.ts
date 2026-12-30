@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { connect } from "node:net";
 import { gunzipSync } from "node:zlib";
-import { builtApp, servable, type Served } from "./built-app";
+import { builtApp, servable, type Served, settled } from "./built-app";
 
 setDefaultTimeout(60_000);
 
@@ -136,17 +136,6 @@ function raw(port: number, path: string, headers = "") {
   });
   return { seen, done };
 }
-// what the browser shows once the late parts are in their places
-function settled(html: string): string {
-  let out = html;
-  for (const [all, inside, mark] of html.matchAll(/<template>((?:(?!<template>).)*)<\/template><script[^>]*>\(function\(k\)(?:(?!<\/script>).)*\("(bl:[^"]+)"\)<\/script>/gs)) {
-    const [open, close] = [`<!--${mark}-->`, `<!--/${mark}-->`];
-    expect(out.split(open)).toHaveLength(2);
-    out = out.replace(all, "");
-    out = out.slice(0, out.indexOf(open)) + inside + out.slice(out.indexOf(close) + close.length);
-  }
-  return out;
-}
 const plain = (html: string) => html.replaceAll("<!-- -->", "").replace(/(<!--~\/?\w+)\.\w+(?=-->)/g, "$1").replace(/ id="[^"]*"/g, "");
 
 const KEY = "a-key-of-this-test-".repeat(3);
@@ -186,7 +175,7 @@ describe.skipIf(!servable)("live components, served", () => {
     for (const cookie of [ada, bob, ""]) {
       const [parts, whole] = [await web.get("/part", cookie), await web.get("/whole", cookie)];
       expect(whole.cache).toBe(null);
-      expect(plain(parts.text)).toBe(plain(whole.text).replace(/nonce="[^"]*"/g, (own) => /nonce="[^"]*"/.exec(parts.text)?.[0] ?? own));
+      expect(plain(settled(parts.text))).toBe(plain(whole.text).replace(/nonce="[^"]*"/g, (own) => /nonce="[^"]*"/.exec(parts.text)?.[0] ?? own));
     }
   });
 
@@ -205,7 +194,7 @@ describe.skipIf(!servable)("live components, served", () => {
       parts.push(body.subarray(end + 2, end + 2 + size));
       body = body.subarray(end + 4 + size);
     }
-    expect(plain(gunzipSync(Buffer.concat(parts)).toString())).toBe(plain((await web.get("/part", ada)).text).replace(/nonce="[^"]*"/g, (own) => own));
+    expect(plain(settled(gunzipSync(Buffer.concat(parts)).toString()))).toBe(plain(settled((await web.get("/part", ada)).text)).replace(/nonce="[^"]*"/g, (own) => own));
   });
 
   test("the kept part leaves at once, a slow part comes at the end, and a quick one stands in its place", async () => {

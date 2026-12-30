@@ -667,6 +667,9 @@ export async function passed(route: Route, given: LoaderContext<RouteParamValues
   return said instanceof Response ? said : null;
 }
 
+/** The route without its guards: they are asked elsewhere, before what its loaders say is sent to anybody. */
+export const unguarded = (route: Route): Route => ({ ...route, module: { ...route.module, guard: undefined }, layouts: route.layouts.map((layout) => ({ ...layout, guard: undefined })) });
+
 // Runs the loaders of a route: its layouts' and its own, started together - a
 // layout level does not add a round trip. They are heard outermost first, and
 // the first that throws or answers with a Response decides without waiting
@@ -687,13 +690,12 @@ export async function passed(route: Route, given: LoaderContext<RouteParamValues
 export async function loadRoute(
   route: Route,
   given: LoaderContext<RouteParamValues>,
-  // unguarded: the guards are asked elsewhere, before what this loads is sent to anybody (live-server.ts)
-  { bare = false, unguarded = false, onSlotError }: { bare?: boolean; unguarded?: boolean; onSlotError?: (error: unknown, slot: string) => void } = {},
+  { bare = false, onSlotError }: { bare?: boolean; onSlotError?: (error: unknown, slot: string) => void } = {},
 ): Promise<Loaded> {
   const page = route.module.loader;
   let passed: Response | LoaderContext<RouteParamValues> | null = null;
   try {
-    passed = unguarded ? given : await passGuards(route, given);
+    passed = await passGuards(route, given);
   } catch (error) {
     if (!bare) throw error;
   }

@@ -8,6 +8,18 @@ const repo = resolve(import.meta.dir, "../../..");
 const CLI = join(repo, "packages/borgo/src/cli.ts");
 export const servable = existsSync(join(repo, "examples/tasks/node_modules/react"));
 
+// what the browser shows once the late parts are in their places: on a busy machine any part may be late
+export function settled(html: string): string {
+  let out = html;
+  for (const [all, inside, mark] of html.matchAll(/<template>((?:(?!<template>).)*)<\/template><script[^>]*>\(function\(k\)(?:(?!<\/script>).)*\("(bl:[^"]+)"\)<\/script>/gs)) {
+    const [open, close] = [`<!--${mark}-->`, `<!--/${mark}-->`];
+    if (out.split(open).length !== 2) throw new Error(`${open} is not once in the page`);
+    out = out.replace(all, "");
+    out = out.slice(0, out.indexOf(open)) + inside + out.slice(out.indexOf(close) + close.length);
+  }
+  return out;
+}
+
 export type Served = Awaited<ReturnType<ReturnType<typeof builtApp>["serve"]>>;
 
 export function builtApp(name: string, files: Record<string, string>, fixed: Record<string, string>) {
@@ -59,7 +71,7 @@ export function builtApp(name: string, files: Record<string, string>, fixed: Rec
         get: async (path: string, cookie = "", init: RequestInit = {}) => {
           const res = await fetch(base + path, { redirect: "manual", signal: AbortSignal.timeout(40_000), ...init, headers: { ...(cookie ? { cookie } : {}), ...init.headers } });
           const text = await res.text();
-          return { status: res.status, headers: res.headers, cache: res.headers.get("x-borgo-cache"), text, main: /<main>.*<\/main>/s.exec(text)?.[0] ?? "" };
+          return { status: res.status, headers: res.headers, cache: res.headers.get("x-borgo-cache"), text, main: /<main>.*<\/main>/s.exec(settled(text))?.[0] ?? "" };
         },
         // the cookies of a signed-in browser, with its form token, which its first page gives it
         login: async (as: string) => {
