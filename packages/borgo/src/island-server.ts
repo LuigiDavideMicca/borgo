@@ -36,8 +36,8 @@ export function unsaid(word: string): (text: string) => string {
 // JSON as the text of a <script>: nothing in it ends the element (util.ts, scriptJson, whose text is not made yet)
 const inScript = (json: string) => json.replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 
-// a row, as JSON: `props` is the text of them already
-export const rowJson = (id: string, name: string, client: string, props: string): string => `${JSON.stringify(id)}:[${JSON.stringify(name)},${JSON.stringify(client)},${props}]`;
+// a row, as JSON: `props` is the text of them already. (`client` is what a page wrote: what is no text is no word of ours)
+export const rowJson = (id: string, name: string, client: unknown, props: string): string => `${JSON.stringify(id)}:[${JSON.stringify(name)},${JSON.stringify(typeof client === "string" ? client : "load")},${props}]`;
 
 // The ids of the islands of one document, or of one answer to a navigation: where an island stands (React's useId, or
 // "" where none is asked for) and the number of the drawing there. The place is not enough: the skeleton of a part and
@@ -144,8 +144,8 @@ export class PageIslands extends IslandIds {
       table: `<script type="application/json" data-borgo-islands="${key}">${redact(inScript(`{${rows.join(",")}}`))}</script>`,
       tag: ` data-borgo-loader="${key}"`,
       eager: rows.some((row) => {
-        const [, name, client] = /^"[^"]*":\[("(?:[^"\\]|\\.)*"),"((?:[^"\\]|\\.)*)"/.exec(row)!;
-        return client !== "visible" && client !== "idle" && !Object.hasOwn(this.others, JSON.parse(name!) as string);
+        const [name, client] = Object.values(JSON.parse(`{${row}}`) as Record<string, [string, unknown]>)[0]!;
+        return client !== "visible" && client !== "idle" && !Object.hasOwn(this.others, name);
       }),
     };
   }
