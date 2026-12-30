@@ -1303,6 +1303,8 @@ test("a document loaded instead is counted by the front, with why", async ({ tab
   for (const [to, why] of [["/entry", "entry"], ["/throws", "error"]] as const) {
     await tab.click(to);
     await expect.poll(tab.documents).toEqual([to]);
+    // (there, and not only asked for: one navigation begun over another that has not ended is given up by the browser)
+    await tab.page.waitForURL(app.base + to);
     expect(tab.why.splice(0)).toEqual([why]);
     await tab.open("/");
   }
