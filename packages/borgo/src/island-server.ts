@@ -5,7 +5,6 @@ import type { IslandText, IslandWatch } from "./adapter-islands";
 import { createHash } from "node:crypto";
 import { csrfRuntime } from "./internal";
 
-// JSON as the text of a <script>: nothing in it ends the element (util.ts, scriptJson, whose text is not made yet)
 // A page that is written to a file (borgo export): the same page is the same bytes at every export, so its key is made
 // of them, with the key itself left blank. It is drawn with a random one all the same, which is what is replaced: with a
 // word known before, text of a stranger's could hold it, and be given the key
@@ -17,6 +16,17 @@ export function fileKey(html: string): string {
   return pieces.join(createHash("sha256").update(pieces.join("\0")).digest("hex").slice(0, 32));
 }
 
+// A word everybody can read, taken out of what is drawn for one: `-` where it was, for with nothing there what is around one
+// could be another. As it is written, and with character references for its letters, which a parser of html reads as them:
+// every zero before a number, and no semicolon after it. The text may be JSON, where the letter that ends an escape is
+// no letter of a word: an escape is passed over (and in markup, a word after a `\` is another word)
+export function unsaid(word: string): (text: string) => string {
+  const letters = [...word].map((c) => `(?:${c}|&#(?:0*${c.charCodeAt(0)}(?![0-9])|[xX]0*${c.charCodeAt(0).toString(16)}(?![0-9a-fA-F]));?)`).join("");
+  const said = new RegExp(`\\\\(?:u[0-9a-f]{4}|[^u])|${letters}`, "g");
+  return (text) => text.replace(said, (met) => (met[0] === "\\" ? met : "-"));
+}
+
+// JSON as the text of a <script>: nothing in it ends the element (util.ts, scriptJson, whose text is not made yet)
 const inScript = (json: string) => json.replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 
 // a row, as JSON: `props` is the text of them already
@@ -54,6 +64,7 @@ export class PageIslands extends IslandIds {
   private rows = new Map<string, string | null>();
   private sent = new Set<string>();
   private rest = "";
+  private own: ReturnType<typeof unsaid>;
   // `kept`: the page is a copy, and this is a part of it that is drawn for one visitor (live-server.ts). The copy has its
   // key and its rows, and the part is drawn with a key of its own, which `settled` replaces: everybody can read the
   // copy's, and a text in the part that says it must not pass for the marker of an island that was thrown away
@@ -62,6 +73,7 @@ export class PageIslands extends IslandIds {
     private kept: KeptIslands | null = null,
   ) {
     super();
+    this.own = kept ? unsaid(kept.key) : (text) => text;
     for (const [id, row] of kept?.rows ?? []) {
       this.rows.set(id, row);
       this.sent.add(id);
@@ -73,10 +85,10 @@ export class PageIslands extends IslandIds {
   }
   row(id: string, name: string, client: string, props: string): void {
     if (id.length > LONGEST / 2) console.error(`borgo: the island "${name}" stands too deep in the page to be mounted: its id has ${id.length} characters`);
-    oneRow(this.rows, id, rowJson(id, name, client, props));
+    oneRow(this.rows, id, this.own(rowJson(id, name, client, props)));
   }
   copied(rows: readonly IslandText[], text: (said: string) => string): void {
-    for (const [id, row] of rows) oneRow(this.rows, text(id), text(row));
+    for (const [id, row] of rows) oneRow(this.rows, text(id), this.own(text(row)));
   }
   // What is sent, piece by piece. A row is written for a marker that was in it: an island that was drawn and thrown
   // away - a part that failed after it, a drawing that was begun again - is told to nobody
@@ -94,14 +106,14 @@ export class PageIslands extends IslandIds {
     this.rest = text.slice(Math.max(read, text.length - LONGEST, begins < read ? text.length - IID.length : begins));
   }
   // the html of a part that is whole, as it goes in the page it is a part of. The page's key is taken out of what it
-  // says itself: a stored text that has it, from somebody who read the page, would be one more marker
+  // says itself, and out of the props of its rows, which an island may write as markup: a stored text that has it, from
+  // somebody who read the page, would be one more marker
   settled(html: string): string {
     this.rest = "";
     this.see(Buffer.from(html));
     this.rest = "";
     if (!this.kept) return html;
-    // (something stands in its place: with nothing there, what is around one could be another)
-    const own = html.replaceAll(this.kept.key, "-");
+    const own = this.own(html);
     return this.made ? own.replaceAll(this.made, this.kept.key) : own;
   }
   // the rows of what was sent

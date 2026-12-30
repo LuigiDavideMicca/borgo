@@ -2,6 +2,7 @@
 // borgo's renderer (ssr-string/engine.js, `wire`) into the lines of an answer. A function, and no door: what asks for a
 // page, who may have it and what is kept is navigation-server.ts. Behind BORGO_NAVIGATION.
 import { boundaryToken, navigationLayers, referenceTable, type BoundaryRef, type DescriberReact } from "./boundaries";
+import { unsaid } from "./island-server";
 import { templateId, type Template } from "./navigation-build";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import type { ReactNode } from "react";
@@ -193,13 +194,12 @@ export async function navigationPart(engine: Engine, React: DescriberReact, elem
   const begins = `["n","${own}",`;
   if (!lines.at(-1)?.startsWith(begins)) throw new Error("its answer is not whole");
   lines.push(`["w","${own}",${number},${lines.pop()!.slice(begins.length)}`);
-  return lines
+  const said = lines
     .filter((one) => {
       const id = one.startsWith('["d",') ? (JSON.parse(one) as string[])[2]! : null;
       return id === null || (!sent.has(id) && sent.add(id));
     })
     .map((one) => `${one}\n`)
-    .join("")
-    .replaceAll(token, "-")
-    .replaceAll(own, token);
+    .join("");
+  return unsaid(token)(said).replaceAll(own, token);
 }

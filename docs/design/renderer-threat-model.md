@@ -538,10 +538,32 @@ itself puts inside each `<Island>` marker. In that form:
   that said it, with the id of an island that was thrown away, would pass for
   that island's marker, and its props would be written. The part has a random
   key of its own, its bytes are searched for that one, and only then is it
-  replaced by the copy's. Where the part's own text says the copy's key, the
-  key is taken out: stored markup in a live part cannot name an island of the
-  page. In a kept component a random word stands for the key
-  in the same way, and each page puts its own there.
+  replaced by the copy's. The copy's key is taken out of what the part says
+  itself (`unsaid`): of its markup, and of the props of its islands, which one
+  of them may write as markup (`{@html}`); as the key is written, and with
+  character references for its digits, which a parser of HTML reads as them.
+  So markup that is stored, and drawn as it was stored, cannot name an island
+  of the page. **What is left**: a component that decodes the text itself -
+  from base64, from an address, out of two props - can still put the key back
+  into markup it writes raw, on the server or in the browser. A second marker
+  with an island's id and the page's key leaves that island as it was drawn,
+  without its events, for whoever is shown that text. It is the island's
+  liveness and nothing else: the rows of what was thrown away are in no page
+  with that key, so no data is told, and nothing of a stranger's is mounted.
+  (A new key at each answer of the front would close it, at the price of
+  writing the kept, compressed copies anew for everybody.) In a kept component
+  a random word stands for the key in the same way, and each page puts its own
+  there.
+- **A part of an answer to a navigation is drawn under a token of its own.** In
+  an answer an island is known by its id alone, for only borgo's own lines say
+  one, as an attribute of an element: a text, and markup of a stranger's
+  (`dangerouslySetInnerHTML`), are strings in it. What is left is an element
+  that is given attributes a stranger wrote, `data-*` among them, as a parser
+  that makes elements of stored markup does. The ids begin with the answer's
+  token, which is random; in a kept answer everybody can read it, and the ids of
+  a part would follow from it. So a part is drawn under a token nobody knows,
+  its lines are searched for the islands they hold, the answer's token is taken
+  out of them as the key is above, and then its own is replaced by the answer's.
 - **A page that is written to a file has the key its bytes make**: 32 hex
   digits of the SHA-256 of the document with the key left blank, so two
   exports of one site are the same files. While it is drawn the key is random

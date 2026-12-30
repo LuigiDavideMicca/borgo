@@ -113,6 +113,49 @@ describe("what the server says", () => {
     expect(new PageIslands(() => "5ec7e7", { key, rows: [] }).settled(posed)).not.toContain(key);
   });
 
+  // (as a parser of html reads it: a digit may be a reference, with any zeros before it and no semicolon after)
+  const read = (html: string) => html.replace(/&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?/g, (_, hex, ten) => String.fromCodePoint(Math.min(hex ? parseInt(hex, 16) : Number(ten), 0xffff)));
+  const KEY = "b6bdecc04e9548da8f1b594394a9ad91";
+  const WRITTEN = [(c: string) => `&#${c.charCodeAt(0)};`, (c: string) => `&#x${c.charCodeAt(0).toString(16)};`, (c: string) => `&#X000${c.charCodeAt(0).toString(16).toUpperCase()};`, (c: string, n: number) => (n % 2 ? `&#00${c.charCodeAt(0)};` : c)].map((as) => [...KEY].map(as).join(""));
+
+  test("...not as character references either", () => {
+    const bare = [...KEY].map((c) => `&#${c.charCodeAt(0)}`).join("");
+    for (const written of [...WRITTEN, bare, bare.slice(0, -4) + "&#49;"]) {
+      expect(read(written)).toBe(KEY);
+      const told = new PageIslands(() => "5ec7e7", { key: KEY, rows: [] });
+      told.row("live0R1", "B", "load", "{}");
+      const html = told.settled(`<i data-borgo-key="${told.key}"></i><i data-borgo-key="${written}"></i>`);
+      expect([written, html, read(html).split(KEY).length - 1]).toEqual([written, `<i data-borgo-key="${KEY}"></i><i data-borgo-key="-"></i>`, 1]);
+    }
+    // what is not the key stays as it was written
+    for (const other of ["&#49;&#x31;", KEY.slice(1), "&#980;" + KEY.slice(1), "&amp;#98;" + KEY.slice(1)]) expect(new PageIslands(() => "5ec7e7", { key: KEY, rows: [] }).settled(other)).toBe(other);
+  });
+
+  test("...nor in the props of a part's rows, its own and those of a kept component in it, which stay JSON", () => {
+    // (what an escape of JSON ends with may be how the key begins)
+    const said = [KEY, ...WRITTEN, `\b${KEY.slice(1)}`, `\\${KEY}`, `\u000b${KEY.slice(1)}`, `"${KEY}"`];
+    const told = new PageIslands(() => "5ec7e7", { key: KEY, rows: [] });
+    told.row("live0R1", "B", "load", JSON.stringify({ said }));
+    told.copied([["hole", `"hole":["B","load",${JSON.stringify({ said })}]`]], (text) => text.replace("hole", "live0R2"));
+    told.settled(["live0R1", "live0R2"].map((id) => `<div data-borgo-iid="${id}" data-borgo-key="${told.key}">`).join(""));
+    const { table: written } = told.tail((text) => text);
+    const rows = JSON.parse(/>([^<]*)</.exec(written)![1]!) as Record<string, [string, string, { said: string[] }]>;
+    const clean = ["-", "-", "-", "-", "-", `\b${KEY.slice(1)}`, "\\-", `\u000b${KEY.slice(1)}`, '"-"'];
+    expect(Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, row[2].said]))).toEqual({ live0R1: clean, live0R2: clean });
+  });
+
+  test("...and a long text made to be slow to read is read at once", () => {
+    const n = 1 << 20;
+    const hostile = ["&#" + "0".repeat(n), "&#x" + "0".repeat(n), "&#000".repeat(n / 5), "&#0098;".repeat(n / 7), ("&#98;" + "&#" + "0".repeat(1000)).repeat(n / 1000), KEY.slice(0, -1).repeat(n / 31), WRITTEN[0]!.slice(0, -5).repeat(n / 160), "\\".repeat(n), "b".repeat(n)];
+    for (const text of hostile) {
+      const told = new PageIslands(() => "5ec7e7", { key: KEY, rows: [] });
+      const began = performance.now();
+      told.settled(text);
+      told.row("live0R1", "B", "load", JSON.stringify({ text }));
+      expect([text.slice(0, 20), performance.now() - began < 1500]).toEqual([text.slice(0, 20), true]);
+    }
+  });
+
   test("a page written to a file has the key its own bytes make, everywhere the key was", () => {
     const page = (key: string, text = "a") => `<div data-borgo-iid="i0" data-borgo-key="${key}">${text}</div><p>${"0".repeat(32)}</p><script>x({"data-borgo-key":"${key}"})</script><script type="application/json" data-borgo-islands="${key}">{"i0":["A","load",{}]}</script><script type="module" src="/a.js" data-borgo-loader="${key}"></script></body>`;
     const [a, b] = ["1".repeat(32), "2".repeat(32)];
