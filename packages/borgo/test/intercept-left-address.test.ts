@@ -13,7 +13,8 @@ const SERVER = "export const hydrate = false;\n";
 const LAYOUT = "export default ({ children, modal }: any) => <section>{children}{modal}</section>;\n";
 // the one rule, as it is written in three places: an address under /<area> is for whoever has the cookie
 const rule = (area: string) => `new URL(request.url).pathname.split("/")[1] === "${area}" && !(request.headers.get("cookie") ?? "").includes("who=ada")`;
-const AREAS = ["mw", "lay", "root"];
+const AREAS = ["mw", "lay", "root", "once", "hand"];
+const SAID: Record<string, string> = { mw: "in middleware.ts", lay: "in the guard of its layout", root: "in the guard of a layout both pages have", once: "in that guard, which reads the address through once()", hand: "in its layout, of what that guard handed down" };
 
 const area = (name: string, layout: string): Record<string, string> => ({
   [`pages/${name}/_layout.tsx`]: `import { redirect } from "borgo-framework";\n${layout}${LAYOUT}`,
@@ -29,7 +30,11 @@ const app = builtApp("intercept-left", {
   "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "interceptleft/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
   "api/api.go": `package api\n\nimport (\n\t"net/http"\n\n\t"github.com/LuigiDavideMicca/borgo/v2"\n)\n\n//borgo:route GET /api/x\nfunc x(w http.ResponseWriter, r *http.Request) { borgo.JSON(w, http.StatusOK, true) }\n`,
   "middleware.ts": `import { next, redirect } from "borgo-framework";\nexport const middleware = (request: Request) => (${rule("mw")} ? redirect("/login") : next());\n`,
-  "pages/_layout.tsx": `import { redirect } from "borgo-framework";\nexport const guard = ({ request }: any) => (${rule("root")} ? redirect("/login") : undefined);\nexport default ({ children }: any) => <div>{children}</div>;\n`,
+  "pages/_layout.tsx": `import { redirect } from "borgo-framework";\nexport const guard = async ({ request, once }: any) => {
+  if (${rule("root")}) return redirect("/login");
+  const area = await once("area", () => new URL(request.url).pathname.split("/")[1]);
+  return area === "once" && !(request.headers.get("cookie") ?? "").includes("who=ada") ? redirect("/login") : { area };
+};\nexport default ({ children }: any) => <div>{children}</div>;\n`,
   "pages/index.tsx": "export default () => <main>home</main>;\n",
   "pages/login.tsx": "export default () => <main>login</main>;\n",
   "pages/doc/[id].tsx": `export const loader = () => ({ word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
@@ -37,6 +42,8 @@ const app = builtApp("intercept-left", {
   ...area("mw", ""),
   ...area("lay", `export const guard = ({ request }: any) => (${rule("lay")} ? redirect("/login") : undefined);\n`),
   ...area("root", ""),
+  ...area("once", ""),
+  ...area("hand", `export const guard = ({ request, guarded }: any) => (guarded.area === "hand" && !(request.headers.get("cookie") ?? "").includes("who=ada") ? redirect("/login") : undefined);\n`),
 }, { BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" });
 
 describe.skipIf(!servable)("a rule on request.url over the page being left", () => {
@@ -59,13 +66,15 @@ describe.skipIf(!servable)("a rule on request.url over the page being left", () 
   const nav = (from: string, cookie: string) => ran(() => at.get(`/sheet/7?__borgo=nav&__borgo_build=${build}&__borgo_from=${encodeURIComponent(from)}`, cookie, { headers: { "X-Borgo-Nav": "1" } }));
 
   for (const name of AREAS) {
-    test(`${{ mw: "in middleware.ts", lay: "in the guard of its layout", root: "in the guard of a layout both pages have" }[name]}: a stranger's request runs no interceptor, by either door and in any spelling`, async () => {
+    test(`${SAID[name]}: a stranger's request runs no interceptor, by either door and in any spelling`, async () => {
       for (const page of ["", "/server", "/", "/server/", "/%73erver", "?x=1", "/server#a"]) {
         for (const door of [props, nav]) {
           const { text, ran } = await door(`/${name}${page}`, "");
           expect({ door: door.name, page, ran, over: text.includes("over-") }).toEqual({ door: door.name, page, ran: [], over: false });
         }
       }
+      // (the first letter of the folder, as no document is ever asked)
+      for (const door of [props, nav]) expect((await door(`/%${name.charCodeAt(0).toString(16)}${name.slice(1)}`, "")).ran).toEqual([]);
       // whoever may be there is shown it
       const own = await props(`/${name}`, "who=ada");
       expect({ ran: own.ran, props: JSON.parse(own.text).props }).toEqual({ ran: [`RAN ${name} doc`], props: { word: `over-${name}-7` } });

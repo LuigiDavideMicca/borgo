@@ -471,86 +471,68 @@ export function interceptFor(
   return origin.intercepts.find((one) => one.target === target.file) ?? null;
 }
 
+// The page a navigation leaves, as the address `at` says it: what an
+// interceptor under one of its layouts is behind. `told` is given what its
+// guards hand down
+export type LeftPage = { route: Route; params: RouteParamValues; at: string; told: (handed: GuardData) => void };
+
 // The route an intercepted request loads. It is a request for the target's
 // address, and one that runs code of the folder the interceptor is in, so
-// nothing that could have refused either page is skipped:
+// nothing that could have refused either page is skipped, and each page is
+// asked as its own document asks it:
 //
-// - every layout of the target, and every layout of the page being left down
-//   to the one whose slot the interceptor is in, is a gate: its guard, then
-//   its loader. A layout's loader that answers with a Response answers for
-//   every page under it (docs/pages-and-routing.md, "A layout with data"),
-//   and that holds here; what it returns otherwise is shown nowhere and is
-//   dropped. Each layout once, outermost first, the ones the two pages share
-//   where they are, the others before the target's own;
-// - the layouts of the page being left are told the params of the address
-//   being left (`left`) and its address in the request (`leftAt`), which is
-//   what they were written against: the request of that page as a visit makes
-//   it, a GET with this request's headers, no body and no query - the browser
-//   says the path it leaves and no more;
-// - a layout the two pages share is asked once, for the target. One that read
-//   the request or the params may have a rule about either address, and is
-//   asked for the one being left as well: a rule by address in the root layout
-//   is over the folder the interceptor is in like any other;
+// - the page being left first (`left`, passLeft), by a request of its own: its
+//   address and its params, every guard and every loader above it and its own,
+//   with a `once` and a `guarded` that hold nothing of the target's. A rule
+//   there may read the address in any of these ways, or by what a guard above
+//   it made of it, and what it is told of another page is not what it judges;
+// - then the target: every layout is a gate, its guard and then its loader. A
+//   layout's loader that answers with a Response answers for every page under
+//   it (docs/pages-and-routing.md, "A layout with data"), and that holds here;
+//   what it returns otherwise is shown nowhere and is dropped;
 // - then the page's guard, and the page's loader: it gives the props, or -
-//   when the interceptor has a loader of its own - is a gate before that one.
+//   when the interceptor has a loader of its own - is a gate before that one,
+//   which is code of both places: it is handed what the guards of both handed
+//   down, the target's over the other's.
 //
-// The gates run one after the other, as guards do: a layout's loader is not
-// started beside the others here, because a loader under a gate that refuses
-// must not have run
-export function interceptedRoute(target: Route, hit: Intercept, origin?: Route, left: RouteParamValues = {}, leftAt?: string): Route {
-  const above = origin?.layouts.slice(0, hit.layout + 1) ?? [];
-  let shared = 0;
-  while (shared < above.length && above[shared] === target.layouts[shared]) shared++;
-  const gated = (layout: LayoutModule, params?: RouteParamValues): LayoutModule => {
+// A layout above both pages is asked twice, as it is by two documents. The
+// gates of the target run one after the other, as guards do: a layout's loader
+// is not started beside the others here, because a loader under a gate that
+// refuses must not have run
+export function interceptedRoute(target: Route, hit: Intercept, origin?: { route: Route; params: RouteParamValues; at: string }): Route {
+  const gated = (layout: LayoutModule): LayoutModule => {
     const { loader: _, guard: __, ...rest } = layout;
-    const gate = gateOf(layout, target.file, params);
+    const gate = gateOf(layout, target.file);
     return (gate ? { ...rest, guard: gate } : rest) as LayoutModule;
   };
-  const both = (layout: LayoutModule): LayoutModule => {
-    const one = gated(layout);
-    const gate = one.guard as Guard<RouteParamValues> | undefined;
-    if (!gate || !leftAt) return one;
-    const asLeft = gateOf(layout, target.file, left, leftAt)!;
-    return {
-      ...one,
-      guard: async (given: GuardContext<RouteParamValues>) => {
-        let read = false;
-        const noted = Object.defineProperties({}, Object.getOwnPropertyDescriptors(given)) as GuardContext<RouteParamValues>;
-        for (const name of ["request", "params"] as const) {
-          Object.defineProperty(noted, name, {
-            enumerable: true,
-            configurable: true,
-            get: () => ((read = true), given[name]),
-            // one that puts its own there does so for itself, as on any page
-            set(this: object, value: unknown) {
-              Object.defineProperty(this, name, { enumerable: true, configurable: true, writable: true, value });
-            },
-          });
-        }
-        const said = await gate(noted);
-        if (said instanceof Response || !read) return said;
-        const again = await asLeft(given);
-        return again instanceof Response ? again : said;
-      },
-    } as LayoutModule;
-  };
-  const own = hit.module.loader;
+  let below = {} as GuardData;
+  const own = hit.module.loader as ((ctx: LoaderContext<RouteParamValues>) => unknown) | undefined;
   const page = own ? gateOf(target.module, target.file) : target.module.guard;
+  const loader = own && ((ctx: LoaderContext<RouteParamValues>) => own(withOwn(ctx, { guarded: Object.freeze({ ...below, ...ctx.guarded }) as GuardData })));
   return {
     ...target,
-    module: { ...target.module, guard: page as PageModule["guard"], ...(own ? { loader: own as PageModule["loader"] } : {}) },
-    layouts: [
-      ...target.layouts.slice(0, shared).map(both),
-      ...above
-        .slice(shared)
-        .filter((layout) => layout.guard != null || layout.loader)
-        .map((layout) => ({ default: layout.default, guard: gateOf(layout, target.file, left, leftAt) }) as LayoutModule),
-      ...target.layouts.slice(shared).map((layout) => gated(layout)),
-    ],
+    module: { ...target.module, guard: page as PageModule["guard"], ...(loader ? { loader: loader as PageModule["loader"] } : {}) },
+    layouts: target.layouts.map(gated),
     slots: undefined,
     intercepts: undefined,
+    // (its slots answer for nobody: a slot's loader that fails or refuses is a corner of a page)
+    ...(origin ? { left: { ...origin, route: { ...origin.route, slots: undefined, intercepts: undefined }, told: (handed) => void (below = handed) } } : {}),
   };
 }
+
+// Asks the page being left whether it lets this visitor in: its answer, or null.
+// `ctx` is of a request for its address. What its loaders return is dropped
+export async function passLeft(left: LeftPage, ctx: LoaderContext<RouteParamValues>): Promise<Response | null> {
+  const loaded = await loadRoute(left.route, ctx, { onGuarded: left.told });
+  if (loaded instanceof Response) return loaded;
+  // a promise among the data is what its page streams: nobody waits for it here, nor for its failure
+  const layouts = (loaded[LAYOUT_DATA] as Array<Record<string, unknown> | null> | undefined) ?? [];
+  for (const data of [loaded, ...layouts]) for (const value of Object.values(data ?? {})) if (value instanceof Promise) value.catch(() => {});
+  return null;
+}
+
+const withOwn = <T extends object>(ctx: T, change: Partial<T>): T =>
+  Object.defineProperties(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), Object.getOwnPropertyDescriptors(change)) as T;
 
 // A module's guard and loader as one guard: the guard, then the loader told
 // what the guard handed down; a Response from either is the answer, and what
@@ -558,22 +540,10 @@ export function interceptedRoute(target: Route, hit: Intercept, origin?: Route, 
 function gateOf(
   module: { guard?: unknown; loader?: (ctx: any) => unknown },
   file: string,
-  params?: RouteParamValues,
-  // the address these params are of: what request.url says beside them
-  at?: string,
 ): Guard<RouteParamValues> | undefined {
   const { guard, loader } = module;
   if ((guard === undefined || guard === null) && !loader) return undefined;
-  const leaving = (request: Request, path: string) => {
-    const url = new URL(request.url);
-    url.pathname = path;
-    url.search = "";
-    return new Request(url, { headers: request.headers, signal: request.signal });
-  };
-  const withOwn = (ctx: GuardContext<RouteParamValues>, change: Partial<GuardContext<RouteParamValues>>) =>
-    Object.defineProperties(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), Object.getOwnPropertyDescriptors(change)) as GuardContext<RouteParamValues>;
-  return async (given) => {
-    const ctx = params ? withOwn(given, { params: { ...params }, ...(at ? { request: leaving(given.request, at) } : {}) }) : given;
+  return async (ctx) => {
     let said: unknown;
     if (guard !== undefined && guard !== null) {
       if (typeof guard !== "function") throw new Error(`the guard export of pages/${file}, or of a layout above it, must be a function [BORGO_E4008]`);
@@ -626,12 +596,7 @@ function ownProps(loaded: Loaded | null | undefined): Loaded {
 // getter, and reading country on a shared render is what warns
 const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => {
   const own = Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as LoaderContext<RouteParamValues>;
-  const copy = () => Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
-  // where it is noted whether a loader reads them (interceptedRoute), they are copied when it does
-  if (Object.getOwnPropertyDescriptor(own, "params")?.get) {
-    let mine: RouteParamValues | undefined;
-    Object.defineProperty(own, "params", { enumerable: true, configurable: true, get: () => (mine ??= copy()), set: (value: RouteParamValues) => void (mine = value) });
-  } else own.params = copy();
+  own.params = Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
   return own;
 };
 
@@ -738,7 +703,7 @@ async function passGuards(route: Route, ctx: LoaderContext<RouteParamValues>): P
 export async function loadRoute(
   route: Route,
   given: LoaderContext<RouteParamValues>,
-  { bare = false, onSlotError }: { bare?: boolean; onSlotError?: (error: unknown, slot: string) => void } = {},
+  { bare = false, onSlotError, onGuarded }: { bare?: boolean; onSlotError?: (error: unknown, slot: string) => void; onGuarded?: (handed: GuardData) => void } = {},
 ): Promise<Loaded> {
   const page = route.module.loader;
   let passed: Response | LoaderContext<RouteParamValues> | null = null;
@@ -756,6 +721,7 @@ export async function loadRoute(
     return { [LAYOUT_DATA]: false };
   }
   const ctx = passed;
+  onGuarded?.(ctx.guarded);
   const slotted = (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
   if (!slotted && !route.layouts.some((layout) => layout.loader)) return ownProps(page ? await page(ctx) : {});
   const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
@@ -895,6 +861,8 @@ export type Route = {
   // (2.0) the slot pages of each layout for this route, by slot name: one
   // entry per layout, absent when no layout of the route has a slot
   slots?: Array<Record<string, SlotModule>>;
+  // an intercepted request: the page it comes from, which is asked first (passLeft)
+  left?: LeftPage;
   // (2.0) the interceptors of the layouts above this page: what a client
   // navigation from it shows in a slot, in place of loading the target
   intercepts?: Intercept[];

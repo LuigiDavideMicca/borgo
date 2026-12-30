@@ -187,10 +187,13 @@ function IslandScope({ children }: { prefix: string; children?: unknown }) {
 const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
 
 // the path of the address a navigation says it comes from: a path of this app, or none
-function leftPath(from: string): string {
+// In the one spelling its document has, whose others are sent to it: a rule may
+// compare the address as it is written
+function leftPath(from: string, slash?: string): string {
   if (!from.startsWith("/") || from.startsWith("//")) return "";
   try {
-    return new URL(from, "http://from.invalid").pathname;
+    const path = canonicalPath(new URL(from, "http://from.invalid").pathname);
+    return (slash === "always" ? `${trimTrailingSlashes(path)}/` : trimTrailingSlashes(path)) || "/";
   } catch {
     return "";
   }
@@ -1751,7 +1754,7 @@ export async function serve({
       // a navigation from a page that has an interceptor for this one:
       // asked of this table, from the address the browser says it is leaving
       const from = url.searchParams.get("__borgo_from");
-      const leftAt = from ? leftPath(from) : "";
+      const leftAt = from ? leftPath(from, trailingSlash) : "";
       const left = leftAt ? matchPage(leftAt) : null;
       let hit = left ? interceptFor(left.route, matched.route) : null;
       // the interceptor is code of the page being left: behind what
@@ -1769,7 +1772,7 @@ export async function serve({
       ) {
         hit = null;
       }
-      return hit && { hit, route: interceptedRoute(matched.route, hit, left!.route, left!.params, leftAt), origin: left!.route };
+      return hit && { hit, route: interceptedRoute(matched.route, hit, { route: left!.route, params: left!.params, at: leftAt }), origin: left!.route };
     };
     const parts = partsAsked.get(req);
     if (parts) return answerParts(req, matched.route, matched.params, parts);

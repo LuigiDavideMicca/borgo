@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { Component, Suspense, createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { generateManifest, planSlots } from "../src/build";
-import { interceptFor, interceptedRoute, loadRoute, makeRouteBoundary, slotProps, type Intercept, type LoaderContext, type Route } from "../src/router";
+import { interceptFor, interceptedRoute, loadRoute, passLeft, makeRouteBoundary, slotProps, type Intercept, type LoaderContext, type Route } from "../src/router";
 import { goGuard } from "../src/export";
 import { leftOpen, next, resolvePageMiddleware, rewrite } from "../src/page-middleware";
 import { formatRoutes, routeTable } from "../src/routes";
-import { runPropsRequest } from "../src/util";
+import { onceFor, runPropsRequest } from "../src/util";
 
 const redirect = (to: string) => new Response(null, { status: 303, headers: { Location: to } });
 
@@ -66,6 +66,12 @@ const Modal = { default: ({ title }: { title: string }) => createElement("dialog
 const hit: Intercept = { layout: 0, slot: "modal", target: "photos/[id].tsx", module: Modal };
 const grid: Route = { pattern: "/photos", file: "photos/index.tsx", module: { default: Page }, layouts: [{ default: Page }], intercepts: [hit] };
 const ctx = (url = "http://app.test/photos/7") => ({ params: { id: "7" }, request: new Request(url) }) as unknown as LoaderContext;
+// as the render service loads it (routeLoaders, src/util.ts): the page being left by a request for it, then the target
+const shown = async (target: Route, one: Intercept, from: Route, params: Record<string, string>, at: string, asked: LoaderContext = ctx()) => {
+  const route = interceptedRoute(target, one, { route: from, params, at });
+  const request = new Request(new URL(at, asked.request.url), { headers: asked.request.headers });
+  return (await passLeft(route.left!, { ...asked, params, request, guarded: {}, once: onceFor() } as LoaderContext)) ?? loadRoute(route, { ...asked, once: onceFor() } as LoaderContext);
+};
 
 describe("an intercepted request", () => {
   test("is one the page being left has an interceptor for, in its own language", () => {
@@ -108,7 +114,7 @@ describe("an intercepted request", () => {
       };
       for (const one of [hit, own]) {
         ran.length = 0;
-        const answer = await loadRoute(interceptedRoute(photo, one, from), ctx());
+        const answer = await shown(photo, one, from, {}, "/grid");
         expect(answer).toBeInstanceOf(Response);
         expect((answer as Response).headers.get("Location")).toBe("http://app.test/login");
         expect(ran).toEqual(["gate"]);
@@ -121,7 +127,7 @@ describe("an intercepted request", () => {
     await expect(loadRoute(interceptedRoute(photo, hit), ctx())).rejects.toThrow("no session store");
   });
 
-  test("the guards and the loaders of the layouts the interceptor is under run too, each once, outermost first, with the params of the address being left", async () => {
+  test("the page being left is asked first and whole, with its own params; then the target; and the interceptor is handed what the guards of both hand down", async () => {
     const ran: string[] = [];
     const root = { default: Page, guard: () => void ran.push("root") };
     const org = {
@@ -135,8 +141,8 @@ describe("an intercepted request", () => {
     const own: Intercept = { layout: 2, slot: "modal", target: "account/[id].tsx", module: { ...Modal, loader: async (c) => ({ title: `${String((c.guarded as { member?: boolean }).member)} ${c.params.id} ${(c.params as { org?: string }).org}` }) } };
     const from: Route = { pattern: "/orgs/:org", file: "orgs/[org]/index.tsx", module: { default: Page, guard: () => void ran.push("the page being left") }, layouts: [root, org, plain, inner], intercepts: [own] };
     const target: Route = { pattern: "/account/:id", file: "account/[id].tsx", module: { default: Page }, layouts: [root, account] };
-    expect(await loadRoute(interceptedRoute(target, own, from, { org: "acme" }), ctx())).toEqual({ title: "true 7 undefined" });
-    expect(ran).toEqual(["root", "org guard acme undefined", "org loader acme true", "loader without a guard acme", "account 7 undefined"]);
+    expect(await shown(target, own, from, { org: "acme" }, "/orgs/acme")).toEqual({ title: "true 7 undefined" });
+    expect(ran).toEqual(["root", "org guard acme undefined", "deeper than the slot", "the page being left", "org loader acme true", "loader without a guard acme", "root", "account 7 undefined"]);
   });
 
   test("an interceptor with a loader of its own gives the props, and the page's loader is still a gate before it", async () => {
@@ -150,6 +156,49 @@ describe("an intercepted request", () => {
     const answer = await loadRoute(interceptedRoute(closed, { ...hit, module: { ...Modal, loader: async () => (reached++, { title: "secret" }) } }), ctx());
     expect(answer).toBeInstanceOf(Response);
     expect(reached).toBe(0);
+  });
+
+  // the root layout's guard is over both pages: whichever way it reads the address, it answers for each as for its document
+  const Root = (guard: (c: LoaderContext) => unknown, under: Route["layouts"][number] = { default: Page }) => {
+    const ran: string[] = [];
+    const root = { default: Page, guard } as unknown as Route["layouts"][number];
+    const own: Intercept = { layout: 1, slot: "modal", target: "doc.tsx", module: { ...Modal, loader: async (c) => (ran.push("interceptor"), { ...(c.guarded as object) }) } };
+    const from: Route = { pattern: "/:area", file: "[area].tsx", module: { default: Page }, layouts: [root, under], intercepts: [own] };
+    const target: Route = { pattern: "/doc", file: "doc.tsx", module: { default: Page, loader: async (c) => (ran.push(`page ${JSON.stringify(c.guarded)}`), {}) }, layouts: [root] };
+    const ask = async (area: string, cookie = "") => {
+      ran.length = 0;
+      const said = await shown(target, own, from, { area }, `/${area}`, { params: {}, request: new Request("http://app.test/doc?__borgo=props", { headers: { Cookie: cookie } }) } as unknown as LoaderContext);
+      return { said: said instanceof Response ? said.headers.get("Location") : said, ran: [...ran] };
+    };
+    return { ask, ran };
+  };
+  const areaOf = (c: LoaderContext) => new URL(c.request.url).pathname.split("/")[1]!;
+
+  test("a rule both pages are under answers for the page being left, by request, by params, through once()", async () => {
+    for (const read of [areaOf, (c: LoaderContext) => (c.params as { area?: string }).area ?? "doc", (c: LoaderContext) => c.once("area", () => areaOf(c))]) {
+      const { ask } = Root(async (c) => (((await read(c)) as string) === "vault" ? redirect("/login") : { area: await read(c) }));
+      expect(await ask("vault")).toEqual({ said: "/login", ran: [] });
+      // what each page's rules made of its address stays there; what is code of both is told the target's
+      expect(await ask("open")).toEqual({ said: { area: "doc" }, ran: ['page {"area":"doc"}', "interceptor"] });
+    }
+  });
+
+  test("a layout of the folder being left that reads only what was handed down is told of its own page", async () => {
+    const heard: unknown[] = [];
+    for (const how of ["guard", "loader"] as const) {
+      const { ask } = Root((c) => ({ area: areaOf(c) }), { default: Page, [how]: async ({ guarded }: LoaderContext) => (heard.push((guarded as { area?: string }).area), (guarded as { area?: string }).area === "vault" ? redirect("/login") : how === "guard" ? { member: true } : {}) } as never);
+      expect(await ask("vault")).toEqual({ said: "/login", ran: [] });
+      expect(await ask("open")).toEqual({ said: { area: "doc", ...(how === "guard" ? { member: true } : {}) }, ran: ['page {"area":"doc"}', "interceptor"] });
+    }
+    expect(heard).toEqual(["vault", "open", "vault", "open"]);
+  });
+
+  test("the page being left answers by its own guard and its own loader as well, and what it would stream fails for nobody", async () => {
+    const photo: Route = { pattern: "/photos/:id", file: "photos/[id].tsx", module: { default: Page, loader: async () => ({ title: "t" }) }, layouts: [] };
+    for (const how of ["guard", "loader"]) expect(await shown(photo, hit, { ...grid, module: { default: Page, [how]: () => redirect("/login") } as never }, {}, "/photos")).toBeInstanceOf(Response);
+    const late = { ...grid, module: { default: Page, loader: () => ({ later: Promise.reject(new Error("nobody waits for it")) }) } as never, layouts: [{ default: Page, loader: () => ({ more: Promise.reject(new Error("nor for this")) }) }] as never };
+    expect(await shown(photo, hit, late, {}, "/photos")).toEqual({ title: "t" });
+    await Bun.sleep(5);
   });
 
   test("a guard of the target that answers leaves the loader unasked", async () => {
@@ -292,47 +341,6 @@ describe("the page being left is behind middleware.ts and api/middleware.go too"
     const posted = new Request("http://app.test/photos/1?__borgo=props", { method: "HEAD", headers: { Cookie: "who=ada" } });
     expect(await leftOpen("/dashboard/a%20b", { mw: resolvePageMiddleware({ middleware }), goCovers: null, request: posted, url: new URL(posted.url), facts })).toBe(true);
     expect(seen).toEqual([["http://app.test/dashboard/a%20b", "http://app.test/dashboard/a%20b", "GET", "who=ada", null]]);
-  });
-
-  test("a layout above it is told that address in its request, and one both pages have is asked of both where it reads the request or the params", async () => {
-    const ran: string[] = [];
-    const path = (c: LoaderContext) => new URL(c.request.url).pathname;
-    const root = { default: Page, guard: (c: LoaderContext) => (ran.push(`root ${path(c)}`), path(c).startsWith("/vault") ? redirect("/login") : { root: true }) };
-    const blind = { default: Page, guard: () => (ran.push("blind"), { blind: true }) };
-    const org = { default: Page, loader: async (c: LoaderContext) => (ran.push(`org ${path(c)} ${c.request.method} ${c.request.headers.get("cookie")}`), {}) };
-    const own: Intercept = { layout: 2, slot: "modal", target: "doc.tsx", module: { ...Modal, loader: async (c) => (ran.push("interceptor"), { ...(c.guarded as object) }) } };
-    const from: Route = { pattern: "/orgs/:org", file: "orgs/[org].tsx", module: { default: Page }, layouts: [root, blind, org], intercepts: [own] };
-    const target: Route = { pattern: "/doc", file: "doc.tsx", module: { default: Page }, layouts: [root, blind] };
-    const asked = () => ({ params: {}, request: new Request("http://app.test/doc?__borgo=props", { headers: { Cookie: "a=1" } }) }) as unknown as LoaderContext;
-    expect(await loadRoute(interceptedRoute(target, own, from, { org: "acme" }, "/orgs/acme"), asked())).toEqual({ root: true, blind: true });
-    expect(ran).toEqual(["root /doc", "root /orgs/acme", "blind", "org /orgs/acme GET a=1", "interceptor"]);
-    ran.length = 0;
-    expect(await loadRoute(interceptedRoute(target, own, from, { org: "acme" }, "/vault/acme"), asked())).toBeInstanceOf(Response);
-    expect(ran).toEqual(["root /doc", "root /vault/acme"]);
-  });
-
-  test("so is one with a loader, which is run once where it reads neither, and may put params of its own in place", async () => {
-    const ran: string[] = [];
-    const layouts = [
-      { default: Page, loader: () => (ran.push("blind"), { blind: true }) },
-      { default: Page, loader: ({ api: _ }: LoaderContext) => (ran.push("api"), {}) },
-      { default: Page, loader: ({ params }: LoaderContext) => (ran.push(`params ${JSON.stringify(params)}`), {}) },
-      { default: Page, loader: (c: LoaderContext) => (ran.push(`request ${new URL(c.request.url).pathname}`), new URL(c.request.url).pathname.startsWith("/vault") ? redirect("/login") : {}) },
-      { default: Page, loader: (c: LoaderContext) => ((c.params as Record<string, string>).mine = "x", (c as { params: unknown }).params = { put: "own" }, ran.push(`own ${JSON.stringify(c.params)}`), {}) },
-      { default: Page, guard: (c: LoaderContext) => ((c as { params: unknown }).params = { put: "own" }, ran.push(`guard ${JSON.stringify(c.params)}`), {}) },
-    ] as Route["layouts"];
-    const own: Intercept = { layout: 5, slot: "modal", target: "doc/[id].tsx", module: { ...Modal, loader: async () => (ran.push("interceptor"), { small: true }) } };
-    const from: Route = { pattern: "/orgs/:org", file: "orgs/[org].tsx", module: { default: Page }, layouts, intercepts: [own] };
-    const target: Route = { pattern: "/doc/:id", file: "doc/[id].tsx", module: { default: Page }, layouts };
-    const asked = () => ({ params: { id: "7" }, request: new Request("http://app.test/doc/7") }) as unknown as LoaderContext;
-    expect(await loadRoute(interceptedRoute(target, own, from, { org: "acme" }, "/orgs/acme"), asked())).toEqual({ small: true });
-    expect(ran).toEqual([
-      "blind", "api", 'params {"id":"7"}', 'params {"org":"acme"}', "request /doc/7", "request /orgs/acme",
-      'own {"put":"own"}', 'own {"put":"own"}', 'guard {"put":"own"}', "interceptor",
-    ]);
-    ran.length = 0;
-    expect(await loadRoute(interceptedRoute(target, own, from, { org: "acme" }, "/vault/acme"), asked())).toBeInstanceOf(Response);
-    expect(ran.at(-1)).toBe("request /vault/acme");
   });
 
   test("an address api/middleware.go covers: no interception, whatever it would have said", async () => {

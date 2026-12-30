@@ -36,6 +36,7 @@ import {
   type GuardData,
   jsonLdTexts,
   loadRoute,
+  passLeft,
   rememberGuarded,
   routeGuards,
   resolveHead,
@@ -2191,8 +2192,19 @@ export function routeLoaders(wiring: {
   return {
     // the guards alone, as they run in front of the loaders: for a page that is kept, whose parts are asked for
     askGuards: (req, route, params, onSetCookie) => (guarded(route) ? guardRoute({ ...route, layouts: route.layouts.map((layout) => ({ ...layout, loader: undefined })) }, context(req, req, route, params, onSetCookie)) : Promise.resolve(null)),
-    runLoader: (req, route, params, onSetCookie) =>
-      route.module.loader || framed(route) || guarded(route)
+    runLoader: async (req, route, params, onSetCookie) => {
+      // a page shown over another: the page being left is asked first, by a request for it. The browser says the path it
+      // leaves and no more, so that has this one's headers, no query and no body
+      if (route.left) {
+        const { left } = route;
+        const at = new URL(req.url);
+        at.pathname = left.at;
+        at.search = "";
+        const asked = new Request(at, { headers: (wiring.told?.(req) ?? req).headers, signal: req.signal });
+        const said = await passLeft(left, context(req, asked, left.route, left.params, onSetCookie));
+        if (said) return said;
+      }
+      return route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
           // the copy for whoever the guards let in: they are asked before it is sent (askGuards)
           loadRoute(wiring.verdictFirst?.(req, route) ? unguarded(req, route) : route, context(req, req, route, params, onSetCookie), {
@@ -2206,7 +2218,8 @@ export function routeLoaders(wiring: {
               reportServerError(error, { request: req });
             },
           })
-        : Promise.resolve({}),
+        : {};
+    },
     // a layout's loader is heard before a form action runs, on a request of
     // its own: the action's body is the action's to read
     // (2.0) and so are the route's guards, the page's own included; what they
