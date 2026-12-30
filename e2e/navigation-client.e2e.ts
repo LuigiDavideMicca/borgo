@@ -497,6 +497,21 @@ test("islands, by the entry a build writes: each works where it stands, in a chi
   expect(got).toEqual([[], "a 2hideb 2c 1", ["up a", "up c", "up b"], [], "next d 1", ["down a", "down c", "down b", "up d"], []]);
 });
 
+test("the first island of a tab may come in a late part: its entry is asked for then", async ({ page }) => {
+  await start(page);
+  const got = await run<unknown[]>(page, `
+    self.log = [];
+    const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-props": JSON.stringify({ label }) }, ["h", "button", { id: label }, label + " 0"]];
+    const a = byLine({ islands: "i.js", files: { ...files, "i.js": "/file/islands.js" } });
+    await a.feed(first()); await a.feed(["n", T, ["w", 1, "wait"]]); await settle(here);
+    const before = here().textContent;
+    await a.feed(["w", T, 1, island("c")]); await a.feed(["z", T, 3]); await a.end(); await settle(here);
+    for (let i = 0; i < 400 && !self.log.includes("up c"); i++) await new Promise((r) => setTimeout(r, 5));
+    document.getElementById("c").click(); await settle(here);
+    return [before, a.said, here().textContent, self.log];`);
+  expect(got).toEqual(["wait", [], "c 1", ["up c"]]);
+});
+
 test("a visitor with no token yet, and a page whose component file does not come or whose templates it was not told, load the document: nothing was touched", async ({ page }) => {
   await start(page);
   const got = await run<unknown[]>(page, `

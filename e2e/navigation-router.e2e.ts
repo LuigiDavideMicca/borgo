@@ -1671,3 +1671,39 @@ test("a page the browser kept: what was fetched ahead is gone, what was on its w
   await page.waitForTimeout(150);
   expect(tab.documents()).toEqual(["/note.txt", "/broken"]);
 });
+
+test("a page that is kept, with parts of its visitor, is there from its copy, and its parts are the visitor's", async ({ tab }) => {
+  const { page } = tab;
+  const text = (id: string) => page.evaluate((id) => document.getElementById(id)?.textContent, id);
+  // (the copies are made by whoever comes first, who waits for the loaders)
+  await tab.open("/shop/a");
+  await tab.goes("/shop/b", "shop-b");
+  await tab.goes("/shop/a", "shop-a");
+  await page.locator('[data-as="ada"]').click();
+  await expect(page.locator("body")).toHaveAttribute("data-as", "ada");
+  // somebody else now, whose first page is a document
+  await tab.open("/shop/a");
+  await expect(page.locator("#hello")).toHaveText("hello ada");
+  // (the first page by data takes the document's place whole: what is kept is from there on)
+  await tab.goes("/shop/b", "shop-b");
+  await tab.goes("/shop/a", "shop-a");
+  await page.locator("[data-side]").click();
+  await page.locator("[data-side-typed]").fill("typed");
+  const from = await page.evaluate(() => performance.now());
+  await tab.goes("/shop/b", "shop-b");
+  // before the loader could have answered; what is ready is there with the page, and what is not has its fallback
+  expect(await page.evaluate((from) => performance.now() - from, from)).toBeLessThan(390);
+  expect([await text("hello"), (await text("basket"))?.startsWith("basket of ada"), await text("tardy")]).toEqual(["hello ada", true, "wait"]);
+  await expect(page.locator("#tardy")).toHaveText("late for ada");
+  // an island of a part is as live as another
+  const bell = page.locator('#basket [data-bell="shop-b"]');
+  await bell.click();
+  await expect(bell).toContainText("1");
+  await tab.press("shop-b");
+  await tab.count("shop-b", 1);
+  // and the layout they share is the one that was there
+  expect([await page.locator("[data-side]").textContent(), await page.locator("[data-side-typed]").inputValue(), await tab.same(), tab.documents(), tab.why]).toEqual(["side 1", "typed", true, [], []]);
+  await tab.goes("/shop/a", "shop-a");
+  await expect(page.locator("#basket")).toContainText("basket of ada");
+  expect([await tab.same(), await page.locator("#tardy").count()]).toEqual([true, 0]);
+});

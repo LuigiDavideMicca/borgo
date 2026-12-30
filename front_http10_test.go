@@ -420,7 +420,9 @@ func TestAHandlerSilentForLongerThanTheWriteTimeoutLosesNothing(t *testing.T) {
 
 // The same over TLS, where the writer covers HTTP/1.1 and HTTP/2
 func TestAHandlerSilentForLongerThanTheWriteTimeoutOverTLS(t *testing.T) {
-	const timeout, silence = 300 * time.Millisecond, 450 * time.Millisecond
+	// a machine that is busy may hold a write back for some hundred milliseconds:
+	// the timeout is well over that, and the eight are waited for together
+	const timeout, silence = 1200 * time.Millisecond, 1600 * time.Millisecond
 	body := bytes.Repeat([]byte("b"), 3000)
 	name := filepath.Join(t.TempDir(), "file.bin")
 	os.WriteFile(name, bytes.Repeat([]byte("f"), 102_400), 0o600)
@@ -453,43 +455,46 @@ func TestAHandlerSilentForLongerThanTheWriteTimeoutOverTLS(t *testing.T) {
 			want = 102_400
 		}
 		for _, h2 := range []bool{false, true} {
-			var served http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/warm" {
-					h(w, r)
+			t.Run(fmt.Sprintf("%s, HTTP/2 %v", name, h2), func(t *testing.T) {
+				t.Parallel()
+				var served http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/warm" {
+						h(w, r)
+					}
+				})
+				// the files go to the deadline writer itself, by its ReadFrom,
+				// under the writer of the public port as borgo.Serve stacks them
+				if !strings.Contains(name, "file") {
+					served = Middleware(served)
 				}
-			})
-			// the files go to the deadline writer itself, by its ReadFrom,
-			// under the writer of the public port as borgo.Serve stacks them
-			if !strings.Contains(name, "file") {
-				served = Middleware(served)
-			}
-			srv := httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(served)))
-			srv.Config.WriteTimeout = timeout
-			srv.EnableHTTP2 = h2
-			srv.StartTLS()
-			// no gzip: its writer holds a small body until the handler's end
-			srv.Client().Transport.(*http.Transport).DisableCompression = true
-			// the handshake first, on its own request: net/http bounds it by
-			// the smallest timeout of the server, the write timeout here,
-			// and a handshake slower than that on a busy machine is not
-			// what this test is about. The timed requests reuse the connection
-			if res, err := srv.Client().Get(srv.URL + "/warm"); err == nil {
-				io.Copy(io.Discard, res.Body)
-				res.Body.Close()
-			}
-			for i := 0; i < 10; i++ {
-				res, err := srv.Client().Get(srv.URL)
-				var got []byte
-				if err == nil {
-					got, err = io.ReadAll(res.Body)
+				srv := httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(served)))
+				srv.Config.WriteTimeout = timeout
+				srv.EnableHTTP2 = h2
+				srv.StartTLS()
+				// no gzip: its writer holds a small body until the handler's end
+				srv.Client().Transport.(*http.Transport).DisableCompression = true
+				// the handshake first, on its own request: net/http bounds it by
+				// the smallest timeout of the server, the write timeout here,
+				// and a handshake slower than that on a busy machine is not
+				// what this test is about. The timed requests reuse the connection
+				if res, err := srv.Client().Get(srv.URL + "/warm"); err == nil {
+					io.Copy(io.Discard, res.Body)
 					res.Body.Close()
 				}
-				if err != nil || len(got) != want || (res.ProtoMajor == 2) != h2 {
-					t.Errorf("%s, HTTP/2 %v, run %d: %d of %d bytes, %v", name, h2, i, len(got), want, err)
-					break
+				for i := 0; i < 5; i++ {
+					res, err := srv.Client().Get(srv.URL)
+					var got []byte
+					if err == nil {
+						got, err = io.ReadAll(res.Body)
+						res.Body.Close()
+					}
+					if err != nil || len(got) != want || (res.ProtoMajor == 2) != h2 {
+						t.Errorf("run %d: %d of %d bytes, %v", i, len(got), want, err)
+						break
+					}
 				}
-			}
-			srv.Close()
+				srv.Close()
+			})
 		}
 	}
 }

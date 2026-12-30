@@ -113,7 +113,7 @@ The sends are non-blocking against a small per-subscriber buffer: a client too s
 
 ## The Go side
 
-The `borgo` package imports nothing outside the Go standard library. The `golang.org/x/tools` requirement in `go.mod` belongs to `borgogen`, which is a build-time tool and never links into your API binary; what you deploy is `net/http` plus your code. There is no router library, no ORM you did not choose, no dependency injection container resolving graphs at startup.
+The `borgo` package imports nothing outside the Go standard library but `golang.org/x/image`, for pictures. The `golang.org/x/tools` requirement in `go.mod` belongs to `borgogen`, which is a build-time tool and never links into your API binary; what you deploy is `net/http` plus your code. There is no router library, no ORM you did not choose, no dependency injection container resolving graphs at startup.
 
 `borgo.Serve` mounts a plain `http.ServeMux` with method patterns — the standard library's own matcher, which is a trie, so the Go half of the routing is not the linear scan the page side is. Around it sit borgo's own wrappers and the middleware the app registered — the request's id and the counters, the security headers, the deadlines, the in-flight cap, the body limit — and, nearest the handlers, gzip and a panic recovery that answers `500` only while the response is still uncommitted, so a handler that panicked halfway through a streamed body is logged rather than having garbage appended to it.
 

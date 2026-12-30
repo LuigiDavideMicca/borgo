@@ -15,11 +15,12 @@ import { routeCsp } from "./csp";
 import { Kept } from "./kept";
 import { csrfRuntime, pageFrames, withCsrf, withIslandWatch } from "./internal";
 import { overKey, readNavigation, type NavigationRecord } from "./navigation-build";
-import { goAnswer, loadAnswer, navigationAnswer, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
+import type { DrawnPart, LiveAsk, LivePart, PartLines } from "./live-server";
+import { goAnswer, loadAnswer, navigationAnswer, navigationPart, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
 import { jsonLdTexts, NOT_FOUND_HEADER, safeHeadAttrs, safeHeadLink, slotProps, splitLayoutData, type Head, type Intercept, type Route, type RouteParamValues } from "./router";
 import { permissionsContext } from "./permission-context";
 import { errorStatus } from "./undecided";
-import { fulfilledNow, SHARED_RENDER_HEADER, withCookies, type RunLoaderFn } from "./util";
+import { fulfilledNow, LIVE_HEADER, partsAnswer, SHARED_RENDER_HEADER, withCookies, type RunLoaderFn } from "./util";
 import { viewTransitionOf } from "./view-transition";
 import { RENDER_ERRORED_HEADER } from "./isr";
 
@@ -76,7 +77,10 @@ export type NavigationDeps = {
   // what usePermissions() reads, around a page
   permitted?: (req: Request, element: import("react").ReactNode) => import("react").ReactNode;
   // borgo-framework/keep, in an app that has it: whose the render is, and what the front is told of a shared one
-  keeping?: { page(route: Route, client?: { has(type: object): boolean }): unknown; seal(headers: Headers): void };
+  keeping?: { page(route: Route, client?: { has(type: object): boolean }): unknown; seal(headers: Headers): void; readonly watches: boolean; frame(lines: string, guarded: boolean, are: true): { head: string; html: string } | null };
+  // the tree around a page alone (util.ts, pageAround), and whether a shared render left the word of its guards to the front
+  around: (req: Request, route: Route, params: RouteParamValues) => PageSaid["around"];
+  verdictFirst: (req: Request, route: Route) => boolean;
   slotFailure: (req: Request) => string | null;
 };
 // `told`: the language as the tab is told of it, without the messages it holds
@@ -256,7 +260,7 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     const gzip = !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
     const coded: Record<string, string> = { ...(gzip ? { "Content-Encoding": "gzip" } : {}), ...(components?.code[0] && !/^\["load"/m.test(first) ? { "X-Borgo-Code": components.code[0][1] } : {}) };
     const whole = (all: string, more: Record<string, string> = {}) => {
-      const bytes = encoder.encode(redact(all));
+      const bytes = encoder.encode(all);
       const sent = gzip ? Bun.gzipSync(bytes) : bytes;
       return withCookies(send(req, sent, status, { ...coded, ...more, "Content-Length": String(sent.byteLength) }), set);
     };
@@ -264,14 +268,17 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     if (isShared(req)) {
       let all = first;
       for await (const more of lines) all += more;
+      all = redact(all);
       const slot = deps.slotFailure(req);
       const why = facts.csrf ? "it holds a form with a token, which a document that is kept may not" : /\n\["load"/.test(all) ? "it draws no page" : "";
       const kept = new Headers();
+      const framed = deps.keeping?.watches && !why && !failed && !slot ? deps.keeping.frame(all, deps.verdictFirst(req, route), true) : null;
+      if (framed) kept.set(LIVE_HEADER, String(Buffer.byteLength(framed.head)));
       deps.keeping?.seal(kept);
-      return whole(all, { ...Object.fromEntries(kept), ...(failed ? { [RENDER_ERRORED_HEADER]: "a part of the answer threw" } : slot ? { [RENDER_ERRORED_HEADER]: slot } : {}), ...(why ? { [NAV_PRIVATE_HEADER]: why } : {}) });
+      return whole(framed ? framed.head + framed.html : all, { ...Object.fromEntries(kept), ...(failed ? { [RENDER_ERRORED_HEADER]: "a part of the answer threw" } : slot ? { [RENDER_ERRORED_HEADER]: slot } : {}), ...(why ? { [NAV_PRIVATE_HEADER]: why } : {}) });
     }
     let ahead: Promise<IteratorResult<string>> | null = lines.next();
-    if ((await fulfilledNow(ahead)) && (await ahead).done) return whole(first);
+    if ((await fulfilledNow(ahead)) && (await ahead).done) return whole(redact(first));
     const body = new ReadableStream<Uint8Array>({
       start(c) {
         c.enqueue(encoder.encode(redact(first)));
@@ -285,6 +292,21 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
       cancel: gone,
     });
     return withCookies(send(req, gzip ? gzipStream(body) : body, status, coded), set);
+  }
+
+  // The live parts of a kept answer, for the visitor who asks: its guards let them in (server.ts, answerParts)
+  function parts(req: Request, route: Route, params: RouteParamValues, ask: LiveAsk, draw: (part: LivePart, n: number, around: (element: import("react").ReactElement) => import("react").ReactNode, nonce: string, lines: PartLines) => Promise<DrawnPart>): Response {
+    const { token, tpl, sent } = ask.page.lines!;
+    const redact = deps.redact(route);
+    const others = deps.adapterIslands?.();
+    const around = deps.around(req, route, params);
+    const brought = new Set(sent);
+    return partsAnswer(ask.parts, async (part, n) => {
+      const lines: PartLines = async (element, { number }, options) =>
+        navigationPart(await deps.engine(), React as never, element, { token, number: number!, file: sets.get(tpl)!, sent: brought }, { ...options, own: borgoContexts(), ...(others ? { rows: others.rows } : {}) });
+      const drawn = await draw(part, n, (element) => withCsrf(around(others ? withIslandWatch(element, others.watch) : element) as never, ""), "", lines);
+      return "html" in drawn ? { html: redact(drawn.html) } : drawn;
+    }, () => "", (error) => deps.onError(req, error));
   }
 
   // A Response of the app's in place of the page - a loader's, a guard's, middleware.ts's: sent elsewhere is said, and
@@ -326,6 +348,7 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     },
     mayAdd: (name: string): boolean => !OURS.test(name),
     page,
+    parts,
     over,
     placed: (route: Route, layout: number, shown: Record<string, unknown>) => placed(deps.layoutsOf(route)[layout] ?? "", shown),
     go,

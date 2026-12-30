@@ -94,7 +94,7 @@ The answer is always `Cache-Control: private, no-store`: a CDN or a [mirror](mir
 
 The page's status and headers have left when it is drawn. So it cannot **redirect** or **set a cookie**, whether it is quick or slow ([`BORGO_E4214`](errors.md#borgo_e4214)). Do that in the page's `guard`, which runs before the first byte. A form with `<CsrfField />` works.
 
-It may hold islands, of React and of other frameworks. It may not hold a `"use client"` component or an `<OnlyIfDrawn>`, nor read a React context that a component of the page provides: it is drawn without the page around it. The first visitor who meets such a part sees its fallback. For the next minute the page is drawn whole for each request and is not kept, and the log says why ([`BORGO_E4215`](errors.md#borgo_e4215)). Then it is kept again, since it may have been one visitor's branch that needed it.
+It may hold islands, of React and of other frameworks. It may not hold a `"use client"` component or an `<OnlyIfDrawn>`, nor read a React context that a component of the page provides: it is drawn without the page around it. The first visitor who meets such a part sees its fallback, for that one visit. For the next minute the page is drawn whole for each request and is not kept, and the log says why ([`BORGO_E4215`](errors.md#borgo_e4215)). Then it is kept again, since it may have been one visitor's branch that needed it.
 
 HTML you write yourself, with `dangerouslySetInnerHTML`, is put in the page as it is, by a part in its place as by any page. In a late part it cannot reach the rest of the page, but a `<script>` in HTML that is not closed properly does not run. Under a policy with `require-trusted-types-for 'script'` such a late part, sent as text because it could not be sent as markup, stays its fallback.
 
@@ -136,7 +136,12 @@ The copy is drawn with nobody signed in, so **the loader of such a page must wor
 
 ## Going between pages by data
 
-With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1), the answer to a navigation towards a page with a live part is drawn whole, for who asks, and is not kept. Only the document is. A guard runs in front of it as always.
+With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1), a link to a kept page is answered as its document is: from the copy, with the live parts drawn for who asks. The page is on screen without waiting for its loader, the parts that are ready within a tenth of a second come with it, and a slower one takes the place of its fallback when it is there. The copy of the answer is a second one, beside the document's: made by the first link to the page, and dropped by the same purge.
+
+- **A guard is asked first here too**, and nothing of the page is sent before it has answered. A redirect is followed.
+- **Where the same live part was on the page before**, in a layout for instance, what it showed stays until the new one is there.
+- **A part that cannot be drawn without its page** (above) makes the browser load the document.
+- **What `keep` stores is HTML, and an answer holds none.** On a page that is kept, the component is drawn once more, for the copy. On a page that is not, it is drawn for each navigation, and its calls to your api are made each time: `revalidate` on the page saves them.
 
 ## Limits
 
@@ -150,6 +155,8 @@ With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-with
 
 `borgo reload` starts with nothing kept. A page the old build kept is finished by the old build.
 
-`borgo export` draws a `keep` in its place, and refuses a page with a `live`: a file has nobody to ask.
+**Nothing is drawn at the build.** The first visitor of a page after a deploy waits for its loader, once, and everybody who comes meanwhile waits for that same draw. A build does not know the address the site will be asked at, which is part of a page's copy, and what it would read is the data of the machine that builds. The copies of a build are written to [`BORGO_CACHE_DIR`](deploy.md) and are there again when the same build is started again.
+
+`borgo export` draws a `keep` in its place, and writes no page with a `live` on it: a file has nobody to ask. A page with `revalidate` is left out, and the export says so. One without it that draws a live part makes the export fail, with the names of the page and of the component, inside a `<Suspense>` too: nothing is published.
 
 With `BORGO_METRICS=1`, `/metrics` counts the visits answered with a kept page and live parts (`borgo_live_pages_total`), and the parts by how each came (`borgo_live_parts_total`, `result` is `in_place`, `late` or `failed`). Many `late` ones are a slow api, or a machine with too much to do; a `failed` one is in the log.

@@ -1031,11 +1031,7 @@ export async function navigate(given, source, tab) {
       if (over()) return;
       a = mine;
       check(x, "", 0, 0);
-      // (the islands of a page hydrated whole are that page's: the entry leaves them, as it starts)
-      if (mine.islands && (globalThis.__BORGO_ADAPTERS__ ? !islands() || islands().bare : !islands())) {
-        self.__bq = tab.whole;
-        await (tab.islands ? import(file(tab.islands)) : refuse("component"));
-      }
+      await isles();
       if (over()) return;
       // (a reading nobody asked for takes nothing from the visitor: `still`)
       if (tab.still && tree?.who !== tab.who && !(globalThis.__BORGO_OVERS__ && head.over)) refuse("anew");
@@ -1087,6 +1083,8 @@ export async function navigate(given, source, tab) {
         check(y, wait.space, wait.clients, 0);
         wait.n = y;
         commit(() => wait.at.forEach((p) => p.z || shows(p, y)));
+        // (the first of the tab: the entry makes them live as it starts)
+        await isles();
       }
     } else if (kind === "z") {
       if (line.length !== 3 || x !== lines - 1) refuse("count");
@@ -1094,6 +1092,13 @@ export async function navigate(given, source, tab) {
       if (mine.open) refuse("truncated");
       ended = () => {};
     } else refuse("frame");
+  };
+  // (the islands of a page hydrated whole are that page's: the entry leaves them, as it starts)
+  const isles = () => {
+    if (mine.islands && (globalThis.__BORGO_ADAPTERS__ ? !islands() || islands().bare : !islands())) {
+      self.__bq = tab.whole;
+      return tab.islands ? import(file(tab.islands)) : refuse("component");
+    }
   };
   const ready = async () => {
     if (!files) refuse("template");

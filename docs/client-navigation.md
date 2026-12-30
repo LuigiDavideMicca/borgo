@@ -384,7 +384,9 @@ A server page may also be [shown over another one](pages-and-routing.md#a-server
 
 **What an answer holds.** What the document holds, and no more: the values that are drawn, and what client components and [server children](#server-children-are-sent-whether-or-not-they-are-drawn) are passed. It is `?__borgo=nav` of the page's address, behind the same middleware, guards and loaders, private to the asker, or kept like the document of a page with `revalidate`, under a name of its own. Its form is borgo's own and changes without notice: it is no API, and [`/api`](typed-bridge.md) is where another program asks.
 
-**Components that are kept.** What [`keep`](api-reference.md#borgo-frameworkkeep) stores is HTML, and an answer has none: in one the component is drawn for whoever asks, with what it would be given in a document. So a page with `revalidate` that holds such a component is kept as a document, and its answer is drawn each time. The same goes for a page with a [live part](kept-components.md): its answer is drawn whole, for whoever asks.
+**Components that are kept.** What [`keep`](api-reference.md#borgo-frameworkkeep) stores is HTML, and an answer has none: in one the component is drawn for whoever asks, with what it would be given in a document. In a page with `revalidate` it is drawn once, for the copy of the answer, which is good for no longer than the component is and is dropped by its tags.
+
+**A kept page with a [live part](kept-components.md#going-between-pages-by-data)** is answered from its copy too: the page at once, and each live part for whoever asks, behind the page's guard.
 
 ## Scripts that are not React
 

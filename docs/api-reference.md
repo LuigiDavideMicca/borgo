@@ -19,7 +19,7 @@ What is catalogued below: the Go exports (struct fields and interface methods in
 
 ## Go: `github.com/LuigiDavideMicca/borgo/v2`
 
-The module is the repository root. It has zero runtime dependencies; `golang.org/x/tools` is required only by `cmd/borgogen`.
+The module is the repository root. Its one runtime dependency is `golang.org/x/image`, for pictures; `golang.org/x/tools` is required only by `cmd/borgogen`.
 
 ### Routing and server
 

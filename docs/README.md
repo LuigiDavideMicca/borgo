@@ -11,7 +11,7 @@ From nothing to an app, and why borgo is the way it is.
 | Page | One line |
 | --- | --- |
 | [Getting started](getting-started.md) | build a small app end to end: a page, a Go route, a loader, a form action, an island |
-| [Why borgo works this way](why.md) | seven design questions — Go, Bun, codegen, file routing, typed APIs, RSC, self-hosting — and what each choice costs |
+| [Why borgo works this way](why.md) | seven design questions — Go, Bun, codegen, file routing, typed APIs, an engine of its own, self-hosting — and what each choice costs |
 | [Architecture](architecture.md) | which process answers the port and why, the watchdog between the two, what happens at boot, a request through both, what the build produces and refuses, code generation, the dev loop |
 | [Porting a Next.js site](porting-from-nextjs.md) | every feature a Next.js and next-intl site uses - `proxy.ts`, `opengraph-image`, the CSP, a booking embed, the Markdown blog - and what borgo has in its place |
 

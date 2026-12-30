@@ -1619,9 +1619,9 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	if interceptedQuery(r.URL.RawQuery, asksNavigation(r)) {
 		return isrBypass
 	}
-	// the data of a page whose guards are asked first passes them where it is
-	// drawn: only the document is kept
-	if policy.guarded && (asksNavigation(r) || r.URL.Query().Has("__borgo")) {
+	// the props of a page whose guards are asked first pass them where they are
+	// drawn: only the document is kept, and the answer to a navigation
+	if policy.guarded && !asksNavigation(r) && r.URL.Query().Has("__borgo") {
 		return isrBypass
 	}
 	// the guard reads the address as it was sent, and the copy was made with
