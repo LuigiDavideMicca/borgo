@@ -1147,9 +1147,14 @@ const emptyStream = () =>
 
 // set-cookies collected from the api ride out on whatever response ends the
 // request
-export function withCookies(res: Response, cookies: string[]): Response {
+// `before`: they were set before the answer's own, and the later of two of one name is the one a browser keeps
+export function withCookies(res: Response, cookies: string[], before = false): Response {
   if (!cookies.length) return res;
   const headers = new Headers(res.headers);
+  if (before) {
+    cookies = [...cookies, ...headers.getSetCookie()];
+    headers.delete("Set-Cookie");
+  }
   for (const c of cookies) headers.append("Set-Cookie", c);
   return new Response(res.body, { status: res.status, headers });
 }

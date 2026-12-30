@@ -35,7 +35,7 @@ const refusing = ([how, answer]: [string, string]): Record<string, string> => ({
 const app = builtApp("intercept-left", {
   "index.html": `<!DOCTYPE html><html lang="en"><head><title>left</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
   "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "interceptleft/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
-  "api/api.go": `package api\n\nimport (\n\t"net/http"\n\n\t"github.com/LuigiDavideMicca/borgo/v2"\n)\n\n//borgo:route GET /api/x\nfunc x(w http.ResponseWriter, r *http.Request) {\n\thttp.SetCookie(w, &http.Cookie{Name: "seen", Value: "left", Path: "/"})\n\tborgo.JSON(w, http.StatusOK, true)\n}\n`,
+  "api/api.go": `package api\n\nimport (\n\t"net/http"\n\n\t"github.com/LuigiDavideMicca/borgo/v2"\n)\n\n//borgo:route GET /api/x\nfunc x(w http.ResponseWriter, r *http.Request) {\n\thttp.SetCookie(w, &http.Cookie{Name: "seen", Value: "left", Path: "/"})\n\tborgo.JSON(w, http.StatusOK, true)\n}\n\n//borgo:route GET /api/y\nfunc y(w http.ResponseWriter, r *http.Request) {\n\thttp.SetCookie(w, &http.Cookie{Name: "seen", Value: "target", Path: "/"})\n\tborgo.JSON(w, http.StatusOK, true)\n}\n`,
   "middleware.ts": `import { next, redirect } from "borgo-framework";\nexport const middleware = (request: Request) => (${rule("mw")} ? redirect("/login") : next());\n`,
   "pages/_layout.tsx": `import { redirect } from "borgo-framework";\nexport const guard = async ({ request, once }: any) => {
   if (${rule("root")}) return redirect("/login");
@@ -44,8 +44,8 @@ const app = builtApp("intercept-left", {
 };\nexport default ({ children }: any) => <div>{children}</div>;\n`,
   "pages/index.tsx": "export default () => <main>home</main>;\n",
   "pages/login.tsx": "export default () => <main>login</main>;\n",
-  "pages/doc/[id].tsx": `import { redirect } from "borgo-framework";\nexport const loader = ({ params }: any) => (params.id === "closed" ? redirect("/login?of=target") : { word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
-  "pages/sheet/[id].tsx": `import { redirect } from "borgo-framework";\n${SERVER}export const loader = ({ params }: any) => (params.id === "closed" ? redirect("/login?of=target") : { word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/doc/[id].tsx": `import { redirect } from "borgo-framework";\nexport const loader = async ({ params, api }: any) => (await api("GET /api/y"), params.id === "closed" ? redirect("/login?of=target") : { word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/sheet/[id].tsx": `import { redirect } from "borgo-framework";\n${SERVER}export const loader = async ({ params, api }: any) => (await api("GET /api/y"), params.id === "closed" ? redirect("/login?of=target") : { word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
   ...Object.assign({}, ...Object.entries(REFUSALS).map(refusing)),
   ...area("mw", ""),
   ...area("lay", `export const guard = ({ request }: any) => (${rule("lay")} ? redirect("/login") : undefined);\n`),
@@ -103,8 +103,10 @@ describe.skipIf(!servable)("a rule on request.url over the page being left", () 
           const said = at.said.slice(before);
           expect({ name, door, status: open.status, own: open.text.includes("the page"), over: open.text.includes("over-") || open.text.includes('"slot"'), login: open.text.includes("/login") }).toEqual({ name, door, status: 200, own: true, over: false, login: false });
           expect([name, door, said.includes("RAN "), said.includes("the left page fell")]).toEqual([name, door, false, how === "broken"]);
-          // what the api set for the visitor before the refusal is theirs all the same
-          expect([name, door, String(open.headers.get("set-cookie") ?? "").includes("seen=left")]).toEqual([name, door, name[0] === "l"]);
+          // what the api set for the visitor before the refusal is theirs all the same, and the target's comes after it:
+          // of two of one name the browser keeps the later
+          const seen = open.headers.getSetCookie().flatMap((cookie) => /^seen=(\w+)/.exec(cookie)?.[1] ?? []);
+          expect([name, door, seen]).toEqual([name, door, name[0] === "l" ? ["left", "target"] : ["target"]]);
           // and a refusal of the target's own is still the answer
           const closed = await ask("closed");
           expect([name, door, `${closed.headers.get("location") ?? ""} ${closed.text}`.includes("/login?of=target"), closed.text.includes("the page")]).toEqual([name, door, true, false]);

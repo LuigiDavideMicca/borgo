@@ -1800,7 +1800,7 @@ export async function serve({
       const over = await interceptor();
       const set: string[] = [];
       const shown = over && (await over.lets(set)) ? over : null;
-      return withCookies(await runPropsRequest(req, shown?.route ?? matched.route, matched.params, propsOptions, shown ? { layout: shown.hit.layout, slot: shown.hit.slot } : undefined), set);
+      return withCookies(await runPropsRequest(req, shown?.route ?? matched.route, matched.params, propsOptions, shown ? { layout: shown.hit.layout, slot: shown.hit.slot } : undefined), set, true);
     }
 
     // the go front's cache asking for the copy it may share: the request

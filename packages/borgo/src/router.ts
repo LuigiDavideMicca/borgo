@@ -542,14 +542,18 @@ const refusal = (said: Response): false => {
 };
 
 // a promise among data nobody is shown is what a page streams: nobody waits for it, nor for its failure. At any depth a
-// page would have it at, and not through a table of a hundred thousand rows
-const unread = (data: unknown, depth = 0, seen = { left: 10_000 }): void => {
+// page would have it at, and not through a table of a hundred thousand rows: value by value, never the list of them first,
+// which for a file's bytes stops the process for seconds. No getter is run
+export const unread = (data: unknown, depth = 0, seen = { left: 10_000 }): void => {
   if (data instanceof Promise) return void data.catch(() => {});
-  if (typeof data !== "object" || data === null || depth > 8) return;
-  for (const value of Object.values(data)) {
-    if (--seen.left < 0) return;
-    unread(value, depth + 1, seen);
-  }
+  if (typeof data !== "object" || data === null || depth > 8 || ArrayBuffer.isView(data)) return;
+  const own = (key: string | number) => unread(Object.getOwnPropertyDescriptor(data, key)?.value, depth + 1, seen);
+  if (Array.isArray(data)) for (let i = 0; i < data.length && --seen.left >= 0; i++) own(i);
+  else
+    for (const key in data) {
+      if (--seen.left < 0) return;
+      own(key);
+    }
 };
 
 const withOwn = <T extends object>(ctx: T, change: Partial<T>): T =>

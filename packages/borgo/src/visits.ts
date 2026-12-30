@@ -6,6 +6,10 @@
 // when its visitor leaves until its own work is over, and the next request of a
 // client that has as many as its share waits for one of them.
 //
+// The front hangs up too, in the place of a visitor who is still there: on its
+// own question about a guarded copy, when no live place is free for it. That
+// work goes on as well, and counts the same.
+//
 // Nothing else is: not a request whose visitor is there, which the front counts,
 // nor what a page that was answered leaves behind it. And there is no total: the
 // front let them all in, and a client must not be refused for what others left.

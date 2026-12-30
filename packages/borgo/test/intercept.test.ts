@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Component, Suspense, createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { generateManifest, planSlots } from "../src/build";
-import { interceptFor, interceptedRoute, loadRoute, passLeft, makeRouteBoundary, slotProps, type Intercept, type LoaderContext, type Route } from "../src/router";
+import { interceptFor, interceptedRoute, loadRoute, passLeft, makeRouteBoundary, slotProps, unread, type Intercept, type LoaderContext, type Route } from "../src/router";
 import { goGuard } from "../src/export";
 import { leftOpen, next, resolvePageMiddleware, rewrite } from "../src/page-middleware";
 import { formatRoutes, routeTable } from "../src/routes";
@@ -373,5 +373,35 @@ describe("the page being left is behind middleware.ts and api/middleware.go too"
 
   test("no address, no interception", async () => {
     expect(await open("", null)).toBe(false);
+  });
+});
+
+describe("data nobody is shown", () => {
+  test("a promise in it fails for nobody, and what is large or strange is not walked whole", async () => {
+    const heard: unknown[] = [];
+    const hear = (error: unknown) => void heard.push(error);
+    process.on("unhandledRejection", hear);
+    let ran = 0;
+    const loop: Record<string, unknown> = {};
+    loop.again = loop;
+    // (walked as a list first, these five megabytes held the process for seconds, and twenty for more than thirty)
+    const bytes = new Uint8Array(20_000_000);
+    const asked: string[] = [];
+    const watched = new Proxy(new Array(1_000_000).fill(0), { getOwnPropertyDescriptor: (of, key) => (asked.push(String(key)), Reflect.getOwnPropertyDescriptor(of, key)) });
+    unread({
+      deep: [{ late: Promise.reject(new Error("late")) }],
+      loop,
+      bytes,
+      rows: Buffer.alloc(5_000_000),
+      watched,
+      get dear() {
+        ran++;
+        throw new Error("a getter");
+      },
+    });
+    unread(undefined);
+    await Bun.sleep(20);
+    process.off("unhandledRejection", hear);
+    expect({ heard, ran, bounded: asked.length <= 10_000 && asked.length > 0 }).toEqual({ heard: [], ran: 0, bounded: true });
   });
 });
