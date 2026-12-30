@@ -13,6 +13,7 @@ import { pageLanguage, pagePayload, serverTranslator, type I18nRuntime } from ".
 import { areTags, type Kept, type KeepSlot, type Live } from "./keep";
 import { carryProps, decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
 import { KEEP_COPY_BYTES, KeepStore, purgedBy, PurgeCount, type Copy, type Hole, type Purge } from "./keep-store";
+import { FillPlaces, type Place } from "./keep-places";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
 import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, outOfFill, type Watching } from "./keep-watch";
 import { cookieLost, drawLive, liveParts, liveProps, namesAbove, readLiveAsk, type DrawnPart, type LiveAsk, type LivePart, type LivePlaces, type LiveRefusal, type PageEnd, type PartLines } from "./live-server";
@@ -29,7 +30,7 @@ import { placeFact } from "./tenants";
 import { SITE_HEADER, type Site } from "./sites";
 import { TENANT_HEADER, tenantName } from "./tenants-server";
 import { RENDER_ERRORED_HEADER } from "./isr";
-import { countryFrom, envInt, localsFrom, onceFor, pageAddress, requestApiClient, sessionFrom, SESSION_HEADER, LOCALS_HEADER, NO_LIVE_HEADER, SHARED_RENDER_HEADER, STRICT_RENDER_HEADER, UNKEPT_HEADER } from "./util";
+import { CLIENT_HEADER, countryFrom, envInt, localsFrom, onceFor, pageAddress, requestApiClient, sessionFrom, SESSION_HEADER, LOCALS_HEADER, NO_LIVE_HEADER, SHARED_RENDER_HEADER, STRICT_RENDER_HEADER, UNKEPT_HEADER } from "./util";
 
 /** On a shared render: for how many milliseconds what is in it is good, and its tags. */
 export const KEPT_HEADER = "X-Borgo-Kept";
@@ -41,6 +42,8 @@ const KEEP_BYTES = 32 << 20;
 const TAGS_BYTES = 8 << 10;
 // a fill that hangs does not hold its key for good
 const FILL_MS = 30_000;
+// as many of them at once as the front asks the render service for pages: BORGO_MAX_RENDERS, and its default (limits.go)
+const MOST_FILLS = 64;
 // an old copy is not asked for again at once after a fill of it failed
 const REST_MS = 5_000;
 // a component that was refused is not drawn twice for each of its visitors
@@ -101,6 +104,8 @@ export type KeepWiring = {
   bytes?: number;
   entries?: number;
   fillMs?: number;
+  // and BORGO_MAX_RENDERS, which says how many fills run at once
+  renders?: number;
 };
 
 // One request, from the moment it is answered. The render that draws its page
@@ -142,6 +147,8 @@ type Flight = {
   drawn: Promise<Copy | NotKept>;
   // what was purged since it began
   purges: Purge[];
+  // its place among the fills that run
+  place: Place | null;
 };
 // All that is known of a request, and the one thing a key is made of. What a
 // fill sends its api, and what its component is given, is made of this too, and
@@ -171,6 +178,12 @@ class Gone extends Error {
   // `again`: whether the next who asks may well have it, or is drawn it in place for a while
   constructor(message: string, readonly again = true) {
     super(message);
+  }
+}
+// no place for it among the fills that run: each who waited draws it in place
+class Full extends Gone {
+  constructor() {
+    super("as many as may be are being drawn, and as many wait");
   }
 }
 
@@ -281,6 +294,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       return this.scope;
     });
     renders = false;
+    // its calls to the api end with this: it was given up on, and nobody has a use for what they answer
+    stop: AbortController | null = null;
     // what the page did not provide, and would have been refused if it had
     contexts = new Set<object>();
     stores = new Set<AsyncLocalStorage<unknown>>();
@@ -449,7 +464,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (facts.siteId) headers[SITE_HEADER] = facts.siteId;
       if (kept.per.has("language") && facts.language) headers[LANGUAGE_HEADER] = facts.language;
       const given: Record<string, unknown> = {
-        api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant)),
+        api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant), {
+          until: () => (this.stop ??= new AbortController()).signal,
+        }),
         once: onceFor(),
         ...placeFact(facts.site),
         ...this.mine,
@@ -807,7 +824,11 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     const most = wiring.fillMs ?? FILL_MS;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${where(kept)} was not drawn within ${most / 1000} seconds`)), most);
+      timer = setTimeout(() => {
+        const why = new Error(`${where(kept)} was not drawn within ${most / 1000} seconds`);
+        reject(why);
+        (fill.stop ??= new AbortController()).abort(why);
+      }, most);
     });
     try {
       const out = await Promise.race([filled(engine, fill, props, around), late]);
@@ -818,8 +839,26 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       fill.over = true;
     }
   };
-  const begin = (key: string, engine: Engine, fill: Fill, props: object, around: Around): Flight => {
-    const flight: Flight = { tenant: fill.facts.tenant?.[0] ?? "", purges: [], drawn: drawOnce(engine, fill, props, around) };
+  // How many of them run at once: they outlive their visitors, and are no request the front counts
+  const places = new FillPlaces(wiring.renders ?? envInt("BORGO_MAX_RENDERS", process.env.BORGO_MAX_RENDERS, String(MOST_FILLS)) ?? MOST_FILLS);
+  const clientOf = (at: Asking) => at.req.headers.get(CLIENT_HEADER) ?? "";
+  // (not those of a page kept for everybody: its render is the front's, which counts it to its end, and it would not be kept without them)
+  const placeFor = (at: Asking): Place | null => {
+    if (at.shared) return null;
+    const place = places.enter(clientOf(at), at.req.signal);
+    if (!place) throw new Full();
+    return place;
+  };
+  const drawPlaced = async (place: Place | null, engine: Engine, fill: Fill, props: object, around: Around): Promise<Copy | NotKept> => {
+    if (place && place.got !== true && !(await place.got)) throw new Full();
+    try {
+      return await drawOnce(engine, fill, props, around);
+    } finally {
+      place?.release();
+    }
+  };
+  const begin = (key: string, engine: Engine, fill: Fill, props: object, around: Around, place: Place | null): Flight => {
+    const flight: Flight = { tenant: fill.facts.tenant?.[0] ?? "", purges: [], place, drawn: drawPlaced(place, engine, fill, props, around) };
     flight.drawn = flight.drawn
       .then((copy) => {
         // what was purged while it was drawn is given to those who asked before, and to nobody after
@@ -836,7 +875,10 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   // an old copy was given: the next visitor's is drawn now, for nobody who waits
   const renew = (key: string, old: Copy, engine: Engine, fill: Fill, props: object, at: Asking, around: Around): void => {
     const { kept } = fill;
-    begin(key, engine, fill, props, around).drawn.then(
+    // (with no place for it now, the old copy is given and the next visitor asks again)
+    const place = places.now(clientOf(at));
+    if (!place) return;
+    begin(key, engine, fill, props, around, place).drawn.then(
       (copy) => {
         if (!(copy instanceof NotKept)) return;
         store.delete(key);
@@ -892,14 +934,15 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       else if (copy && !at.shared && !facts.tenant && !per.has("visitor") && !answers) {
         drawn = copy;
         if (!flights.has(key) && Date.now() >= (copy.rest ?? 0)) renew(key, copy, engine, fill(), props, at, around);
-      } else if (!mayKeep) drawn = await drawOnce(engine, fill(), props, around);
+      } else if (!mayKeep) drawn = await drawPlaced(placeFor(at), engine, fill(), props, around);
       else {
         // one that began before a purge is not for who comes after it
         const joined = (flight = flights.get(key!)) => (flight && !flight.purges.some(({ tenant }) => !tenant || tenant === flight.tenant) ? flight : null);
         let waited: Copy | NotKept | null = null;
         for (let flight = joined(); flight && !waited; flight = joined()) {
+          flight.place?.join(clientOf(at), at.req.signal);
           waited = await flight.drawn.catch((error) => {
-            if (error instanceof KeepRefusal || (error instanceof Gone && !error.again)) throw error;
+            if (error instanceof KeepRefusal || error instanceof Full || (error instanceof Gone && !error.again)) throw error;
             // whoever began it left: the first of those who wait begins another
             if (error instanceof Gone) return null;
             // not in its words: they may say something of the visitor who began it
@@ -907,7 +950,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
             throw Object.assign(new Error(`${where(kept)} failed in the request that was drawing it`), Number.isInteger(status) ? { status } : {});
           });
         }
-        drawn = waited ?? (await begin(key, engine, fill(), props, around).drawn);
+        drawn = waited ?? (await begin(key, engine, fill(), props, around, placeFor(at)).drawn);
       }
       if (drawn instanceof NotKept) return notKept(kept, given, at, drawn.message, key);
       const element = used(engine, drawn, at, around, outside, id);

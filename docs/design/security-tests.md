@@ -160,3 +160,17 @@ New in 1.6. The two packages began in piazza and were attacked while they moved;
 | A referral is not followed | `fake_test.go::TestAReferralIsNotFollowed` |
 
 Unproven: the two packages against a real provider and a real directory. `ldap/live_test.go` runs against an OpenLDAP that its first lines describe, and is skipped without one; it was not run for 1.6. The timing property is held by counting exchanges, not by a clock.
+
+## 11. Found in the attack round of 2.0
+
+One app with every feature of 2.0 in it, attacked whole. Four things did not hold; each test below fails without its fix.
+
+| Property | Test |
+| --- | --- |
+| What the loaders of a `hydrate = false` page return, and it does not draw, leaves by no door: the document, the JSON of the props, the answer to a form sent by script, the lines of a navigation, an interceptor's props, the log, `public/`, `borgo dev`, `borgo export`. What an action returns is the answer to who posted | **Fixed.** `server-page-doors.test.ts` |
+| Whoever asks for many cached pages and hangs up holds their own share of the renders and no more; a copy many wait for is made in the share of any of them; an old copy is served while its client is at its share, and that is noted as no failure | **Fixed.** `isr_share_test.go::TestAClientThatLeftManyKeptPagesHoldsItsShareOfTheRendersAndNoMore`, `::TestACopyManyWaitForIsMadeInTheShareOfAnyOfThem`, `::TestAStaleCopyServesWhileItsClientIsAtItsShare` |
+| What is begun for one visitor ends when they hang up, by every door, and is logged and reported nowhere; a call that writes, an action's, a shared copy's go on | **Fixed.** `hang-up.test.ts`, `api-until.test.ts` |
+| How many kept components are drawn for a visitor who has left is bounded, and for one client; past it a component is drawn in its place | **Fixed.** `hang-up.test.ts`, `keep-places.test.ts`, `keep-store.test.tsx`; whose they are is the front's word: `isr_share_test.go::TestTheFrontSaysWhoseAPageRequestIs` |
+| A rule over a page that somebody says to be leaving reads the address of that page, in `middleware.ts` and in a layout's loader, whatever its spelling | **Fixed.** `intercept-left-address.test.ts`, `intercept.test.ts` |
+
+Unproven: all of it was HTTP/1 without TLS. That 64, 24 and 256 are the right numbers for a given machine is not claimed by any test.

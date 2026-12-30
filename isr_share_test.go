@@ -217,3 +217,29 @@ func TestAStaleCopyServesWhileItsClientIsAtItsShare(t *testing.T) {
 		return askFrom(front, context.Background(), greedy, "/news").Header().Get(cacheStateHeader) == "hit"
 	})
 }
+
+// The render service counts by it what goes on when a visitor has left: it is
+// the front's word, whatever the client sends under the name
+func TestTheFrontSaysWhoseAPageRequestIs(t *testing.T) {
+	var rendered http.Header
+	renderer := fakeRenderer(t, &rendered)
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{}, u, testInternalKey, time.Second)
+	for from, want := range map[string]string{"192.0.2.7:9": "192.0.2.7", "[2001:db8:1:2:3::4]:9": ByClient(&http.Request{RemoteAddr: "[2001:db8:1:2:ffff::1]:80"})} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = from
+		r.Header.Set(clientHeader, "somebody else")
+		front.ServeHTTP(httptest.NewRecorder(), r)
+		if got := rendered.Values(clientHeader); len(got) != 1 || got[0] != want {
+			t.Errorf("of %s: %q, want %q", from, got, want)
+		}
+	}
+	if anonymised(func() *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		dropStatedNames(r)
+		return r
+	}()).Header.Get(clientHeader) != "" {
+		t.Error("a shared render says a client")
+	}
+}

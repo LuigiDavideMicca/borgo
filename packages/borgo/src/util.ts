@@ -329,6 +329,18 @@ export const scriptJson = (value: unknown) =>
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029");
 
+// What ends when the visitor of a request hangs up: what is asked for them alone,
+// to be read. Not for the copy everybody is served, which is drawn in one
+// visitor's name for the next ones, and not for a request that writes
+export const visitorSignal = (req: Request): AbortSignal | undefined =>
+  (req.method === "GET" || req.method === "HEAD") && req.headers.get(SHARED_RENDER_HEADER) !== "1" ? req.signal : undefined;
+
+// What such a call fails with, and any other that was given the signal of a
+// request whose client left: the reason bun gives it. It is no error of the
+// app's and there is nobody to answer, so it is not logged and not reported
+export const isHangUp = (error: unknown): boolean =>
+  error instanceof DOMException && error.name === "AbortError" && error.message === "The connection was closed.";
+
 // the api client of one page request: the browser's cookies go to go, so
 // handlers see the session during ssr and actions, and what go sets on the
 // way back is forwarded to the browser AND carried by the next call of the
@@ -349,6 +361,9 @@ export function requestApiClient(
     // a call is sent; what it returns is told when the call is over, answered
     // or not
     sent?: (method: string) => () => void;
+    // what ends the calls that only read: with nobody left to use the answer.
+    // One that writes goes on, whoever left
+    until?: () => AbortSignal | undefined;
   } = {},
 ): ApiClient {
   const headers: Record<string, string> = cookie ? { ...defaults, cookie } : { ...defaults };
@@ -366,10 +381,12 @@ export function requestApiClient(
     retries,
     answered &&
       (async (url, init) => {
-        const over = watched.sent?.(init.method ?? "GET");
+        const method = init.method ?? "GET";
+        const over = watched.sent?.(method);
+        const until = method === "GET" || method === "HEAD" ? watched.until?.() : undefined;
         try {
-          const res = await fetch(url, init);
-          answered(init.method ?? "GET", res);
+          const res = await fetch(url, until ? { ...init, signal: init.signal ? AbortSignal.any([init.signal, until]) : until } : init);
+          answered(method, res);
           return res;
         } finally {
           over?.();
@@ -674,6 +691,8 @@ export const LOCALS_HEADER = "X-Borgo-Locals";
 // api calls a loader or action makes so the api sees that client, not this
 // process (front.go, peerHeader)
 export const PEER_HEADER = "X-Borgo-Peer";
+/** Whose request it is to the front's limits: the address it counts a client by (clientHeader, front.go). */
+export const CLIENT_HEADER = "X-Borgo-Client";
 // the visitor's country as the go front decided it (country.go), restated on
 // the api calls a loader or action makes
 export const COUNTRY_HEADER = "X-Borgo-Country";
@@ -2180,6 +2199,8 @@ export function routeLoaders(wiring: {
             bare: route === serverError,
             // a slot that failed to load is shown as failed, and said here: nothing else would
             onSlotError: (error, slot) => {
+              // (its visitor left, and its calls ended with that: nobody is shown it)
+              if (req.signal.aborted) return;
               noteSlotFailure(req, slot);
               warn(`the slot ${slot} of pages/${route.file} failed to load: ${error instanceof Error ? error.message : String(error)}`);
               reportServerError(error, { request: req });

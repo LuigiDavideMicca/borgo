@@ -122,6 +122,10 @@ What to do: choose by the size of the screen in CSS, or by the `User-Agent` in t
 
 What to do: nothing for borgo's own client, which never asks for them. A script of yours that read a server page's props there asks an api route. And if such a loader returned columns nobody was meant to read, consider them read.
 
+**A loader's `api()` calls end when its visitor hangs up.** In 1.x they ran to their end for nobody. Now those that read (`GET`, `HEAD`) are cancelled, and `r.Context()` of the handler ends. A call that writes is never cancelled, nor is one of an action, of a cached page's render or of a kept component.
+
+What to do: nothing, unless requests share one call - a promise kept in a module and awaited by the loaders of many visitors. It ends with the visitor who began it, for the others too: [keep it](kept-components.md), or make it with a `fetch` of `apiUrl` that has no signal.
+
 **What a page says to the cache is not in the browser's bundle any more**: `tags`, `revalidate`, `languages`, `cacheQuery` and `messages`. One stays where it is used: by the page itself, or by a component, another page or an island that imports it from the page - `import { languages } from "../pages/index"` works as it did. A file of `pages/` that is not a page is not touched.
 
 What says so: the build names each page whose `tags` are still in the bundle since another file imports them, and each page that writes one of the five in a form it cannot take out - `export const { tags } = make()`, `export * from "../lib/cache"`, `tags.push(...)`. These are warnings, and such an app builds and runs as before.

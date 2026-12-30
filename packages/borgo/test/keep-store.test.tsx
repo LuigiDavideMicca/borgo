@@ -407,6 +407,93 @@ describe("time", () => {
     await Bun.sleep(20);
     expect(await visit(<One />)).toBe("<p>two</p>");
   });
+  test("and what it asked the api ends with it", async () => {
+    let left = 0;
+    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) { req.signal.addEventListener("abort", () => left++); await Bun.sleep(3_000); return Response.json("late"); } });
+    try {
+      await expect(open({ fillMs: 50, api: `http://127.0.0.1:${slow.port}` })(<One />)).rejects.toThrow("was not drawn within 0.05 seconds");
+      for (let i = 0; i < 40 && !left; i++) await Bun.sleep(20);
+      expect(left).toBe(1);
+    } finally {
+      void slow.stop(true);
+    }
+  });
+});
+
+// how many run is BORGO_MAX_RENDERS's; who waits, and in whose share, is keep-places.test.ts
+describe("with as many fills as may be under way", () => {
+  const from = (client: string) => ({ user: client, more: { "X-Borgo-Client": client } });
+  test("one more waits a moment, and is then drawn in its place, for its visitor alone and with nothing remembered against it", async () => {
+    const visit = open({ renders: 1 });
+    const release = held();
+    const first = visit(<Row id={1} />, from("ada"));
+    await Bun.sleep(20);
+    const began = Date.now();
+    const second = visit(<><Tagged id={2} /></>, from("bob"));
+    expect(await second).toBe("<p>2</p>");
+    expect(Date.now() - began).toBeGreaterThan(900);
+    release();
+    expect(await first).toBe("<p>1 one</p>");
+    // and is kept the next time
+    await visit(<Row id={2} />, from("bob"));
+    drawn = [];
+    expect(await visit(<Row id={2} />, from("cat"))).toBe("<p>2 one</p>");
+    expect([drawn, lines]).toEqual([[], []]);
+  });
+  test("one that waits is drawn when its turn comes, once for all who wait for it", async () => {
+    const visit = open({ renders: 1 });
+    const release = held();
+    const first = visit(<Row id={1} />, from("ada"));
+    await Bun.sleep(20);
+    const others = ["bob", "cat", "dan"].map((name) => visit(<Row id={2} />, from(name)));
+    await Bun.sleep(20);
+    release();
+    expect([await first, ...(await Promise.all(others))]).toEqual(["<p>1 one</p>", "<p>2 one</p>", "<p>2 one</p>", "<p>2 one</p>"]);
+    expect(drawn).toEqual(["row", "row"]);
+  });
+  test("past the line it is drawn in its place at once", async () => {
+    const visit = open({ renders: 1 });
+    const release = held();
+    const all = [visit(<Row id={1} />, from("ada"))];
+    await Bun.sleep(20);
+    // (one runs and four wait)
+    for (let id = 2; id < 6; id++) all.push(visit(<Row id={id} />, from("ada")));
+    await Bun.sleep(20);
+    const began = Date.now();
+    expect(await visit(<Tagged id={9} />, from("bob"))).toBe("<p>9</p>");
+    expect(Date.now() - began).toBeLessThan(500);
+    release();
+    await Promise.all(all);
+    expect(lines).toEqual([]);
+  });
+  test("an old copy goes on being given, and the next visitor with a place draws the new one", async () => {
+    const visit = open({ renders: 1 });
+    expect(await visit(<Brief />, from("ada"))).toBe("<p>one</p>");
+    const release = held();
+    const other = visit(<Row id={1} />, from("ada"));
+    await Bun.sleep(80);
+    data = "two";
+    drawn = [];
+    expect(await visit(<Brief />, from("bob"))).toBe("<p>one</p>");
+    expect([drawn, lines]).toEqual([[], []]);
+    release();
+    await other;
+    expect(await visit(<Brief />, from("bob"))).toBe("<p>one</p>");
+    await Bun.sleep(40);
+    expect(drawn).toEqual(["brief"]);
+    expect(await visit(<Brief />, from("bob"))).toBe("<p>two</p>");
+  });
+  test("a page kept for everybody waits for none: its render is counted by the front, and it would not be kept without them", async () => {
+    const visit = open({ renders: 1 });
+    const release = held();
+    const first = visit(<Row id={1} />, from("ada"));
+    await Bun.sleep(20);
+    const shared = visit(<><Tagged id={3} /><Tagged id={4} /></>, { shared: true });
+    expect(await Promise.race([shared, Bun.sleep(500).then(() => "it waited")])).toBe("<p>3</p><p>4</p>");
+    expect([sealed.get("X-Borgo-Unkept"), sealed.get("X-Borgo-Kept")]).toEqual([null, expect.any(String)]);
+    release();
+    await first;
+  });
 });
 
 describe("one fill for all who ask", () => {

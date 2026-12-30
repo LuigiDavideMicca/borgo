@@ -116,6 +116,8 @@ import {
   localsFrom,
   countryFrom,
   runAction,
+  isHangUp,
+  visitorSignal,
   runPropsRequest,
   routeLoaders,
   type ActionOptions,
@@ -456,6 +458,8 @@ export function outliveRejections(): void {
   let filled = performance.now();
   let untold = 0;
   process.on("unhandledRejection", (error) => {
+    // (a call nobody waited for, of a visitor who left)
+    if (isHangUp(error)) return;
     const more = Math.floor((performance.now() - filled) / REJECTION_EVERY);
     left = Math.min(REJECTIONS, left + more);
     filled += more * REJECTION_EVERY;
@@ -1057,6 +1061,7 @@ export async function serve({
     };
     return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render), ...(watched ? keeping!.asFill : {}) }, req.headers.get("cookie"), heard, apiRetries, answered, {
       page: pageAddress(req, Boolean(render)),
+      until: () => visitorSignal(req),
       // counted as it leaves and again when it is over: one that was given up
       // on may have been carried out
       ...(scope ? { sent: (method: string) => (method === "GET" || method === "HEAD" ? () => {} : scope.sending()) } : {}),
@@ -1169,6 +1174,10 @@ export async function serve({
     security,
     csrfCookieAttrs,
     runLoader,
+    // a part that was waiting for a call of a visitor who left: no error of anybody's
+    onError: (error) => {
+      if (!isHangUp(error)) console.error(error);
+    },
     compose: composeElement,
     i18n: i18nFor,
     ...(tenanted

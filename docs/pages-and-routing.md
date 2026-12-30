@@ -259,6 +259,14 @@ Loader code is stripped from client bundles at build time, so server-only import
 
 The loader runs on the initial server render *and* on client-side navigations to that page — in the second case the client fetches its result as JSON rather than re-rendering the document. You do not write anything different for the two cases.
 
+### A visitor who hangs up
+
+New in 2.0: a loader that draws for one visitor has nobody to draw for once that visitor has left - a tab closed, a link followed before the page came, a script that hangs up on purpose. Its `api()` calls that read (`GET` and `HEAD`) are cancelled, so the handler's `r.Context()` ends and its query with it, and `request.signal` is aborted: give it to a `fetch` of your own, `fetch(url, { signal: request.signal })`. It is the same for guards, layouts, slots, the data of a client navigation and [live parts](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors). A cancelled call fails with the `AbortError` of that signal; it is answered to nobody, logged nowhere and not told to `onServerError`.
+
+What goes on, whoever left: a call that writes (any other method, in a loader too), everything an action calls, the render of a [cached page](#cached-pages) - it is for the next visitor - and the drawing of a [kept component](kept-components.md).
+
+One thing to know in an app that shares a call between requests - `let rates; const loader = ({ api }) => ({ rates: await (rates ??= api("GET /api/rates")) })`: it is a call of the visitor who began it, and ends with them, for the others too. Use [`keep`](kept-components.md), or a `fetch` of `apiUrl`, which has no signal unless you give it one.
+
 ### A loader can answer instead of returning props
 
 Return a `Response` and rendering is skipped. `redirect(to, status = 303)` makes that an auth guard:
