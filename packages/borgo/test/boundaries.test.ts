@@ -954,7 +954,13 @@ test("the entry a build writes renders the page in the boundary of a hydrated pa
   // where a client module of the page imports borgo-framework, and so may have called onClientError, the handler
   // it set is told, as on a hydrated page - and in dev the overlay after it
   const borgo = boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f, { stopped: "/x/router.ts" });
-  expect(borgo).toContain('registerImageRuntime, reportClientError } from "borgo-framework/internal";');
+  expect(borgo).toContain('import { registerCsrf, reportClientError } from "borgo-framework/internal";');
+  // what images.ts turned on is registered as a hydrated page has it, and what it did not is not in the entry
+  expect(borgo).not.toContain("images-runtime");
+  const pictures = (remote: boolean) => boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f, { images: { runtime: true, remote } });
+  expect(pictures(false)).toContain("registerImageRuntime(imagesRuntime);");
+  expect(pictures(false)).not.toContain("registerImageRemote");
+  expect(pictures(true)).toMatch(/registerImageRuntime\(imagesRuntime\);\nregisterImageRemote\(imagesRuntime\);/);
   expect(borgo).toContain("boot([], wrapBoundary, makeRouteBoundary, (e, i) => void (reportClientError(e, i)));");
   expect(boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f, { stopped: "/x/router.ts", devReport: "/x/dev-report.ts" })).toContain("boot([], wrapBoundary, makeRouteBoundary, (e, i) => void (reportClientError(e, i), window.__BORGO_DEV__ && reportBoundaryError(e, i)));");
   expect(boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f)).not.toContain("reportClientError");

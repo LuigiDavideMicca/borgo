@@ -342,7 +342,9 @@ export const ELEMENTS = /^[ \t]*\/\/ <elements>\n[^]*?^[ \t]*\/\/ <\/elements>\n
 // (makeRouteBoundary), whose notice stands for an error no error boundary of the app caught. `devReport`: the
 // file of dev-report.ts, under borgo dev - that error is shown in the overlay, and one nothing caught as on a
 // hydrated page. (By their files, as the client modules are: the same modules the app's own imports reach)
-export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; islands?: boolean; elements?: boolean; stopped?: string; devReport?: string; navigation?: boolean } = {}): string {
+export type EntryImages = { runtime: boolean; remote: boolean };
+
+export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; images?: EntryImages; islands?: boolean; elements?: boolean; stopped?: string; devReport?: string; navigation?: boolean } = {}): string {
   if (options.islands === false && !runtime.includes(ISLANDS_ASK)) throw new Error(`boundary-runtime.js no longer asks for the islands shown later as boundaries.ts names it (${ISLANDS_ASK})`);
   const of = options.navigation ? runtime : runtime.replace(NAVIGATION, "");
   const asked = options.islands === false ? of.replace(ISLANDS_ASK, () => "") : of;
@@ -364,10 +366,11 @@ export function boundaryEntrySource(page: PageBoundaries, runtime: string, speci
         // (Fragment and useSyncExternalStore are the runtime's own imports, above)
         'import { createContext, useContext } from "react";',
         'import { preload } from "react-dom";',
-        `import { ${options.theme ? "configureTheme, " : ""}${options.navigation ? "csrfRuntime, " : ""}registerCsrf, registerImageRuntime${options.stopped ? ", reportClientError" : ""} } from "borgo-framework/internal";`,
+        `import { ${options.theme ? "configureTheme, " : ""}${options.navigation ? "csrfRuntime, " : ""}registerCsrf${options.images?.runtime ? ", registerImageRuntime" : ""}${options.images?.remote ? ", registerImageRemote" : ""}${options.stopped ? ", reportClientError" : ""} } from "borgo-framework/internal";`,
         `import { ${options.navigation ? "tellPage, " : ""}wrapBoundary } from "borgo-framework/boundary";`,
-        'import { imagesRuntime } from "./images-runtime.gen";',
-        "registerImageRuntime(imagesRuntime);",
+        // (what images.ts turned on, as the entry of a hydrated page has it, and nothing of what it did not)
+        ...(options.images?.runtime ? ['import { imagesRuntime } from "./images-runtime.gen";', "registerImageRuntime(imagesRuntime);"] : []),
+        ...(options.images?.remote ? ["registerImageRemote(imagesRuntime);"] : []),
         // (once in a tab: contexts made again by the entry of another page would take the state of what a layout keeps)
         `${options.navigation ? "csrfRuntime() || " : ""}registerCsrf({ createElement: h, createContext, useContext, useSyncExternalStore, Fragment, preload });`,
         ...(options.theme ? [`configureTheme(${options.theme});`] : []),

@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BoundaryBuildError, boundaryEntryName, boundaryEntrySource, classifyPages, serverManifestSource, type Classified, type ParseSync } from "./boundaries";
+import { BoundaryBuildError, boundaryEntryName, boundaryEntrySource, classifyPages, serverManifestSource, type Classified, type EntryImages, type ParseSync } from "./boundaries";
 
 const MANIFEST = "boundaries.gen.ts";
 const INDEX = "boundaries.json";
@@ -33,7 +33,7 @@ export type BoundaryPlan = {
 // entries are one on every system (navigation-build.ts). `runtime`: one entry more, of no page and under no name (""): what
 // a tab that began with a hydrated page draws a server page with. `places`: the pages where another may be shown over them
 // (navigation-place.ts): one client component more, which no module of theirs imports
-export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean; ordered?: boolean; runtime?: boolean; places?: readonly string[] } = {}): Promise<BoundaryPlan> {
+export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; images?: EntryImages; dev?: boolean; islands?: boolean; ordered?: boolean; runtime?: boolean; places?: readonly string[] } = {}): Promise<BoundaryPlan> {
   forgetBoundaries(genDir);
   let parse: ParseSync;
   try {
@@ -83,7 +83,7 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
   const taken = new Set<string>();
   for (const file of Object.keys(classified.pages).sort()) {
     const name = boundaryEntryName(file, taken);
-    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), navigation: options.ordered, ...(options.dev ? { devReport: own("./dev-report.ts") } : {}) }));
+    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, images: options.images, islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), navigation: options.ordered, ...(options.dev ? { devReport: own("./dev-report.ts") } : {}) }));
     entries.set(file, `${genDir}/${name}.tsx`);
   }
   if (options.runtime) {

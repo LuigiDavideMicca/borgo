@@ -1971,7 +1971,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     }
   }
 
-  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
+  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, runtimeImages: !!imagesForPages, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
 }
 
 // packages.ts as the last generateManifest of this process read it: what the
@@ -2953,13 +2953,13 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const clientConfig = await readClientConfig();
   // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)
   const compiler = existsSync("react-compiler.json") ? await (await import("./react-compiler")).openReactCompiler({ dev, warn: (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`) }) : null;
-  const { hasIslands, hydratedPages, pwa, theme, slots, remoteImages, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
+  const { hasIslands, hydratedPages, pwa, theme, slots, runtimeImages, remoteImages, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
   const drawnAlone = [...serverPages, ...[...new Set(overs.map((one) => one.file))].map((file) => ({ file, layouts: [], roots: [`pages/${file}`] }))];
   if (islandScopeBuild()) {
-    boundaries = await planBoundaries(process.cwd(), genDir, drawnAlone, { theme: themeClient, dev, islands: hasIslands || adapterIslands.length > 0, ordered: navigationBuild(dev), runtime: navigationBuild(dev) && (hydratedPages || hasIslands), places: serverPages.filter((page) => overs.some((one) => page.layouts.includes(one.layout))).map((page) => page.file) });
+    boundaries = await planBoundaries(process.cwd(), genDir, drawnAlone, { theme: themeClient, images: { runtime: runtimeImages, remote: remoteImages }, dev, islands: hasIslands || adapterIslands.length > 0, ordered: navigationBuild(dev), runtime: navigationBuild(dev) && (hydratedPages || hasIslands), places: serverPages.filter((page) => overs.some((one) => page.layouts.includes(one.layout))).map((page) => page.file) });
     for (const warning of boundaries.classified.warnings) console.warn(`  ${c.terracotta(g.change)} ${warning}`);
     // the islands' entry, now that it is known whether a page has boundaries: an island among their server children
     // may be shown after the entry ran (boundaries.ts, islandsShownLater)
