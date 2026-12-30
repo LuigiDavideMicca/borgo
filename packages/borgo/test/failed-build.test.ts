@@ -112,14 +112,21 @@ describe.skipIf(!hasReact)("after a build stopped halfway", () => {
         expect(run("await buildAssets(false);")).toBe(0);
         // precache.json is written over by every build, under the one name
         const files = () => readdirSync(join(dir, "public/assets")).filter((f) => !f.startsWith("precache.json")).sort();
-        const good = files();
-        page("two");
+        let good = files();
         // the app adds a file of its own meanwhile
-        const stopped = run(
+        const stop = () => run(
           `const fs = await import("node:fs"); const had = fs.readdirSync("public/assets");` +
             `setInterval(() => { const now = fs.readdirSync("public/assets"); if (!(${reached})) return; fs.writeFileSync("public/assets/mine.js", ""); process.exit(130); }, 1);` +
             `await buildAssets(false); process.exit(0);`,
         );
+        // a busy machine may finish the build between two looks: that one was
+        // not stopped, and the next is
+        let stopped = 0;
+        for (let i = 0; stopped === 0 && i < 8; i++) {
+          page(`two ${i}`);
+          stopped = stop();
+          if (stopped === 0) good = files();
+        }
         expect(stopped).toBe(130);
         expect(files()).toEqual([...good, "mine.js"].sort());
         page("three");
