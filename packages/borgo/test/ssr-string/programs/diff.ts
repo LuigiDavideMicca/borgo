@@ -13,8 +13,13 @@ let transformed: Mod;
 let lazy: Mod;
 let strict: Mod;
 let share: unknown;
-const fizz = async (el: unknown, opts: any) => new Response(await renderToReadableStream(el as never, opts)).text();
-const ours = async (el: unknown, opts: any) => collect(renderToHtml(el, opts));
+// (the stacks React's development build writes are of whoever called the component: engine-dev.test.ts)
+const still = (html: string) => html.replace(/ data-c?stck="[^"]*"/g, "").replace(/(,"Switched to (?:[^"\\]|\\.)*")(?:,"(?:[^"\\]|\\.)*")+\)<\/script>/g, "$1)</script>");
+const fizz = async (el: unknown, opts: any) => still(await new Response(await renderToReadableStream(el as never, opts)).text());
+const ours = async (el: unknown, opts: any) => {
+  const { html, sync } = await collect(renderToHtml(el, opts));
+  return { html: still(html), sync };
+};
 const shellOf = (html: string) => html.split('<div hidden id="S:')[0];
 const firstDiff = (a: string, b: string) => {
   let i = 0;
@@ -96,7 +101,7 @@ const out: any = { cases: cases.length, expectedFallbacks: cases.filter((c) => c
         if (c.expect === "fallback") {
           // through the wrapper: react-dom/server must be able to render the transformed tree
           if (!fErr) {
-            const t = await new Response(await ssr(ct.el(), mk(errsT), "t:" + label)).text();
+            const t = still(await new Response(await ssr(ct.el(), mk(errsT), "t:" + label)).text());
             if (t !== f) wrong.push(`${label}: the fallback of the transformed tree differs from react-dom/server`);
           }
         } else {

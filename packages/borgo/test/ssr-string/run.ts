@@ -2,14 +2,14 @@
 // react picks its build from NODE_ENV when it is first loaded, `bun test` runs every file in one process
 // with NODE_ENV=test, and the development build writes other bytes (data-msg on a failed boundary) and
 // warns on half the corpus. So each comparison is a program under ./programs, run here in a process of its
-// own with NODE_ENV=production; it prints one RESULT line and the test file asserts on it.
+// own with NODE_ENV=production, or with what `env` says (borgo dev draws beside the development build); it prints one RESULT line and the test file asserts on it.
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export async function program(name: string, args: string[] = [], env: Record<string, string> = {}, timeoutMs = 240_000): Promise<any> {
   const file = fileURLToPath(new URL(`./programs/${name}`, import.meta.url));
   const proc = Bun.spawn([process.execPath, existsSync(file + ".tsx") ? file + ".tsx" : file + ".ts", ...args], {
-    env: { ...process.env, ...env, NODE_ENV: "production" },
+    env: { ...process.env, NODE_ENV: "production", ...env },
     windowsHide: true,
     stdout: "pipe",
     stderr: "pipe",
