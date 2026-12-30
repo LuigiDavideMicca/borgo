@@ -1,7 +1,8 @@
-// What ends when a visitor hangs up, and what goes on. A loader that draws for
-// one visitor has nobody to draw for: its calls to the api end, and the signal of
-// its request says so. What is drawn for everybody, and whatever writes, goes on.
-// And what goes on has a bound: the fills of kept components (keep-places.test.ts).
+// What a visitor who hangs up leaves running. Nothing of it is cancelled: a call to
+// the api may be somebody else's as well, by a promise the app keeps in a module. It
+// is counted instead (src/visits.ts), and so are the fills of kept components
+// (src/keep-places.ts): a client waits for what it left, and nobody else does.
+// `request.signal` says who left, to whoever hands it on.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -75,6 +76,12 @@ func slow(w http.ResponseWriter, r *http.Request) {
 //borgo:route POST /api/write/{id}
 func write(w http.ResponseWriter, r *http.Request) { work(w, r, r.PathValue("id")) }
 
+//borgo:route GET /api/stuck
+func stuck(w http.ResponseWriter, r *http.Request) {
+	on("stuck", func(c *Count) { c.Began++ })
+	<-r.Context().Done()
+}
+
 //borgo:route GET /api/count/{id}
 func count(w http.ResponseWriter, r *http.Request) {
 	var said Count
@@ -82,7 +89,16 @@ func count(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, said)
 }
 `,
+  "lib/memo.ts": `const asked: Record<string, Promise<unknown>> = {};
+// asked once for everybody, as a menu or a site's settings are
+export const memo = (api: any, id: string) => (asked[id] ??= ${slow("id")});
+const fetched: Record<string, Promise<unknown>> = {};
+// the same mistake with a signal of one's own handing on: it is the app's, and is said
+export const handed = (id: string, url: string, signal: AbortSignal) => (fetched[id] ??= fetch(url, { signal, headers: { "X-Borgo-Internal": process.env.BORGO_INTERNAL_KEY! } }).then((res) => res.json()));
+`,
   "lib/parts.tsx": `import { keep, live } from "borgo-framework/keep";
+import { memo } from "./memo";
+export const MemoPart = live("memo-part", { fallback: <em>wait</em> }, async (_: object, { api }) => <b>part {await memo(api, "memolive") as string}</b>);
 export const Kept = keep("kept", { revalidate: 60 }, async ({ id }: { id: string }, { api }) => <b>kept {await ${slow("id")}}</b>);
 export const Quick = keep("quick", { revalidate: 60 }, ({ id }: { id: string }) => <b>quick {id}</b>);
 export const Part = live("part", { fallback: <em>wait</em> }, async (_: object, { api }) => <b>part {await ${slow('"part"')}}</b>);
@@ -105,6 +121,25 @@ export const loader = ({ api }: any) => ({ word: ${slow('"late"')} });
 const Word = ({ word }: any) => <b>{use(word) as string}</b>;
 export default ({ word }: any) => <main>shell<Suspense fallback="wait"><Word word={word} /></Suspense></main>;
 `,
+  "pages/memo/[id].tsx": `import { memo } from "../../lib/memo";\n${SERVER}export const loader = async ({ api, params }: any) => ({ word: await memo(api, params.id) });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/memolate.tsx": `import { Suspense, use } from "react";
+import { memo } from "../lib/memo";
+export const hydrate = false;
+export const loader = ({ api }: any) => ({ word: memo(api, "memolate") });
+const Word = ({ word }: any) => <b>{use(word) as string}</b>;
+export default ({ word }: any) => <main>shell<Suspense fallback="wait"><Word word={word} /></Suspense></main>;
+`,
+  "pages/memolive.tsx": `import { MemoPart } from "../lib/parts";\n${SERVER}export const revalidate = 60;\nexport default () => <main>top<MemoPart /></main>;\n`,
+  "pages/signal/[id].tsx": `${SERVER}export const loader = async ({ apiUrl, request, params }: any) => ({ word: await (await fetch(apiUrl + "/slow/" + params.id, { signal: request.signal, headers: { "X-Borgo-Internal": process.env.BORGO_INTERNAL_KEY! } })).json() });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/handed/[id].tsx": `import { Suspense, use } from "react";
+import { handed } from "../../lib/memo";
+export const hydrate = false;
+export const loader = ({ apiUrl, request, params }: any) => ({ word: handed(params.id, apiUrl + "/slow/" + params.id, request.signal) });
+const Word = ({ word }: any) => <b>{use(word) as string}</b>;
+export default ({ word }: any) => <main>shell<Suspense fallback="wait"><Word word={word} /></Suspense></main>;
+`,
+  "pages/stuck/[id].tsx": `${SERVER}export const loader = async ({ api, params }: any) => ({ word: await api("GET /api/stuck") });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
+  "pages/then.tsx": `${SERVER}export const loader = async ({ api }: any) => { await ${slow('"first"')}; return { word: await api("POST /api/write/{id}", { params: { id: "second" } }) }; };\nexport default ({ word }: any) => <main>{word}</main>;\n`,
   "pages/slots/_layout.tsx": "export default ({ children, side }: any) => <section>{children}{side}</section>;\n",
   "pages/slots/(@side)/default.tsx": `export const loader = async ({ api }: any) => ({ word: await ${slow('"slot"')} });\nexport default ({ word }: any) => <aside>{word}</aside>;\n`,
   "pages/slots/index.tsx": "export default () => <main>slots</main>;\n",
@@ -153,26 +188,33 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
   // (what the pages here say, and who draws /late, which is said once whoever asks for it)
   const quiet = (lines: string) => lines.split("\n").filter((line) => line.trim() && !line.startsWith("SIGNAL ") && !line.includes("BORGO_E4202"));
 
-  test("the calls of its loaders end, by every door, with nothing logged and nothing reported", async () => {
-    const nav = { headers: { "X-Borgo-Nav": "1" } };
+  const nav = { headers: { "X-Borgo-Nav": "1" } };
+  const navOf = (path: string) => `${path}?__borgo=nav&__borgo_build=${build}`;
+
+  test("nothing it asked the api is cancelled, by any door, and nothing is logged or reported", async () => {
     for (const [path, id, how] of [
       ["/mine/doc", "doc"],
       ["/mine/props?__borgo=props", "props"],
       ["/server/sdoc", "sdoc"],
-      [`/server/nav?__borgo=nav&__borgo_build=${build}`, "nav", nav],
+      [navOf("/server/nav"), "nav", nav],
       ["/late", "late"],
       ["/slots", "slot"],
       ["/guarded", "guard"],
+      ["/writes", "writes"],
+      ["/writes", "action", { method: "POST", body: "a=b" }],
     ] as [string, string, Parameters<typeof ask>[1]?][]) {
       const said = await leavesDuring(path, id, how);
-      await until(`the end of the call of ${path}`, async () => (await count(id)).left === 1);
-      await Bun.sleep(150);
-      expect({ path, count: await count(id), said: quiet(said()) }).toMatchObject({ path, count: { ended: 0, now: 0 }, said: [] });
+      await until(`the end of the call of ${path}`, async () => (await count(id)).ended === 1);
+      expect({ path, count: await count(id), said: quiet(said()) }).toMatchObject({ path, count: { began: 1, left: 0 }, said: [] });
     }
-    // the ones nobody waited for ended too
-    expect(await count("alone")).toMatchObject({ began: 2, ended: 0, left: 2 });
+    // the signal is the visitor's all the same
     expect(at.said).toContain("SIGNAL doc");
     expect(at.said).toContain("SIGNAL props");
+  });
+
+  test("a loader that reads and then writes does both", async () => {
+    await leavesDuring("/then", "first");
+    await until("the write", async () => (await count("second")).ended === 1);
   });
 
   test("who stays is answered, and the signal says nothing after", async () => {
@@ -182,27 +224,45 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
     expect(at.said).not.toContain("SIGNAL stays");
   });
 
-  test("a call that writes goes on, and so do those of an action", async () => {
-    const loader = await leavesDuring("/writes", "writes");
-    const action = await leavesDuring("/writes", "action", { method: "POST", body: "a=b" });
-    await until("the end of both", async () => (await count("writes")).ended >= 1 && (await count("action")).ended === 1);
-    expect([await count("writes"), await count("action")]).toMatchObject([{ left: 0 }, { left: 0 }]);
-    expect(quiet(loader() + action())).toEqual([]);
+  test("a promise the app keeps for everybody is good for everybody, whoever began it left: a document, a navigation, a streamed part, a live part", async () => {
+    // (the page of the live part is kept first: its part alone is then asked for)
+    const doors: [string, string, Parameters<typeof ask>[1]?][] = [
+      ["/memo/memodoc", "memodoc"],
+      [navOf("/memo/memonav"), "memonav", nav],
+      ["/memolate", "memolate"],
+      ["/memolive", "memolive"],
+    ];
+    for (const [path, id, how] of doors) {
+      await leavesDuring(path, id, how);
+      // one who comes while it is under way, and one who comes after
+      for (const when of ["during", "after"]) {
+        const { status, text } = await at.get(path, "", how);
+        expect({ path, when, status, done: text.includes(`done ${id}`) }).toEqual({ path, when, status: 200, done: true });
+      }
+      expect(await count(id)).toMatchObject({ began: 1, ended: 1, left: 0 });
+    }
   });
 
-  test("the copy everybody is served is drawn to its end; its live part is one visitor's, and ends", async () => {
+  test("a fetch of the app's that is given the signal ends, and that is no error; in the page of who stayed it is one, and is said", async () => {
+    let said = await leavesDuring("/signal/own", "own");
+    await until("the end of it", async () => (await count("own")).left === 1);
+    await Bun.sleep(150);
+    expect(quiet(said())).toEqual([]);
+    // begun with one visitor's signal and kept for the next: that is the app's own, and must be seen
+    said = await leavesDuring("/handed/kept", "kept");
+    await until("the end of that", async () => (await count("kept")).left === 1);
+    await Bun.sleep(150);
+    expect(quiet(said())).toEqual([]);
+    const { text } = await at.get("/handed/kept");
+    expect(text).toContain("shell");
+    expect(text).not.toContain("done kept");
+    expect(quiet(said()).join("\n")).toContain("The connection was closed.");
+  });
+
+  test("the copy everybody is served is drawn to its end", async () => {
     await leavesDuring("/shared", "shared");
     await until("the end of the render", async () => (await count("shared")).ended === 1);
     expect(await count("shared")).toMatchObject({ began: 1, left: 0 });
-    // (the copy is there: only the part is asked for)
-    const before = await count("part");
-    const said = at.said.length;
-    const hangUp = ask("/shared");
-    await until("the call of the part", async () => (await count("part")).began > before.began);
-    hangUp();
-    await until("the end of the call of the part", async () => (await count("part")).left > before.left);
-    expect(await count("shared")).toMatchObject({ began: 1 });
-    expect(quiet(at.said.slice(said))).toEqual([]);
   });
 
   test("a kept component goes on for the next visitor, who finds the copy", async () => {
@@ -228,6 +288,47 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
     // and the places are free again
     const again = await at.get("/kept/after", "", { headers: { "X-Forwarded-For": "198.51.100.1" } });
     expect(again.text).toContain("done after");
+  });
+
+  test("so are the loaders: the calls of one client that left hundreds are never more than its share, and another is answered at once", async () => {
+    const one = { headers: { "X-Forwarded-For": "198.51.100.3" } };
+    const leaves = Array.from({ length: 300 }, async (_, i) => {
+      const hangUp = ask(`/server/left-${i}`, one);
+      await Bun.sleep(150 + (i % 5) * 40);
+      hangUp();
+    });
+    let slowest = 0;
+    for (const end = Date.now() + 2_500; Date.now() < end; await Bun.sleep(50)) {
+      const began = Date.now();
+      const { status } = await at.get("/quick/meanwhile", "", { headers: { "X-Forwarded-For": "198.51.100.4" } });
+      expect(status).toBe(200);
+      slowest = Math.max(slowest, Date.now() - began);
+    }
+    await Promise.all(leaves);
+    await until("the end of them", async () => (await count("left")).now === 0);
+    const said = await count("left");
+    expect(said.most).toBeGreaterThan(12);
+    expect(said.most).toBeLessThanOrEqual(24);
+    expect(said.left).toBe(0);
+    expect(slowest).toBeLessThan(800);
+    expect((await at.get("/quick/after", "", one)).status).toBe(200);
+  });
+
+  test("a call that never ends holds its place for the time the front waits for an answer, and no longer", async () => {
+    const other = await app.serve({ BORGO_TRUSTED_PROXIES: "127.0.0.1", BORGO_MAX_RENDERS: "2", BORGO_RENDER_TIMEOUT: "3s" });
+    const from = (who: string) => ({ headers: { "X-Forwarded-For": who } });
+    const socket = connect(other.port, "127.0.0.1", () => socket.write("GET /stuck/x HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 198.51.100.5\r\n\r\n"));
+    socket.on("error", () => {});
+    for (const end = Date.now() + 8_000; JSON.parse((await other.get("/api/count/stuck")).text).began === 0; await Bun.sleep(20)) if (Date.now() > end) throw new Error("never asked");
+    socket.destroy();
+    await Bun.sleep(50);
+    // its client has one place of the two, and it is taken; the other place is anybody's
+    const busy = await other.get("/", "", from("198.51.100.5"));
+    expect([busy.status, busy.headers.get("retry-after")]).toEqual([503, "1"]);
+    expect((await other.get("/", "", from("198.51.100.6"))).status).toBe(200);
+    await Bun.sleep(2_500);
+    expect((await other.get("/", "", from("198.51.100.5"))).status).toBe(200);
+    await other.stop();
   });
 
   test("a page of more kept components than there are places is drawn whole", async () => {

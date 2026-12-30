@@ -81,6 +81,7 @@ import { devAudience, devCaller, devToken } from "./dev-errors";
 import type { HandedPage } from "./drawing-handover";
 import type { PageDrawings, SecondDrawings, SecondPage } from "./second-drawing";
 import type { DevGraph } from "./dev-graph";
+import { goDuration, Visits, type Visit } from "./visits";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
@@ -117,7 +118,8 @@ import {
   countryFrom,
   runAction,
   isHangUp,
-  visitorSignal,
+  envInt,
+  CLIENT_HEADER,
   runPropsRequest,
   routeLoaders,
   type ActionOptions,
@@ -461,8 +463,6 @@ export function outliveRejections(): void {
   let filled = performance.now();
   let untold = 0;
   process.on("unhandledRejection", (error) => {
-    // (a call nobody waited for, of a visitor who left)
-    if (isHangUp(error)) return;
     const more = Math.floor((performance.now() - filled) / REJECTION_EVERY);
     left = Math.min(REJECTIONS, left + more);
     filled += more * REJECTION_EVERY;
@@ -1062,13 +1062,28 @@ export async function serve({
         if (req.headers.get(STRICT_RENDER_HEADER) === "1") console.error(`  ${c.red(g.err)} ${new URL(req.url).pathname}: ${method} ${new URL(res.url || api).pathname}, which it calls, asks for a permission`);
       }
     };
-    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render), ...(watched ? keeping!.asFill : {}) }, req.headers.get("cookie"), heard, apiRetries, answered, {
+    const client = requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render), ...(watched ? keeping!.asFill : {}) }, req.headers.get("cookie"), heard, apiRetries, answered, {
       page: pageAddress(req, Boolean(render)),
-      until: () => visitorSignal(req),
       // counted as it leaves and again when it is over: one that was given up
       // on may have been carried out
       ...(scope ? { sent: (method: string) => (method === "GET" || method === "HEAD" ? () => {} : scope.sending()) } : {}),
     });
+    const visit = visitOf.get(req);
+    if (!visit) return client;
+    return ((route: string, options?: object) => {
+      visit.begun();
+      return (client as (route: string, options?: object) => Promise<unknown>)(route, options).finally(() => visit.ended());
+    }) as typeof client;
+  };
+  // What a visitor who hangs up leaves running has a bound (visits.ts), where
+  // a front counts the requests: by the client it names. Not the copy everybody
+  // is served, which the front counts to its end
+  const most = render ? (envInt("BORGO_MAX_RENDERS", process.env.BORGO_MAX_RENDERS, "64") ?? 64) : 0;
+  const visits = most ? new Visits(most, goDuration(process.env.BORGO_RENDER_TIMEOUT) ?? undefined) : null;
+  const visitOf = new WeakMap<Request, Visit>();
+  const enter = (req: Request): Visit | Promise<Visit | null> | undefined => {
+    const client = visits && req.headers.get(SHARED_RENDER_HEADER) !== "1" && req.headers.get(CLIENT_HEADER);
+    return client ? visits!.enter(client) : undefined;
   };
 
   // the app's own Response: its body may be a stream that asks as it runs
@@ -1096,6 +1111,10 @@ export async function serve({
     sharedRead: (req) => (keeping?.watches ? (what) => keeping.read(req, what) : null),
     sharedSession: (req) => void sessionInCopy.add(req),
     told: (req) => navigation?.told(req) ?? req,
+    partOf: (own, req) => {
+      const visit = visitOf.get(req);
+      if (visit) visitOf.set(own, visit);
+    },
     permissionsFor,
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
@@ -1177,10 +1196,6 @@ export async function serve({
     security,
     csrfCookieAttrs,
     runLoader,
-    // a part that was waiting for a call of a visitor who left: no error of anybody's
-    onError: (error) => {
-      if (!isHangUp(error)) console.error(error);
-    },
     compose: composeElement,
     i18n: i18nFor,
     ...(tenanted
@@ -1317,18 +1332,15 @@ export async function serve({
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
         ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
-        ...(failed || scope
-          ? {
-              onError: (error: unknown) => {
-                scope?.broke(error);
-                // that one is in the log already, with its reason
-                if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
-                if (!failed) return;
-                failed.errored = true;
-                reportServerError(error, { request: req });
-              },
-            }
-          : {}),
+        onError: (error: unknown) => {
+          if (isHangUp(req, error)) return;
+          scope?.broke(error);
+          // that one is in the log already, with its reason
+          if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
+          if (!failed) return;
+          failed.errored = true;
+          reportServerError(error, { request: req });
+        },
         ...(shared && keeping?.watches && route.module.hydrate === false ? { ending: keeping.ending } : {}),
         renderToStream: async (element, init) => {
           // (never of an action's answer, nor of a copy somebody keeps)
@@ -1459,6 +1471,7 @@ export async function serve({
         entries: clientEntries,
         redact: (route) => (text) => redactLocalPathText(text, pathNeedles, () => noteLeak(`pages/${route.file}`, "rendered into its answer to a navigation")),
         onError: (req, error) => {
+          if (isHangUp(req, error)) return;
           asker()?.broke(error);
           if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
         },
@@ -2034,6 +2047,17 @@ export async function serve({
         });
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
+      let visit = enter(req);
+      if (visit instanceof Promise) {
+        visit = (await visit) ?? undefined;
+        // as the front says it, where it has no place (rendersBusy, limits.go)
+        if (!visit) return secure(new Response("the server is rendering as many pages as it can; retry in a moment\n", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "Retry-After": "1" } }));
+        if (req.signal.aborted) {
+          visit.ended();
+          return new Response(null, { status: 499 });
+        }
+      }
+      if (visit) visitOf.set(req, visit);
       let response: Response;
       // what an action wrote before the page it ends in could not be drawn
       let written: string[] = [];
@@ -2097,6 +2121,8 @@ export async function serve({
           }
           for (const line of written) response.headers.append("Set-Cookie", line);
         }
+      } finally {
+        visit?.ended();
       }
       // the mark is this process's own word to itself: whatever still carries
       // it here - the error page's loader saying notFound(), an answer passed

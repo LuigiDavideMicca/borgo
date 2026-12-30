@@ -330,17 +330,12 @@ export const scriptJson = (value: unknown) =>
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029");
 
-// What ends when the visitor of a request hangs up: what is asked for them alone,
-// to be read. Not for the copy everybody is served, which is drawn in one
-// visitor's name for the next ones, and not for a request that writes
-export const visitorSignal = (req: Request): AbortSignal | undefined =>
-  (req.method === "GET" || req.method === "HEAD") && req.headers.get(SHARED_RENDER_HEADER) !== "1" ? req.signal : undefined;
-
-// What such a call fails with, and any other that was given the signal of a
-// request whose client left: the reason bun gives it. It is no error of the
-// app's and there is nobody to answer, so it is not logged and not reported
-export const isHangUp = (error: unknown): boolean =>
-  error instanceof DOMException && error.name === "AbortError" && error.message === "The connection was closed.";
+// What a request that was given up on fails with where the app handed its signal
+// on - fetch(url, { signal: request.signal }): the reason of that very signal, for
+// the request that is answered and no other. Nobody is there to be answered and
+// nothing went wrong. The same error in the request of somebody who stayed, who
+// waited for what another began, is an error like any other
+export const isHangUp = (req: Request, error: unknown): boolean => req.signal.aborted && error !== undefined && error === req.signal.reason;
 
 // the api client of one page request: the browser's cookies go to go, so
 // handlers see the session during ssr and actions, and what go sets on the
@@ -362,9 +357,6 @@ export function requestApiClient(
     // a call is sent; what it returns is told when the call is over, answered
     // or not
     sent?: (method: string) => () => void;
-    // what ends the calls that only read: with nobody left to use the answer.
-    // One that writes goes on, whoever left
-    until?: () => AbortSignal | undefined;
   } = {},
 ): ApiClient {
   const headers: Record<string, string> = cookie ? { ...defaults, cookie } : { ...defaults };
@@ -382,12 +374,10 @@ export function requestApiClient(
     retries,
     answered &&
       (async (url, init) => {
-        const method = init.method ?? "GET";
-        const over = watched.sent?.(method);
-        const until = method === "GET" || method === "HEAD" ? watched.until?.() : undefined;
+        const over = watched.sent?.(init.method ?? "GET");
         try {
-          const res = await fetch(url, until ? { ...init, signal: init.signal ? AbortSignal.any([init.signal, until]) : until } : init);
-          answered(method, res);
+          const res = await fetch(url, init);
+          answered(init.method ?? "GET", res);
           return res;
         } finally {
           over?.();
@@ -2106,6 +2096,8 @@ export function routeLoaders(wiring: {
   sharedSession?: (req: Request) => void;
   // the request as the page is told of it: a navigation by data asks for the page's own address (navigation-server.ts)
   told?: (req: Request) => Request;
+  // a request made here for work that is part of another: what it calls is counted with that one (visits.ts)
+  partOf?: (own: Request, req: Request) => void;
   // what the request may ask of borgo-framework/permissions
   permissionsFor?: (req: Request) => GivenPermissions;
   // whether the request draws the copy of a page whose guards run for each visitor before it is sent
@@ -2128,6 +2120,7 @@ export function routeLoaders(wiring: {
     params: RouteParamValues,
     onSetCookie?: (cookies: string[]) => void,
   ): LoaderContext<RouteParamValues> => {
+    if (asked !== req) wiring.partOf?.(asked, req);
     const lang = languageFor?.(req, route);
     const country = countryFor?.(req) ?? "";
     const theme = themeFor?.(req);
@@ -2211,8 +2204,7 @@ export function routeLoaders(wiring: {
             bare: route === serverError,
             // a slot that failed to load is shown as failed, and said here: nothing else would
             onSlotError: (error, slot) => {
-              // (its visitor left, and its calls ended with that: nobody is shown it)
-              if (req.signal.aborted) return;
+              if (isHangUp(req, error)) return;
               noteSlotFailure(req, slot);
               warn(`the slot ${slot} of pages/${route.file} failed to load: ${error instanceof Error ? error.message : String(error)}`);
               reportServerError(error, { request: req });

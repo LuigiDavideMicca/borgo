@@ -150,8 +150,8 @@ With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-with
 | Memory of kept components | 32 MiB in each render process, `BORGO_KEEP_BYTES` |
 | Memory of kept pages, with their live parts | `BORGO_CACHE_BYTES`, as any [cached page](pages-and-routing.md#cached-pages) |
 | One kept component | 1 MiB |
-| Kept components drawn for their copy at once, in each render process | as many as `BORGO_MAX_RENDERS`, 64; one client's share of them is a quarter and eight more, 24. One more waits its turn for up to a second, in a line of four for each place (256, and 72 of one client); past the line or the second it is drawn in its place, as if it were not kept, for that visitor, and ends if they leave. An old copy whose turn does not come goes on being given. Those of a page kept for everybody are not counted here: its render is, by the front |
-| How long a kept component may take to be drawn | 30 s; its calls to the api that read are then cancelled |
+| Kept components drawn for their copy at once, in each render process | as many as `BORGO_MAX_RENDERS`, 64; one client's share of them is a quarter and eight more, 24. One more waits its turn for up to a second, in a line of four for each place (256, and 72 of one client); past the line or the second it is drawn in its place, as if it were not kept, for that visitor, and counted with the rest of their page. An old copy whose turn does not come goes on being given. Those of a page kept for everybody are not counted here: its render is, by the front |
+| How long a kept component may take to be drawn | 30 s; whoever waits is told that it failed, and its place is free |
 | How long a page waits for its parts in place | 100 ms in all; behind a guard, from its answer |
 | Renders that live parts may hold at once | three in four of `BORGO_MAX_RENDERS`, and one at least; one client holds no more of them than its share of all renders. With none free the page is shown with its fallbacks. A guard is asked in a place like any page's, not in one of these |
 

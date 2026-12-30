@@ -294,8 +294,6 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       return this.scope;
     });
     renders = false;
-    // its calls to the api end with this: it was given up on, and nobody has a use for what they answer
-    stop: AbortController | null = null;
     // what the page did not provide, and would have been refused if it had
     contexts = new Set<object>();
     stores = new Set<AsyncLocalStorage<unknown>>();
@@ -464,9 +462,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (facts.siteId) headers[SITE_HEADER] = facts.siteId;
       if (kept.per.has("language") && facts.language) headers[LANGUAGE_HEADER] = facts.language;
       const given: Record<string, unknown> = {
-        api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant), {
-          until: () => (this.stop ??= new AbortController()).signal,
-        }),
+        api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant)),
         once: onceFor(),
         ...placeFact(facts.site),
         ...this.mine,
@@ -824,11 +820,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     const most = wiring.fillMs ?? FILL_MS;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        const why = new Error(`${where(kept)} was not drawn within ${most / 1000} seconds`);
-        reject(why);
-        (fill.stop ??= new AbortController()).abort(why);
-      }, most);
+      timer = setTimeout(() => reject(new Error(`${where(kept)} was not drawn within ${most / 1000} seconds`)), most);
     });
     try {
       const out = await Promise.race([filled(engine, fill, props, around), late]);

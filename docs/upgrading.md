@@ -122,9 +122,9 @@ What to do: choose by the size of the screen in CSS, or by the `User-Agent` in t
 
 What to do: nothing for borgo's own client, which never asks for them. A script of yours that read a server page's props there asks an api route. And if such a loader returned columns nobody was meant to read, consider them read.
 
-**A loader's `api()` calls end when its visitor hangs up.** In 1.x they ran to their end for nobody. Now those that read (`GET`, `HEAD`) are cancelled, and `r.Context()` of the handler ends. A call that writes is never cancelled, nor is one of an action, of a cached page's render or of a kept component.
+**A visitor who hangs up waits for what they left running.** As in 1.x a loader goes on when its visitor has gone, with its `api()` calls: nothing is cancelled. Now it is counted until it is over, in the share of the client that asked, so asking for a slow page and leaving, over and over, begins no more than [that share](security.md#request-limits-and-timeouts): the next request of the same client waits a second and is then a `503` with `Retry-After`. One browser does not come near it. A proxy that `BORGO_TRUSTED_PROXIES` does not name makes all visitors one client, as for every other share: name it.
 
-What to do: nothing, unless requests share one call - a promise kept in a module and awaited by the loaders of many visitors. It ends with the visitor who began it, for the others too: [keep it](kept-components.md), or make it with a `fetch` of `apiUrl` that has no signal.
+**One client has never all the places, on a small `BORGO_MAX_RENDERS` either.** With 11 or fewer the share was every place there was; now it is one fewer, 7 of 8. With a limit of 2 one client is drawn one page at a time, and asks for more by waiting a second at most: a load test from one address wants a higher limit. The routes of `api/*.ts` have half of the limit, by the same rule.
 
 **What a page says to the cache is not in the browser's bundle any more**: `tags`, `revalidate`, `languages`, `cacheQuery` and `messages`. One stays where it is used: by the page itself, or by a component, another page or an island that imports it from the page - `import { languages } from "../pages/index"` works as it did. A file of `pages/` that is not a page is not touched.
 

@@ -261,11 +261,11 @@ The loader runs on the initial server render *and* on client-side navigations to
 
 ### A visitor who hangs up
 
-New in 2.0: a loader that draws for one visitor has nobody to draw for once that visitor has left - a tab closed, a link followed before the page came, a script that hangs up on purpose. Its `api()` calls that read (`GET` and `HEAD`) are cancelled, so the handler's `r.Context()` ends and its query with it, and `request.signal` is aborted: give it to a `fetch` of your own, `fetch(url, { signal: request.signal })`. It is the same for guards, layouts, slots, the data of a client navigation and [live parts](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors). A cancelled call fails with the `AbortError` of that signal; it is answered to nobody, logged nowhere and not told to `onServerError`.
+A tab closed, a link followed before the page came, a script that hangs up on purpose. Nobody is drawn for any more, and `request.signal` is aborted, in loaders, guards, layouts, slots and the data of a client navigation.
 
-What goes on, whoever left: a call that writes (any other method, in a loader too), everything an action calls, the render of a [cached page](#cached-pages) - it is for the next visitor - and the drawing of a [kept component](kept-components.md).
+**Nothing borgo does for the loader is cancelled by it.** An `api()` call goes on to its end, whoever left: borgo cannot know whom else it is for. An app may keep it for everybody - `let menu; const loader = async ({ api }) => ({ menu: await (menu ??= api("GET /api/menu")) })` - and a loader that reads and then writes is not cut between the two. So it holds a place instead: a client that left loaders running waits for them before it is drawn more pages than [its share](security.md#request-limits-and-timeouts), and nobody else does.
 
-One thing to know in an app that shares a call between requests - `let rates; const loader = ({ api }) => ({ rates: await (rates ??= api("GET /api/rates")) })`: it is a call of the visitor who began it, and ends with them, for the others too. Use [`keep`](kept-components.md), or a `fetch` of `apiUrl`, which has no signal unless you give it one.
+What is yours to stop is stopped with the signal: `fetch(url, { signal: request.signal })` for a `fetch` of your own that is this visitor's alone. It fails with the `AbortError` of that signal, which is logged nowhere and not told to `onServerError`. Do not give the signal to a call whose promise you keep for others: it would be theirs to fail with, and that is an error like any other, in the log.
 
 ### A loader can answer instead of returning props
 

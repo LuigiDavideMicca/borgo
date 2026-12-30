@@ -407,17 +407,6 @@ describe("time", () => {
     await Bun.sleep(20);
     expect(await visit(<One />)).toBe("<p>two</p>");
   });
-  test("and what it asked the api ends with it", async () => {
-    let left = 0;
-    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) { req.signal.addEventListener("abort", () => left++); await Bun.sleep(3_000); return Response.json("late"); } });
-    try {
-      await expect(open({ fillMs: 50, api: `http://127.0.0.1:${slow.port}` })(<One />)).rejects.toThrow("was not drawn within 0.05 seconds");
-      for (let i = 0; i < 40 && !left; i++) await Bun.sleep(20);
-      expect(left).toBe(1);
-    } finally {
-      void slow.stop(true);
-    }
-  });
 });
 
 // how many run is BORGO_MAX_RENDERS's; who waits, and in whose share, is keep-places.test.ts
@@ -456,8 +445,8 @@ describe("with as many fills as may be under way", () => {
     const release = held();
     const all = [visit(<Row id={1} />, from("ada"))];
     await Bun.sleep(20);
-    // (one runs and four wait)
-    for (let id = 2; id < 6; id++) all.push(visit(<Row id={id} />, from("ada")));
+    // (one runs and four wait, three of them one client's)
+    for (let id = 2; id < 6; id++) all.push(visit(<Row id={id} />, from(id < 5 ? "ada" : "cat")));
     await Bun.sleep(20);
     const began = Date.now();
     expect(await visit(<Tagged id={9} />, from("bob"))).toBe("<p>9</p>");

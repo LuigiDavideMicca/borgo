@@ -4,14 +4,14 @@
 // and a client that asked for many addresses and hung up left a call to the api
 // running for each. Here they have places of their own, a client a share of
 // those, and a line that is bounded as well: past it a component is drawn in its
-// place, inside the request that wants it, and ends with it.
+// place, inside the request that wants it, and is counted with it (visits.ts).
+
+import { shareOf } from "./visits";
 
 /** How long a fill waits in line, as a request waits for a render in the front. */
 const LINE_MS = 1_000;
 /** For each place, how many may wait: a page may hold a long list of kept cards. */
 const LINE_FOR_EACH = 4;
-// a quarter and eight more, never more than there are: the front's rule for a client's requests (inflightPerClient, guard.go)
-const shareOf = (all: number) => Math.min(all, Math.ceil(all / 4) + 8);
 
 export type Place = {
   /** Whether it has its place: at once, or when its turn comes. False: nobody waits for it any more, or it waited too long. */

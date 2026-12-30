@@ -352,8 +352,6 @@ export function makeApiClient(
       try {
         return await res.json();
       } catch (err) {
-        // whoever it was for left while it was read (requestApiClient, util.ts)
-        if (globalThis.__BORGO_BROWSER__ !== true && (err as Error)?.name === "AbortError" && !abort?.signal.aborted) throw err;
         // the deadline can also land mid-body: a stalled stream is a timeout,
         // not a malformed payload
         if (timedOut(err)) throw new Error(`api ${route}: no response within ${opts.timeout}ms`);
