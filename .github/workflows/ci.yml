@@ -538,8 +538,8 @@ jobs:
         react: [latest, next, canary]
     name: react-release (${{ matrix.react }})
     # what react is about to publish, or once was (next is at times older than latest), is news and no fault of
-    # this tree: said, and the run is not red for it. latest is what people install, and must be green
-    continue-on-error: ${{ matrix.react != 'latest' }}
+    # this tree: each test step below that fails on it is a warning of the run and no red check. latest is what
+    # people install, and must be green
     # the renderer is off on a react that is not pinned: on, for its tests, on the one being tried
     env:
       BORGO_SSR_TRY_REACT: "1"
@@ -589,6 +589,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: the renderer's tests, fuzzers at full counts
+        continue-on-error: ${{ matrix.react != 'latest' }}
         run: bun test packages/borgo/test/ssr-string
         env:
           BORGO_HOST: 127.0.0.1
@@ -597,11 +598,13 @@ jobs:
       # a server page's client components read two things of react it does not document (boundary-runtime.js,
       # late; boundaries-dom.test.ts says which): a release that changes them is red here, by name
       - name: what the boundaries read of that react
+        continue-on-error: ${{ matrix.react != 'latest' }}
         run: bun test packages/borgo/test/boundaries-dom.test.ts packages/borgo/test/boundaries-react.test.ts
         env:
           BORGO_HOST: 127.0.0.1
 
       - name: real libraries on that react
+        continue-on-error: ${{ matrix.react != 'latest' }}
         working-directory: packages/borgo/test/ssr-string/libraries
         run: |
           bun add "react@${{ matrix.react }}" "react-dom@${{ matrix.react }}"
@@ -611,6 +614,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: the corpus hydrates in chromium as react-dom/server's does
+        continue-on-error: ${{ matrix.react != 'latest' }}
         run: npx playwright test --project=renderer
         env:
           # the renderer project starts a server of its own: the example app is
