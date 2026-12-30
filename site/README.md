@@ -10,7 +10,7 @@
 - **The benchmarks** are JSON, read by `content.ts` as a collection of data (`kind: "data"`): every run in `../bench/results` is an entry, which the schema in `lib/bench.ts` cuts down to the figures the pages draw, and the pages show the newest. The site generates no file of its own.
 - **The colours** are `theme.ts`: light, dark or the visitor's system setting, kept in the `borgo_theme` cookie and written on `<html>` by the server, so there is nothing to correct after the first paint.
 - **What a browser runs** beside the islands: `client/site.ts`, a client entry (the copy buttons, the light on the village, the line in the footer that says what this page weighed). The menu on a phone is a popover, and the rest of the home that answers a click - the joints, the three requests, the renamed field - is a checkbox or a radio button and CSS.
-- **What borgo gives a public site**, used here as any app would: `fonts.ts` serves Funnel Display and Funnel Sans from the site itself, the showcase screenshots in `images/` are made into AVIF and WebP at build time, every page has a card drawn by `lib/card.tsx` (the docs one each), `sitemap.ts` (with its IndexNow key) and `robots.ts` write what crawlers read, `llms.ts` what a language model reads, `feeds.ts` an Atom feed of the releases at `/releases.xml`, and `redirects.ts` the addresses people guess.
+- **What borgo gives a public site**, used here as any app would: `fonts.ts` serves Funnel Display and Funnel Sans from the site itself, the pictures in `images/` are made into AVIF and WebP at build time, every page has a card drawn by `lib/card.tsx` (the docs one each), `sitemap.ts` (with its IndexNow key) and `robots.ts` write what crawlers read, `llms.ts` what a language model reads, `feeds.ts` an Atom feed of the releases at `/releases.xml`, and `redirects.ts` the addresses people guess.
 - **The village** and every other drawing (`components/Scene.tsx`) is cut on the server by `lib/inlay.ts`, from fixed seeds, so it is always the same and needs no script. A piece says its wood and the angle of its grain in two classes; `style.scss` has the colour of each wood by day and by night. The home's own styles are in `styles/home.scss`.
 
 ```bash
@@ -18,7 +18,7 @@ cp .env.example .env # BORGO_ORIGIN: the address the links are written under
 bun install
 bun run dev          # http://localhost:3000
 bun run build
-bun test scripts     # the benchmark figures, and every link written by hand into the docs
+bun test scripts     # the benchmark figures, the groups of the docs, and every link written by hand into them
 bun run typecheck
 ```
 
@@ -34,5 +34,11 @@ docker run --rm -p 127.0.0.1:3000:3000 -e BORGO_ORIGIN=http://localhost:3000 bor
 `deploy/` holds what runs it in production: a compose file with one container, which sets the origin and turns on `/metrics` and the Web Vitals, and the block its reverse proxy needs, which keeps `/metrics` off the internet and answers Umami's counter at `/_u/`. The `site` workflow builds the image, starts it, asks it for its pages, and only then pushes it.
 
 After a deploy, `BORGO_ORIGIN=https://borgo.luigimicca.com bunx borgo indexnow` tells the search engines which addresses changed; it remembers what it sent in `.borgo/indexnow.json`, on the machine that runs it.
+
+`scripts/overlaps.mjs` opens the built site in a browser at eleven sizes, by day and by night and with everything on it open, and fails when a text, a drawing or a control covers another. It is run by hand, since it needs a copy of Playwright's library:
+
+```sh
+node scripts/overlaps.mjs --lib <folder of playwright-core> --url http://127.0.0.1:3000 --pages /,/docs --browser firefox --shots <folder>
+```
 
 `bun scripts/site-icons.ts`, run from the repository root, redraws the icons from the two SVGs.
