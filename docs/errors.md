@@ -60,7 +60,7 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 ## BORGO_E2007
 
-`.borgo/engine.json` is damaged, or it is missing from a build that had it: `borgo build` writes there which engine it was made with, and `borgo start` does not guess when it cannot read it. Run `borgo build` again. If the file came with an image or a copy, copy the whole of `.borgo/` from one build. [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
+`.borgo/engine.json` is damaged, or it is missing from a build that had it: `borgo build` writes there which engine it was made with, and `borgo start` does not guess when it cannot read it. Run `borgo build` again. If the file came with an image or a copy, copy the whole of `.borgo/` from one build. A build made by a pre-release of 2.0 has no such file: build again. [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
 
 ## BORGO_E2101
 

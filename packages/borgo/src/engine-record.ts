@@ -62,7 +62,7 @@ export function followBuild(argv: readonly string[], env: Env = process.env, tex
   // the same build wrote, beside it, whether its islands read an id scope: of two builds, neither is believed. Nor is
   // a copy that left the record behind
   if (text === null && scope?.trim() === "1") {
-    return { mistake: `${ENGINE_RECORD}, where borgo build says which engine it was made with, is missing: run borgo build again, or copy the whole of .borgo/ [BORGO_E2007]` };
+    return { mistake: `${ENGINE_RECORD}, where borgo build says which engine it was made with, is missing: run borgo build again, or copy the whole of .borgo/. Or it was made by a pre-release of 2.0 [BORGO_E2007]` };
   }
   if (text !== null && scope?.trim() !== (record?.BORGO_ENGINE === "2" ? "1" : record ? "0" : null)) {
     return { mistake: `${ENGINE_RECORD}, where borgo build says which engine it was made with, is damaged: run borgo build again [BORGO_E2007]` };

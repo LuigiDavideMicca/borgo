@@ -138,7 +138,7 @@ describe("what a start runs with", () => {
     expect(followBuild([], {}, text, "1\n")).toEqual({ words: INTARSIO });
     for (const scope of [null, "0\n"]) expect(followBuild([], {}, null, scope)).toEqual({ words: NONE });
     // the islands read a scope, so there was one: a copy that is not whole
-    expect(said(followBuild([], {}, null, "1\n"))).toBe(".borgo/engine.json, where borgo build says which engine it was made with, is missing: run borgo build again, or copy the whole of .borgo/ [BORGO_E2007]");
+    expect(said(followBuild([], {}, null, "1\n"))).toBe(".borgo/engine.json, where borgo build says which engine it was made with, is missing: run borgo build again, or copy the whole of .borgo/. Or it was made by a pre-release of 2.0 [BORGO_E2007]");
     for (const [record, scope] of [["", "1\n"], ["{}", "0\n"], ["{}", null], [text, "0\n"], [text, null], [recordText(words("", "borgo"))!, "1\n"]] as const) {
       expect(said(followBuild([], {}, record, scope))).toBe(".borgo/engine.json, where borgo build says which engine it was made with, is damaged: run borgo build again [BORGO_E2007]");
     }
