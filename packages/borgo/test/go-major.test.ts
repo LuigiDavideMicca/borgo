@@ -28,11 +28,33 @@ const run = (env: Record<string, string | undefined>, ...args: string[]) => {
   return { exitCode, said: `${stdout}\n${stderr}` };
 };
 
+// what Go writes into a binary (cmd/link, runtime/debug): the head at a multiple of 16, then two strings
+const string = (text: string) => {
+  const bytes = Buffer.from(text, "latin1");
+  const length: number[] = [];
+  for (let n = bytes.length; ; n >>= 7) {
+    length.push(n > 127 ? (n & 127) | 128 : n);
+    if (n < 128) break;
+  }
+  return Buffer.concat([Buffer.from(length), bytes]);
+};
+const HEAD = "\xff Go buildinf:";
+const record = (...lines: string[]) => Buffer.concat([Buffer.from(`${HEAD}\x08\x02${"\0".repeat(16)}`, "latin1"), string("go1.27.5"), string(`${"0".repeat(16)}path\tapp\nmod\tapp\t(devel)\t\n${lines.map((one) => `${one}\n`).join("")}build\t-compiler=gc\n${"1".repeat(16)}`)]);
+// before it, what a binary may hold as well: the words of the head in the code that looks for them, and a text like the lines
+const built = (...lines: string[]) =>
+  Buffer.concat([Buffer.from(`MZ${"\0".repeat(300)}dep\t${V1}\tv1.7.0\th1:x=\n${HEAD}\x08\x02 of the reader`.padEnd(512, "\0"), "latin1"), Buffer.from(`${HEAD}\x08\x02 a multiple of 16, and no string of Go's`.padEnd(64, "\0"), "latin1"), record(...lines), Buffer.alloc(64)]);
+
 describe("go.mod", () => {
   for (const [what, mod, other] of [
     ["1.x required", `require ${V1} v1.7.0`, V1],
     ["1.x in a block, quoted and tagged", `require (\n\tgorm.io/gorm v1.31.2\n\t"${V1}" v1.7.0 // x-release-please-version\n)`, V1],
-    ["1.x required, and replaced by a folder", `require ${V1} v1.7.0\n\nreplace ${V1} => ../borgo`, V1],
+    ["1.x required, and replaced by who knows what", `require ${V1} v1.7.0\n\nreplace ${V1} => ../borgo`, null],
+    ["1.x required beside a replace of another module", `require ${V1} v1.7.0\n\nreplace (\n\tgorm.io/gorm => ../gorm\n)`, V1],
+    ["1.x brought by a package, in a workspace that gives 2.x", `require ${V1} v1.7.0 // indirect`, null],
+    ["1.x excluded, retracted and replaced in blocks", `exclude (\n\t${V1} v1.7.0\n)\nretract (\n\tv1.0.0\n)\nreplace (\n\t${V1} v1.7.0 => ../x\n)`, null],
+    ["1.x excluded in a line", `exclude ${V1} v1.7.0`, null],
+    ["2.x in back quotes, in a block with no space before it and the ends of line of Windows", `require(\r\n\t\`${V2}\` v2.0.0\r\n\t${V1} v1.7.0\r\n)`, null],
+    ["2.x by the name of a branch", `require ${V2} main`, null],
     ["2.x required", `require ${V2} v2.0.0`, null],
     ["2.x required, and replaced by a folder", `require ${V2} v2.0.0\n\nreplace ${V2} => ../..`, null],
     ["2.x of a commit", `require ${V2} v2.0.1-0.20261230101010-abcdefabcdef`, null],
@@ -42,14 +64,43 @@ describe("go.mod", () => {
     ["a module beside it", `require ${V1}/imagecodec v1.7.0`, null],
   ] as const) test(what, () => expect(otherMajor(`module app\n\ngo 1.27.5\n\n${mod}\n`, "2.0.0")).toBe(other));
 
+  test("a version that says nothing judges nothing, and a candidate is of its major", () => {
+    const mod = (path: string) => `module app\n\nrequire ${path} v9.9.9\n`;
+    for (const version of ["0.0.0", "0.0.0-snap", "", "next", "2", "workspace:*"]) expect([version, otherMajor(mod(V1), version), otherMajor(mod(V2), version)]).toEqual([version, null, null]);
+    for (const version of ["2.0.0-rc.1", "2.0.0-rc.1+build.7", "2.3.4"]) expect([version, otherMajor(mod(V1), version), otherMajor(mod(V2), version)]).toEqual([version, V1, null]);
+    expect(otherMajor(mod(V2), "1.7.0")).toBe(V2);
+  });
+  test("in a workspace nothing is said", () => {
+    const root = app({ "go.work": "go 1.27.5\n\nuse ./app\n", "app/go.mod": `module app\n\nrequire ${V1} v1.7.0\n` });
+    expect(() => refuseOtherMajor(join(root, "app"), "2.0.0")).not.toThrow();
+    rmSync(join(root, "go.work"));
+    expect(() => refuseOtherMajor(join(root, "app"), "2.0.0")).toThrow("BORGO_E1006");
+  });
+
   test("no go.mod is not judged", () => expect(() => refuseOtherMajor(app({}))).not.toThrow());
 });
 
 describe("the binary", () => {
-  const built = (...lines: string[]) => `\0\x01MZ${"\0".repeat(300)}path\tapp\nmod\tapp\t(devel)\t\n${lines.join("\n")}\nbuild\t-compiler=gc\n\0\0`;
+  test("one that is not read says nothing: no record, an older form, cut off", () => {
+    const whole = record(`dep\t${V1}\tv1.7.0\th1:abc=`);
+    const older = Buffer.from(whole);
+    older[15] = 0;
+    for (const bytes of [Buffer.from(`dep\t${V1}\tv1.7.0\t`), Buffer.alloc(0), older, whole.subarray(0, 90), whole.subarray(0, 33)]) {
+      const bin = join(app({}), "api");
+      writeFileSync(bin, bytes);
+      expect(binaryOfOtherMajor(bin, "2.0.0")).toBeNull();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("a version that says nothing judges nothing", () => {
+    const bin = join(app({}), "api");
+    writeFileSync(bin, built(`dep\t${V1}\tv1.7.0\th1:abc=`));
+    expect([binaryOfOtherMajor(bin, "0.0.0-snap"), binaryOfOtherMajor(bin, "x")]).toEqual([null, null]);
+  });
   for (const [what, lines, other] of [
     ["1.x", [`dep\t${V1}\tv1.7.0\th1:abc=`], true],
-    ["1.x from a folder", [`dep\t${V1}\tv1.7.0`, "=>\t../borgo\t(devel)\t"], true],
+    ["1.x from a folder", [`dep\t${V1}\tv1.7.0`, "=>\t../borgo\t(devel)\t"], false],
+    ["1.x beside another module from a folder", ["dep\tgorm.io/gorm\tv1.31.2", "=>\t../gorm\t(devel)\t", `dep\t${V1}\tv1.7.0\th1:abc=`], true],
     ["2.x", [`dep\t${V2}\tv2.0.0\th1:abc=`], false],
     ["2.x from a folder", [`dep\t${V2}\tv2.0.0`, "=>\t../..\t(devel)\t"], false],
     ["2.x of a workspace", [`dep\t${V2}\t(devel)\t`], false],
@@ -57,7 +108,8 @@ describe("the binary", () => {
     ["a module beside it alone", [`dep\t${V1}/ldap\tv1.7.0\th1:abc=`], false],
     ["built with no record of its modules", [], false],
   ] as const) test(what, () => {
-    const bin = join(app({ api: built(...lines) }), "api");
+    const bin = join(app({}), "api");
+    writeFileSync(bin, built(...lines));
     expect(binaryOfOtherMajor(bin, "2.0.0") !== null).toBe(other);
   });
 });
@@ -72,7 +124,8 @@ test("borgo build and borgo dev stop before they write anything, with the comman
 });
 
 test("borgo start, whole or the front alone, refuses the binary an upgrade left behind", () => {
-  app({ [`dist/${goBinName()}`]: `dep\t${V1}\tv1.7.0\n` });
+  app({ "dist/keep": "" });
+  writeFileSync(join(dir, "dist", goBinName()), built(`dep\t${V1}\tv1.7.0\th1:abc=`));
   // (a directory for the link is refused on Windows before anything else)
   const whole = ["", "start"] as const;
   for (const [link, ...args] of process.platform === "win32" ? [whole] : ([whole, [join(dir, "link"), "start", "--front"]] as const)) {
