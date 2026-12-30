@@ -283,13 +283,14 @@ export const boundaryTail = (
   // `said`: what a development server said of the page while it wrote it (nesting.ts), for the browser's half
   // to show; a production server says nothing
   // `nav`: what a tab that goes from page to page by data starts with (navScript), a statement of the same script
-  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; said?: readonly string[]; nav?: string },
+  // `wait`: the script of a page that waits (boundary-wait.ts). It asks for the others, which the document only names
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string; said?: readonly string[]; nav?: string },
   nonceAttr: string,
   redactText: (text: string) => string = (text) => text,
 ): string =>
-  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}${bound.nav ?? ""}</script>` +
-  bound.preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
-  `<script type="module" src="${escapeHtml(bound.entry)}"${nonceAttr}></script>`;
+  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}${bound.wait ? `;self.__bw=${scriptJson([bound.entry, ...bound.preload])}` : ""}${bound.nav ?? ""}</script>` +
+  (bound.wait ? [] : bound.preload).map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
+  `<script type="module" src="${escapeHtml(bound.wait ?? bound.entry)}"${nonceAttr}></script>`;
 
 // THE RECORDS, AS A SCRIPT HOLDS THEM. A browser does not read a script whose literal nests too deep - Chromium
 // stops at 988 levels, and then no client component of the page works - and how deep the records nest is the
@@ -1531,7 +1532,7 @@ export type RenderPageOptions = {
   // BORGO_ENGINE=2, a page that says hydrate = false: the "use client" boundaries the renderer wrote into the
   // body, asked for once the body is rendered - what the page's script carries, and the entry that hydrates them
   // (server.ts). Absent, or null for a page that drew none: the document ends as it always did
-  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[] } | null;
+  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string } | null;
   // what is written in front of the last scripts of a server page, told what stands before them (keep-server.ts, ending)
   ending?: (end: PageEnd) => string;
   shell: ShellParts;

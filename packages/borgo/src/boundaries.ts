@@ -33,11 +33,15 @@ export type ModuleFacts = {
   // the names it exports itself ("default" among them), and the modules whose names it exports again with `export *`
   exports: string[];
   stars: string[];
+  // of a client module: `export const hydrate = "visible"`, or null for any other export of that name
+  hydrate?: "visible" | null;
 };
 
 type ParsedName = { kind: string; name: string | null };
+type Statement = { type: string; directive?: unknown; kind?: string; declaration?: { type: string; kind?: string; id?: { name?: string } | null; declarations?: { id: { name?: string }; init: Expression | null }[] } | null };
+type Expression = { type: string; value?: unknown; expression?: Expression };
 type Parsed = {
-  program: { body: { type: string; directive?: unknown }[] };
+  program: { body: Statement[] };
   module: {
     hasModuleSyntax: boolean;
     staticImports: { moduleRequest: { value: string }; entries: { importName: ParsedName; isType: boolean }[] }[];
@@ -59,6 +63,22 @@ export function useClientDirective(parsed: Pick<Parsed, "program">, source: stri
     if (node.directive === "use client") return true;
   }
   return false;
+}
+
+// `export const hydrate = "visible"`, read from the source and never run: null for an export of that name that says it any
+// other way, undefined where there is none
+function hydrateWord(parsed: Pick<Parsed, "program">, exported: boolean): "visible" | null | undefined {
+  if (!exported) return undefined;
+  for (const { type, declaration } of parsed.program.body) {
+    if (type !== "ExportNamedDeclaration" || declaration?.type !== "VariableDeclaration") continue;
+    const own = declaration.declarations!.find((one) => one.id.name === "hydrate");
+    if (!own) continue;
+    let init = own.init;
+    // ("visible" as const, and satisfies)
+    while (init?.expression && /^TS(?:As|Satisfies)Expression$/.test(init.type)) init = init.expression;
+    return declaration.kind === "const" && init?.type === "Literal" && init.value === "visible" ? "visible" : null;
+  }
+  return null;
 }
 
 // `requires`: what a CommonJS file asks for, which the parser's module record does not list
@@ -101,7 +121,11 @@ export function moduleFacts(file: string, source: string, parse: ParseSync, requ
     if (literal) edges.push({ request: literal[2]!, names: "*" });
   }
   if (!record.hasModuleSyntax) for (const request of requires(source)) edges.push({ request, names: "*" });
-  return { client: useClientDirective(parsed, source), esm: record.hasModuleSyntax, edges, exports: [...exports].sort(), stars };
+  const client = useClientDirective(parsed, source);
+  const hydrate = client ? hydrateWord(parsed, exports.has("hydrate")) : undefined;
+  // (a word for the build, and nobody's component)
+  if (hydrate) exports.delete("hydrate");
+  return { client, esm: record.hasModuleSyntax, edges, exports: [...exports].sort(), stars, ...(hydrate === undefined ? {} : { hydrate }) };
 }
 
 // ---------------------------------------------------------------- the graph
@@ -126,6 +150,8 @@ export type PageBoundaries = {
   // whether any of what those modules import is borgo-framework: the page's entry then registers what
   // borgo's own components read in a browser
   borgo: boolean;
+  // every one of them says `export const hydrate = "visible"`: the page asks for its files when one is near
+  waits?: true;
 };
 export type Classified = {
   pages: Record<string, PageBoundaries>;
@@ -271,7 +297,17 @@ export function classifyPages(pages: readonly { file: string; roots: readonly st
       if (names.length) modules.push({ file, names });
       if (usesBorgo(file)) borgo = true;
     }
-    if (modules.length) out[page.file] = { modules, borgo };
+    // (what a package exports under that name is its own; in the app it is a word that is misspelt)
+    for (const { file } of modules) {
+      if (factsOf(file).hydrate !== null || /[\\/]node_modules[\\/]/.test(file)) continue;
+      throw new BoundaryBuildError(`${where(file)} begins with "use client" and exports hydrate as something else than the one thing it may say: write export const hydrate = "visible", as a statement of its own and with the value written out, or take the export away - the build reads it without running the file`);
+    }
+    const awake = modules.filter(({ file }) => factsOf(file).hydrate !== "visible").map(({ file }) => where(file));
+    if (modules.length) out[page.file] = { modules, borgo, ...(awake.length ? {} : { waits: true }) };
+    if (awake.length && awake.length < modules.length) {
+      const [first, ...others] = awake;
+      warnings.add(`${where(page.roots[0] ?? page.file)}: its client components do not wait to be near, and React comes with the page: ${first}${others.length ? ` (and ${others.length} more)` : ""} does not say export const hydrate = "visible"`);
+    }
     // A client module that exports again what a module WITHOUT the directive wrote makes that value a client
     // component of the page - and it is one value: where a server module of the page imports it from the module
     // that wrote it, it is a boundary too, and what it is passed there is sent. Said, since nothing in that
@@ -342,6 +378,8 @@ export const ELEMENTS = /^[ \t]*\/\/ <elements>\n[^]*?^[ \t]*\/\/ <\/elements>\n
 // (makeRouteBoundary), whose notice stands for an error no error boundary of the app caught. `devReport`: the
 // file of dev-report.ts, under borgo dev - that error is shown in the overlay, and one nothing caught as on a
 // hydrated page. (By their files, as the client modules are: the same modules the app's own imports reach)
+// `page.waits`: the components of a document are drawn in one that says when they are in the page, which the script that
+// waited for them hears (boundary-wait.ts)
 export type EntryImages = { runtime: boolean; remote: boolean };
 
 export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; images?: EntryImages; islands?: boolean; elements?: boolean; stopped?: string; devReport?: string; navigation?: boolean } = {}): string {
@@ -387,13 +425,17 @@ export function boundaryEntrySource(page: PageBoundaries, runtime: string, speci
   // who is told of an error the page's boundary caught: the app's onClientError, where a client module of the page
   // imports borgo-framework and so may have set one (the same call a hydrated page makes), and in borgo dev the overlay
   const tells = [...(page.borgo ? ["reportClientError(e, i)"] : []), ...(dev ? ["window.__BORGO_DEV__ && reportBoundaryError(e, i)"] : [])];
-  const more = options.stopped ? `, ${page.borgo ? "wrapBoundary" : "undefined"}, makeRouteBoundary${tells.length ? `, (e, i) => void (${tells.join(", ")})` : ""}` : page.borgo ? ", wrapBoundary" : "";
+  const live = page.waits
+    ? ["let came = () => {};", "export const live = (then) => void (came = then);", "const Live = ({ children }) => (useLayoutEffect(() => came(), []), children);"]
+    : [];
+  const wraps = page.waits ? `(one) => ${page.borgo ? "wrapBoundary(h(Live, null, one))" : "h(Live, null, one)"}` : page.borgo ? "wrapBoundary" : "";
+  const more = options.stopped ? `, ${wraps || "undefined"}, makeRouteBoundary${tells.length ? `, (e, i) => void (${tells.join(", ")})` : ""}` : wraps && `, ${wraps}`;
   // (an entry of a navigation is asked for its client components too, by an answer that draws them in a tab that runs the
   // entry of another page already: that one's runtime is the tab's, and this one starts nothing)
   const start = options.navigation
     ? [`export const nav = [[${table.join(", ")}], ${page.borgo ? "wrapBoundary" : "undefined"}, kit];`, ...(page.borgo ? ["self.__bl = tellPage;"] : []), `if (self.__bv !== 1) (self.__bv = 1), boot(nav[0]${more}), travel(nav);`]
     : [`boot([${table.join(", ")}]${more});`];
-  return ["// @ts-nocheck", "// generated by borgo - do not edit", body.trimEnd(), ...imports, ...borgo, ...stopped, ...start, ""].join("\n");
+  return ["// @ts-nocheck", "// generated by borgo - do not edit", body.trimEnd(), ...imports, ...borgo, ...stopped, ...live, ...start, ""].join("\n");
 }
 
 // What the islands' entry (.borgo/islands-client.tsx) does with the answer of its one call of mountIslands in an app
@@ -403,6 +445,9 @@ export function boundaryEntrySource(page: PageBoundaries, runtime: string, speci
 // and not an import: the two entries may be two bundles (borgo dev), and either may run first.
 // A navigation by data tells it of the islands an answer drew too (islands-runtime.ts, AskIslands)
 export const ISLANDS_DOOR = "(self as unknown as { __bi?: unknown }).__bi = ";
+
+// the script of the pages that wait (boundary-wait.ts), in the build's records: no page has this name
+export const WAIT = "wait";
 
 // the name of a page's entry: of the page's file, and unlike any other page's
 export function boundaryEntryName(file: string, taken: Set<string>): string {
