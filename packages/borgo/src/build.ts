@@ -2680,13 +2680,38 @@ function realPath(path: string): string {
   }
 }
 
+type BuildPosition = { file: string; line: number; column?: number; lineText?: string };
+// The place in the file as it was written. A page reaches the bundler as the
+// transpiler left it, imports of React's on top, and the line the bundler
+// counts is one of that text: where the file says something else there, what
+// the message names is looked for in it, and no line is better than a wrong one
+function writtenPlace(position: BuildPosition, message: string): { line: number; column?: number } | null {
+  if (position.lineText === undefined) return position;
+  let lines: string[];
+  try {
+    lines = readFileSync(position.file, "utf8").split(/\r?\n/);
+  } catch {
+    return position;
+  }
+  if (lines[position.line - 1]?.trimEnd() === position.lineText.trimEnd()) return position;
+  const named = /"([^"\n]+)"/.exec(message)?.[1];
+  if (!named) return null;
+  const asked = new RegExp(`\\b(?:from|import|require)\\s*\\(?\\s*(["'])${named.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\\1`);
+  for (const [i, text] of lines.entries()) {
+    const found = asked.exec(text);
+    if (found) return { line: i + 1, column: found.index + found[0].length - named.length - 1 };
+  }
+  return null;
+}
+
 // bun reports file and position separately, and sometimes not at all
 export function formatBuildLog(log: unknown): string {
   const message = log instanceof Error ? log.message : String(log);
   const position = (log as { position?: { file?: string; line?: number; column?: number } }).position;
   const file = position?.file?.replaceAll("\\", "/");
   if (!file) return message;
-  const at = position?.line ? `:${position.line}${position.column ? `:${position.column}` : ""}` : "";
+  const place = position?.line ? writtenPlace(position as BuildPosition, message) : null;
+  const at = place ? `:${place.line}${place.column ? `:${place.column}` : ""}` : "";
   return `${file}${at} ${g.dot} ${message}`;
 }
 
