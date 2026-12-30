@@ -291,6 +291,26 @@ describe("template selection", () => {
   });
 });
 
+describe("intarsio", () => {
+  const engine = (app: string) => (pkg(app) as unknown as { borgo?: { engine?: string } }).borgo?.engine;
+
+  for (const template of ["base", "minimal", "full", "site"]) {
+    test(`${template}: suggested, and taken when nothing is asked`, () => {
+      const { code, out } = run(["app", "--template", template, NG]);
+      expect(code).toBe(0);
+      expect(engine("app")).toBe("intarsio");
+      expect(out).toMatch(/engine +intarsio/);
+    });
+
+    test(`${template}: --no-intarsio leaves the pages to react, and says so in package.json`, () => {
+      const { code, out } = run(["app", "--template", template, "--no-intarsio", NG]);
+      expect(code).toBe(0);
+      expect(engine("app")).toBe("react");
+      expect(out).toMatch(/engine +react/);
+    });
+  }
+});
+
 describe("tailwind", () => {
   test("off by default: scss stays, the tailwind stylesheet is removed", () => {
     run(["app", NG]);
@@ -1894,6 +1914,7 @@ describe("refusals", () => {
     expect(code).toBe(0);
     for (const flag of [
       "--template",
+      "--intarsio",
       "--tailwind",
       "--git",
       "--docker",
@@ -1904,7 +1925,7 @@ describe("refusals", () => {
       expect(out).toContain(flag);
     }
     // the negative twins are documented too
-    for (const flag of ["--no-tailwind", "--no-git", "--no-docker", "--no-vscode", "--no-linter"]) {
+    for (const flag of ["--no-intarsio", "--no-tailwind", "--no-git", "--no-docker", "--no-vscode", "--no-linter"]) {
       expect(out).toContain(flag);
     }
     for (const t of ["minimal", "base", "full"]) expect(out).toContain(t);
@@ -1979,14 +2000,14 @@ describe("the process ends", () => {
   };
 
   test("an interactive run exits on its own once every question is answered", async () => {
-    // template, tailwind, linter, git, docker, vscode, install+start
-    expect(await interactive("2\ny\n1\ny\ny\ny\nn\n")).toBe(0);
+    // template, intarsio, tailwind, linter, git, docker, vscode, install+start
+    expect(await interactive("2\ny\ny\n1\ny\ny\ny\nn\n")).toBe(0);
     expect(existsSync(join(cwd, "app"))).toBe(true);
   }, 30_000);
 
   test("the interactive answers are the tree that gets built", async () => {
-    // minimal, tailwind, biome, no git, no docker, no vscode, no install
-    expect(await interactive("2\ny\n1\nn\nn\nn\nn\n")).toBe(0);
+    // minimal, no intarsio, tailwind, biome, no git, no docker, no vscode, no install
+    expect(await interactive("2\nn\ny\n1\nn\nn\nn\nn\n")).toBe(0);
     const app = join(cwd, "app");
     expect(existsSync(join(app, "islands"))).toBe(false); // minimal
     expect(existsSync(join(app, "style.css"))).toBe(true); // tailwind
@@ -1997,7 +2018,7 @@ describe("the process ends", () => {
   }, 30_000);
 
   test("a bare enter at every question takes the documented defaults", async () => {
-    expect(await interactive("\n\n\n\n\n\n\n")).toBe(0);
+    expect(await interactive("\n\n\n\n\n\n\n\n")).toBe(0);
     const app = join(cwd, "app");
     expect(existsSync(join(app, "islands"))).toBe(true); // base
     expect(existsSync(join(app, "style.scss"))).toBe(true); // no tailwind
@@ -2161,11 +2182,11 @@ describe("installing and starting", () => {
     return finished;
   };
 
-  // template, tailwind, linter, git, docker, vscode - and nothing after them
-  const SIX_ANSWERS = "2\nn\n3\nn\nn\nn\n";
+  // template, intarsio, tailwind, linter, git, docker, vscode - and nothing after them
+  const SEVEN_ANSWERS = "2\nn\nn\n3\nn\nn\nn\n";
 
   test("--no-install asks nothing about installing, and reads no answer for it", async () => {
-    const { code, out } = await prompted(["app", "--no-install"], SIX_ANSWERS);
+    const { code, out } = await prompted(["app", "--no-install"], SEVEN_ANSWERS);
     expect(code).toBe(0);
     // the question that used to be asked and thrown away
     expect(out).not.toContain("install dependencies and start");
@@ -2177,7 +2198,7 @@ describe("installing and starting", () => {
   }, 40_000);
 
   test("--no-install with --start still asks nothing: both halves are written", async () => {
-    const { code, out } = await prompted(["app", "--no-install", "--start"], SIX_ANSWERS);
+    const { code, out } = await prompted(["app", "--no-install", "--start"], SEVEN_ANSWERS);
     expect(code).toBe(0);
     expect(out).not.toContain("install dependencies");
     expect(existsSync(join(cwd, "app", "node_modules"))).toBe(false);
@@ -2187,8 +2208,8 @@ describe("installing and starting", () => {
   test("--install asks about the dev server alone, not about installing again", async () => {
     const empty = join(cwd, ".no-tools");
     mkdirSync(empty, { recursive: true });
-    // seven answers: the six above plus the start question this run may ask
-    const { out } = await prompted(["app", "--install"], `${SIX_ANSWERS}n\n`, {
+    // eight answers: the seven above plus the start question this run may ask
+    const { out } = await prompted(["app", "--install"], `${SEVEN_ANSWERS}n\n`, {
       PATH: empty,
       Path: empty,
     });
@@ -2199,7 +2220,7 @@ describe("installing and starting", () => {
 
   test("the last of --install and --no-install wins, and only it decides", async () => {
     // --install last: installing is settled, starting is still open
-    const on = await prompted(["a", "--no-install", "--install"], `${SIX_ANSWERS}n\n`, {
+    const on = await prompted(["a", "--no-install", "--install"], `${SEVEN_ANSWERS}n\n`, {
       PATH: join(cwd, ".no-tools"),
       Path: join(cwd, ".no-tools"),
     });
@@ -2207,7 +2228,7 @@ describe("installing and starting", () => {
     expect(on.out).not.toContain("install dependencies and start");
 
     // --no-install last: nothing is open, so nothing is asked
-    const off = await prompted(["b", "--install", "--no-install"], SIX_ANSWERS);
+    const off = await prompted(["b", "--install", "--no-install"], SEVEN_ANSWERS);
     expect(off.code).toBe(0);
     expect(off.out).not.toContain("install dependencies");
     expect(existsSync(join(cwd, "b", "node_modules"))).toBe(false);

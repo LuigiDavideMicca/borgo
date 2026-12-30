@@ -63,6 +63,7 @@ type LinterName = (typeof LINTERS)[number]["name"];
 
 let name: string | undefined;
 let template: string | undefined;
+let intarsio: boolean | undefined;
 let tailwind: boolean | undefined;
 let git: boolean | undefined;
 let docker: boolean | undefined;
@@ -88,6 +89,8 @@ for (let i = 0; i < args.length; i++) {
   else if (arg === "--linter") linter = value();
   else if (arg.startsWith("--linter=")) linter = arg.slice("--linter=".length);
   else if (arg === "--no-linter") linter = "none";
+  else if (arg === "--intarsio") intarsio = true;
+  else if (arg === "--no-intarsio") intarsio = false;
   else if (arg === "--tailwind") tailwind = true;
   else if (arg === "--no-tailwind") tailwind = false;
   else if (arg === "--git") git = true;
@@ -111,6 +114,8 @@ ${TEMPLATES.map((t) => `    ${t.name.padEnd(8)} ${t.hint}`).join("\n")}
   options
     -t, --template <name>   template to scaffold (default: base)
     --linter <name>         ${LINTERS.map((l) => l.name).join(" | ")} (default: none)
+    --intarsio              draw the pages with intarsio, borgo's own engine:
+                            server components, "use client" (default: on)
     --tailwind              wire tailwind v4: the deps, and a style.css that
                             begins with @import "tailwindcss" (default: off)
     --git                   git init plus an initial commit (default: on)
@@ -121,7 +126,7 @@ ${TEMPLATES.map((t) => `    ${t.name.padEnd(8)} ${t.hint}`).join("\n")}
     -y, --yes               take every default, ask nothing
     -h, --help              this text
 
-  every on/off option has a --no- twin: --no-tailwind, --no-git, --no-docker,
+  every on/off option has a --no- twin: --no-intarsio, --no-tailwind, --no-git, --no-docker,
   --no-vscode, --no-linter, --no-install, --no-start.
 
   the linter choice wires "lint" and "format" scripts and writes its config:
@@ -229,6 +234,7 @@ const askYesNo = async (label: string, fallback: boolean): Promise<boolean> => {
 const shouldAsk = interactive && !yes;
 const pending =
   template === undefined ||
+  intarsio === undefined ||
   tailwind === undefined ||
   linter === undefined ||
   git === undefined ||
@@ -266,6 +272,17 @@ if (!isTemplate(template)) {
     `unknown template "${template}" - available: ${TEMPLATES.map((t) => t.name).join(", ")}`,
   );
   process.exit(1);
+}
+
+// asked of new apps only: an app that upgrades keeps the engine it has. Said in
+// package.json either way, so that whoever opens the app sees which one it is
+if (intarsio === undefined) {
+  if (shouldAsk) {
+    console.log(`  ${dim("intarsio is borgo's own engine: server components, less javascript sent. react draws the pages without it")}`);
+    intarsio = await askYesNo("use intarsio", true);
+  } else {
+    intarsio = true;
+  }
 }
 
 if (tailwind === undefined) {
@@ -395,7 +412,9 @@ const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  borgo?: { engine: "intarsio" | "react" };
 };
+pkg.borgo = { engine: intarsio ? "intarsio" : "react" };
 const addDevDeps = (deps: Record<string, string>) => {
   pkg.devDependencies = { ...pkg.devDependencies, ...deps };
 };
@@ -841,6 +860,9 @@ const included = [
   ...(template === "site"
     ? [`${sage(ok)} .env        ${dim("BORGO_ORIGIN=http://localhost:3000 " + dot + " gitignored " + dot + " the server sets its own, see .env.example")}`]
     : []),
+  intarsio
+    ? `${sage(ok)} engine      ${dim("intarsio " + dot + " \"borgo\" in package.json, \"react\" to change it")}`
+    : `${dim(dot)} engine      ${dim("react " + dot + " \"borgo\" in package.json, \"intarsio\" to change it")}`,
   docker
     ? `${sage(ok)} docker      ${dim("Dockerfile " + dot + " docker-compose.yml " + dot + " .dockerignore")}`
     : `${dim(dot)} docker      ${dim("no docker files")}`,
