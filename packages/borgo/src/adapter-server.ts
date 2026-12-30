@@ -70,6 +70,18 @@ export class DocumentIslands {
   row(id: string, name: string, client: string, props: string) {
     if (this.key) this.rows.set(id, `${JSON.stringify(id)}:[${JSON.stringify(name)},${JSON.stringify(client)},${props}]`);
   }
+  // what a page that is kept knows of them, and the same page when parts of it are drawn for a visitor (live-server.ts)
+  state(): object | null {
+    return this.any ? { key: this.key, css: [...this.css], rows: [...this.rows] } : null;
+  }
+  resume(kept: unknown) {
+    this.early = false;
+    if (!kept) return;
+    const { css, rows } = kept as { css: string[]; rows: [string, string][] };
+    this.any = true;
+    for (const name of css) this.css.add(name);
+    for (const [id, row] of rows) this.rows.set(id, row);
+  }
   // for <head>, which leaves now: what is drawn from here on brings its own
   headHtml(nonceAttr: string, redact: (text: string) => string): string {
     this.early = false;

@@ -104,6 +104,9 @@ type isrPolicy struct {
 	// name the two processes use for it and given to every address no route
 	// answers. Its status is 404, the only one a copy may have beside 200
 	notFound bool
+	// a guard of the page, or middleware.ts, is asked for each visitor, before
+	// a byte of the copy: only a page with a live part is kept so (isr_live.go)
+	guarded bool
 }
 
 // notFoundSharedPath is the name the shared copy of the 404 page is asked
@@ -657,7 +660,7 @@ func varyBeyondEncoding(h http.Header) string {
 
 // transientHeader names what a stored copy must not carry into a replay
 var transientHeader = map[string]bool{
-	bootHeader: true, keptHeader: true, "Date": true, "Content-Length": true, "Content-Encoding": true,
+	bootHeader: true, keptHeader: true, liveHeader: true, "Date": true, "Content-Length": true, "Content-Encoding": true,
 	"Transfer-Encoding": true, "Connection": true, "Keep-Alive": true,
 }
 
@@ -677,6 +680,8 @@ type cachedPage struct {
 	// when the first of the components kept in it is old (purgelog.go); zero
 	// for none
 	until time.Time
+	// its live parts, and the page in pieces around them (isr_live.go)
+	live *livePage
 	// the copy's query is one its page declared (cacheQuery): not one of the
 	// few copies a page keeps of queries it never named
 	declaredQuery bool
@@ -756,7 +761,7 @@ func cacheBudget() int64 {
 }
 
 // what a copy weighs in the budget
-func (e *cachedPage) weight() int64 { return int64(len(e.body) + len(e.gz)) }
+func (e *cachedPage) weight() int64 { return int64(len(e.body)+len(e.gz)) + e.live.weight() }
 
 // the key of the page a copy is a query of, and whether it is one
 func queryBase(key string) (string, bool) {
@@ -1476,6 +1481,10 @@ type isr struct {
 	retired bool
 	mint    func() string
 	render  sharedRenderer
+	// asks the render service for the live parts of a kept page, as any page
+	// is asked for, and how long they may take: set by newFrontHandler
+	parts     func(w http.ResponseWriter, r *http.Request)
+	partsWait time.Duration
 }
 
 func newIsr(render sharedRenderer, persist *isrPersist, logf func(string)) *isr {
@@ -1627,8 +1636,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 			if ref.cool > 0 {
 				if entry := i.cache.get(key); entry != nil {
 					i.mu.Unlock()
-					i.respond(w, r, entry, "stale")
-					return isrServed
+					return i.answer(w, r, key, policy, entry, "stale")
 				}
 			}
 			i.mu.Unlock()
@@ -1641,16 +1649,14 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	entry := i.cache.get(key)
 	if entry != nil && fresh(entry, policy, now) {
 		i.mu.Unlock()
-		i.respond(w, r, entry, "hit")
-		return isrServed
+		return i.answer(w, r, key, policy, entry, "hit")
 	}
 	if entry != nil {
 		// stale is still a page: served now, replaced in the background,
 		// one regeneration however wide the burst
 		i.regenerate(key, r, policy, true)
 		i.mu.Unlock()
-		i.respond(w, r, entry, "stale")
-		return isrServed
+		return i.answer(w, r, key, policy, entry, "stale")
 	}
 	flight := i.regenerate(key, r, policy, false)
 	i.mu.Unlock()
@@ -1681,7 +1687,16 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	if doomed {
 		r = r.WithContext(context.WithValue(r.Context(), edgeKey{}, (*edgeShare)(nil)))
 	}
-	i.respond(w, r, flight.result, "miss")
+	return i.answer(w, r, key, policy, flight.result, "miss")
+}
+
+// answer replays a copy, with its live parts where it has any
+func (i *isr) answer(w http.ResponseWriter, r *http.Request, key string, policy *isrPolicy, entry *cachedPage, state string) isrOutcome {
+	if entry.live != nil && !i.respondLive(w, r, key, policy, entry, state) {
+		return isrBypass
+	} else if entry.live == nil {
+		i.respond(w, r, entry, state)
+	}
 	return isrServed
 }
 
@@ -1813,8 +1828,12 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			if policy.notFound && status == http.StatusNotFound {
 				storedAs = http.StatusOK
 			}
-			if reason = cmp.Or(notTheAnswer(anon, header), unstorable(storedAs, header, html)); reason == "" {
-				entry = newCachedPage(status, header, html, policy, i.now())
+			live, page, broken := cutLive(header, html)
+			if reason = cmp.Or(notTheAnswer(anon, header), unstorable(storedAs, header, page)); reason == "" && broken != nil {
+				reason = broken.Error()
+			}
+			if reason == "" {
+				entry = newCachedPage(status, header, page, policy, i.now(), live)
 				parts = keptIn(header, of)
 				parts.join(entry)
 				// the version of the messages is a client's word, not one of the
@@ -1889,7 +1908,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 }
 
 // newCachedPage is the copy an answer is kept as
-func newCachedPage(status int, header http.Header, html string, policy *isrPolicy, now time.Time) *cachedPage {
+func newCachedPage(status int, header http.Header, html string, policy *isrPolicy, now time.Time, live *livePage) *cachedPage {
 	body := []byte(html)
 	entry := &cachedPage{
 		body:          body,
@@ -1898,6 +1917,7 @@ func newCachedPage(status int, header http.Header, html string, policy *isrPolic
 		storedAt:      now,
 		tags:          policy.tags,
 		declaredQuery: policy.queryDeclared,
+		live:          live,
 	}
 	entry.compress(header.Get("Content-Type"))
 	for name, values := range header {
@@ -2026,6 +2046,10 @@ func (e *cachedPage) header(name string) string {
 
 // compress makes the gzip a copy is stored with, once for all its replays
 func (e *cachedPage) compress(contentType string) {
+	if e.live != nil {
+		e.live.cut(e.body, e.nonce)
+		return
+	}
 	if strings.HasPrefix(contentType, "image/") && !strings.HasPrefix(contentType, "image/svg") {
 		return
 	}
@@ -2286,13 +2310,17 @@ type savedMeta struct {
 	DeclaredQuery bool `json:"declaredQuery,omitempty"`
 	// when the first component kept in it is old, in ms
 	Until int64 `json:"until,omitempty"`
+	// the frame of its live parts, as the render service said it
+	Live string `json:"live,omitempty"`
 }
 
 // bodySum is what the meta vouches with: a short content hash, not a
 // cryptographic commitment - the attacker it defends against is a crash
-func bodySum(body []byte) string {
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:])[:16]
+func bodySum(body []byte, live string) string {
+	h := sha256.New()
+	h.Write(body)
+	io.WriteString(h, live)
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func (i *isr) fileFor(key string) string {
@@ -2317,9 +2345,12 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	if !entry.until.IsZero() {
 		meta.Until = entry.until.UnixMilli()
 	}
+	if entry.live != nil {
+		meta.Live = string(entry.live.raw)
+	}
 	body := entry.body
 	i.toSave[key] = func() {
-		meta.Sum = bodySum(body)
+		meta.Sum = bodySum(body, meta.Live)
 		// unique temp names per save: two saves of one key ms apart must not
 		// share a scratch file either
 		// the generation makes it unique inside this process; the random suffix
@@ -2564,12 +2595,19 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 	if err != nil {
 		return nil, "", readVerdict(err)
 	}
-	if len(body) != meta.Bytes || meta.Sum == "" || bodySum(body) != meta.Sum {
+	if len(body) != meta.Bytes || meta.Sum == "" || bodySum(body, meta.Live) != meta.Sum {
 		return nil, "", savedSweep
 	}
 	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
 	if meta.Until != 0 {
 		entry.until = time.UnixMilli(meta.Until)
+	}
+	if len(meta.Live) > 0 {
+		live, err := readLive([]byte(meta.Live), len(body))
+		if err != nil {
+			return nil, "", savedSweep
+		}
+		entry.live = live
 	}
 	entry.compress(entry.header("Content-Type"))
 	return entry, meta.Key, savedLoad

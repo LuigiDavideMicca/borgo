@@ -552,7 +552,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader, fillHeader, purgedHeader} {
+	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader, fillHeader, purgedHeader, liveHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -962,6 +962,12 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	f.draw(w, r)
+}
+
+// draw has the render service answer a page as its visitor asks for it: the
+// page, or the live parts of one that is kept (isr_live.go)
+func (f *front) draw(w http.ResponseWriter, r *http.Request) {
 	// what the app's middleware forwarded, encoded before the hop: locals.go
 	r, ok := withEncodedLocals(w, r)
 	if !ok {
@@ -1207,6 +1213,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if encoded := encodedLocals(pr.In); encoded != "" {
 				pr.Out.Header.Set(localsHeader, encoded)
 			}
+			if ask := liveAskOf(pr.In); ask != nil {
+				ask.put(pr.Out)
+			}
 		},
 		// the render service sets neither; if it ever did, the names stay
 		// between the two processes
@@ -1231,6 +1240,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(languageHeader)
 			res.Header.Del(siteHeader)
 			res.Header.Del(tenantHeader)
+			if res.Request == nil || liveAskOf(res.Request) == nil {
+				res.Header.Del(liveHeader)
+			}
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with
@@ -1321,6 +1333,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		})
 	}
 	self = f
+	if opts.isr != nil {
+		opts.isr.parts, opts.isr.partsWait = f.draw, timeout
+	}
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withholdFromCrossSite(withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded)))

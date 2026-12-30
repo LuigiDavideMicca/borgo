@@ -368,7 +368,7 @@ func TestReloadLeavesNoOldCopyOnDisk(t *testing.T) {
 				}
 				key := fmt.Sprintf("http://localhost/p%d-%d", n, i%20)
 				old.mu.Lock()
-				entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, "<html>alpha</html>", policy, time.Now())
+				entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, "<html>alpha</html>", policy, time.Now(), nil)
 				old.cache.store(key, entry)
 				old.saveEntry(key, entry)
 				old.mu.Unlock()
@@ -917,7 +917,7 @@ func TestReloadKeepsTenantsApart(t *testing.T) {
 	pages := b.current.Load().pages
 	policy := &isrPolicy{seconds: 60}
 	pages.mu.Lock()
-	pages.cache.store(keyOf("a"), newCachedPage(200, http.Header{}, "a's", policy, time.Now()))
+	pages.cache.store(keyOf("a"), newCachedPage(200, http.Header{}, "a's", policy, time.Now(), nil))
 	other := pages.cache.get(keyOf("b"))
 	pages.mu.Unlock()
 	if other != nil || localIsr() != pages {

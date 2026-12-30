@@ -661,11 +661,11 @@ test("borgo export draws it in its place, without a word", async () => {
 
 test("an app that imports none of it loads none of it", () => {
   const src = join(import.meta.dir, "../src");
-  const mine = /^keep(-[a-z]+)?\.ts$/;
+  const mine = /^(?:keep(-[a-z]+)?|live-server)\.ts$/;
   for (const file of new Bun.Glob("**/*.{ts,tsx,js}").scanSync(src)) {
     if (mine.test(file)) continue;
     // a type is nothing at run time; the server's import waits for the mark keep.ts leaves
-    const taken = [...readFileSync(join(src, file), "utf8").matchAll(/^.*["'](?:\.\.?\/)+keep(?:-[a-z]+)?["'].*$/gm)].map((one) => one[0].trim()).filter((line) => !/^import type |import\("\.\/keep"\)\.KeepSlot/.test(line));
+    const taken = [...readFileSync(join(src, file), "utf8").matchAll(/^.*["'](?:\.\.?\/)+(?:keep(?:-[a-z]+)?|live-server)["'].*$/gm)].map((one) => one[0].trim()).filter((line) => !/^import type |import\("\.\/keep"\)\.KeepSlot|: import\("\.\/keep-server"\)\.KeepServer \| null = keepSlot$/.test(line));
     expect([file, taken]).toEqual([file, file === "server.ts" ? ['? (await import("./keep-server")).keepServer(keepSlot, {'] : []]);
   }
 });

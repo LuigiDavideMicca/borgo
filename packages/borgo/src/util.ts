@@ -24,6 +24,7 @@ import { PAGE_HEADER } from "./permission-scope";
 import { SITE_HEADER, type Site } from "./sites";
 import { placeFact } from "./tenants";
 import { TENANT_HEADER, TENANT_SCRIPT_ID, tenantName } from "./tenants-server";
+import type { DrawnPart, LiveAsk, LivePart, PageEnd } from "./live-server";
 import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
@@ -34,6 +35,7 @@ import {
   type GuardData,
   jsonLdTexts,
   loadRoute,
+  passed,
   rememberGuarded,
   routeGuards,
   resolveHead,
@@ -783,6 +785,13 @@ export const SHARED_RENDER_HEADER = "X-Borgo-Shared";
 // front - borgo export: rendered for the one who asks, as any document, and
 // marked when a slot of it failed to load
 export const STRICT_RENDER_HEADER = "X-Borgo-Strict";
+// borgo-framework/keep's live(), between the front and this process. On a
+// shared render: how long the frame in front of the page's bytes is. On a
+// request: that it asks for the parts of a kept page. On its answer: "1", they
+// follow; "no", the kept page is not this request's
+export const LIVE_HEADER = "X-Borgo-Live";
+// ...and which headers middleware.ts added, for the kept page to carry
+export const LIVE_ADDED_HEADER = "X-Borgo-Live-Added";
 // on every response in render mode: the go front reloads the page policy
 // table when the stamp changes, i.e. when this process was restarted
 export const BOOT_HEADER = "X-Borgo-Boot";
@@ -1494,6 +1503,8 @@ export type RenderPageOptions = {
   // body, asked for once the body is rendered - what the page's script carries, and the entry that hydrates them
   // (server.ts). Absent, or null for a page that drew none: the document ends as it always did
   boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[] } | null;
+  // what is written in front of the last scripts of a server page, told what stands before them (keep-server.ts, ending)
+  ending?: (end: PageEnd) => string;
   shell: ShellParts;
   security: Security | null;
   // (BORGO_NAVIGATION) what a tab that begins with this page is told: window.__BORGO_NAV__ of tab.ts
@@ -1611,6 +1622,103 @@ const gatherBody = async (chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array
   return Buffer.concat(parts);
 };
 
+// The token of a request's forms, and what its cookie is called: over https the
+// cookie has the name no sibling can set, and a bare one - of 1.x, or tossed -
+// is replaced by a fresh token and never adopted
+function formCookie(req: Request, options: Pick<RenderPageOptions, "csrfCookieAttrs" | "tenantSecure">) {
+  const attrs = options.csrfCookieAttrs;
+  const csrfCookieAttrs = options.tenantSecure?.(req) && !attrs.includes("Secure") ? `${attrs}; Secure` : attrs;
+  const cookieHeader = req.headers.get("cookie");
+  const csrfCookie = csrfCookieAttrs.includes("Secure") ? HOST_PREFIX + CSRF_COOKIE : CSRF_COOKIE;
+  const readable = csrfCookie === CSRF_COOKIE || hasCookie(cookieHeader, csrfCookie);
+  return { csrfCookie, csrfCookieAttrs, cookieHeader, cookieToken: readable ? csrfCookieValue(cookieHeader) : "" };
+}
+// ...set by the document itself, where its headers have left
+const cookieScript = (name: string, token: string, attrs: string, nonceAttr: string) =>
+  `<script${nonceAttr}>document.cookie=${scriptJson(`${name}=`)}+${maskedTokenScript(token)}+${scriptJson(`; ${attrs}`)}</script>`;
+
+// What a page that never hydrates tells the browser before its islands' own
+// scripts: nothing, where it drew no client component and no island of React's
+function serverScripts(
+  req: Request,
+  options: Pick<RenderPageOptions, "nav" | "navEntry" | "tenantStamp" | "origin">,
+  { bound, reacts, shell, policy, language, site, nonceAttr, redactText }: { bound: ReturnType<NonNullable<RenderPageOptions["boundaries"]>>; reacts: boolean; shell: ShellParts; policy: string; language: I18nPayload | null; site: Site | null; nonceAttr: string; redactText: (text: string) => string },
+): string {
+  // (a tab that goes on by data may come to a hydrated page, which writes its head in the browser and asks for the origin)
+  // (one of islands alone is given the entry of a page with no client component of its own: the way to the next page is there)
+  const roads = !bound && reacts && options.nav ? options.navEntry : undefined;
+  const tab = (bound || roads) && options.nav ? navScript(options.nav()) + policy + shell.stateTail.slice(0, -"</script>".length) : undefined;
+  const said = reacts || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : tab && options.origin ? originScript(options.origin, nonceAttr) : "") : "";
+  return said + (bound ? boundaryTail(tab ? { ...bound, nav: tab } : bound, nonceAttr, redactText) : roads ? `<script${nonceAttr}>${tab!.slice(1)}</script><script type="module" src="${escapeHtml(roads)}"${nonceAttr}></script>` : "");
+}
+
+/**
+ * The parts of a kept page that are one visitor's (live-server.ts), as lines
+ * the front reads: ["v"] at once, then ["p", n, html], ["x", n] for one that
+ * failed or ["b", n] for one that bars the page from being kept, as each is
+ * drawn, and ["z", html] - the end of the page, with what the parts need of it.
+ */
+export function renderLive(
+  req: Request,
+  route: Route,
+  params: RouteParamValues,
+  options: RenderPageOptions,
+  ask: LiveAsk,
+  draw: (part: LivePart, n: number, around: (element: import("react").ReactElement) => import("react").ReactNode, nonce: string) => Promise<DrawnPart>,
+): Response {
+  const { redactText = (text) => text, randomToken = () => crypto.randomUUID().replaceAll("-", "") } = options;
+  const { nonce, page } = ask;
+  const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
+  const { csrfCookie, csrfCookieAttrs, cookieToken } = formCookie(req, options);
+  const csrfToken = cookieToken || randomToken();
+  let formed = false;
+  const site = options.site?.(req) ?? null;
+  const language = options.i18n?.(req, route, params) ?? null;
+  const [theme, axes] = [options.theme?.(req) ?? null, options.axes?.(req)];
+  const adapters = options.adapterIslands?.((page.adapters as { key?: string } | null)?.key ?? randomToken());
+  if (adapters) adapters.resume(page.adapters);
+  const islands = { rendered: 0 };
+  const watch: import("./adapter-islands").IslandWatch = () => void islands.rendered++;
+  if (adapters) watch.adapter = adapters;
+  const around = (element: import("react").ReactNode) => withCsrf(withTheme(withSite(withI18n(withIslandWatch(element, watch), language), site), theme, axes), csrfToken, () => (formed = true));
+  const shell = options.shellFor?.(req) ?? options.shell;
+  const ending = (): string => {
+    const reacts = islands.rendered > (adapters?.count ?? 0);
+    const policy = routeCsp(route).key ? `;window.__BORGO_CSP__=${scriptJson(routeCsp(route).key)}` : "";
+    return (
+      (formed && !cookieToken ? cookieScript(csrfCookie, csrfToken, csrfCookieAttrs, nonceAttr) : "") +
+      (reacts && !page.reacts && !page.bound ? serverScripts(req, options, { bound: null, reacts, shell, policy, language, site, nonceAttr, redactText }) : "") +
+      (adapters?.tail(nonceAttr, redactText) ?? "") +
+      (reacts || page.reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain).replaceAll(NONCE_SLOT, nonceAttr)
+    );
+  };
+  let gone = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const say = (...line: unknown[]) => {
+        if (!gone) controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
+      };
+      say("v");
+      void Promise.all(
+        ask.parts.map(async (part, n) => {
+          const drawn = await draw(part, n, around, nonce);
+          if ("html" in drawn) say("p", n, redactText(drawn.html));
+          else say("bar" in drawn ? "b" : "x", n);
+        }),
+      )
+        .then(() => say("z", ending()))
+        .catch((error) => (options.onError ?? console.error)(error))
+        .finally(() => {
+          if (!gone) controller.close();
+        });
+    },
+    cancel() {
+      gone = true;
+    },
+  });
+  return new Response(body, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "private, no-store", [LIVE_HEADER]: "1" } });
+}
+
 export async function renderPage(
   req: Request,
   route: Route,
@@ -1623,7 +1731,6 @@ export async function renderPage(
   const {
     dev,
     security,
-    csrfCookieAttrs: attrs,
     runLoader,
     compose,
     renderToStream,
@@ -1632,7 +1739,6 @@ export async function renderPage(
     onError = console.error,
   } = options;
 
-  const csrfCookieAttrs = options.tenantSecure?.(req) && !attrs.includes("Secure") ? `${attrs}; Secure` : attrs;
   const shell = options.shellFor?.(req) ?? options.shell;
   const apiCookies = [...extraCookies];
   const loaded = await runLoader(req, route, params, (c) => apiCookies.push(...c));
@@ -1644,12 +1750,8 @@ export async function renderPage(
   // nothing: a token frozen into a copy served to everyone matches nobody's
   // cookie, so the field renders empty and the cache's residue check refuses
   // the page rather than sharing a broken form that looks like a working one
-  const cookieHeader = req.headers.get("cookie");
-  // over https the cookie has the name no sibling can set, and a bare one -
-  // of 1.x, or tossed - is replaced by a fresh token and never adopted
-  const csrfCookie = csrfCookieAttrs.includes("Secure") ? HOST_PREFIX + CSRF_COOKIE : CSRF_COOKIE;
-  const readable = csrfCookie === CSRF_COOKIE || hasCookie(cookieHeader, csrfCookie);
-  const cookieToken = options.sharedRender || !readable ? "" : csrfCookieValue(cookieHeader);
+  const { csrfCookie, csrfCookieAttrs, cookieHeader, cookieToken: held } = formCookie(req, options);
+  const cookieToken = options.sharedRender ? "" : held;
   const csrfToken = options.sharedRender ? "" : cookieToken || randomToken();
   // The cookie is issued to a browser that has a use for it, and a page
   // nobody posts from sets none. Three uses: a <CsrfField /> rendered into
@@ -1737,12 +1839,12 @@ export async function renderPage(
       // page that rendered none ships no javascript at all
       const bound = options.boundaries?.() ?? null;
       const reacts = islands.rendered > (adapters?.count ?? 0);
-      // (a tab that goes on by data may come to a hydrated page, which writes its head in the browser and asks for the origin)
-      // (one of islands alone is given the entry of a page with no client component of its own: the way to the next page is there)
-      const roads = !bound && reacts && options.nav ? options.navEntry : undefined;
-      const tab = (bound || roads) && options.nav ? navScript(options.nav()) + policy + shell.stateTail.slice(0, -"</script>".length) : undefined;
-      const said = reacts || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : tab && options.origin ? originScript(options.origin, nonceAttr) : "") : "";
-      return said + (bound ? boundaryTail(tab ? { ...bound, nav: tab } : bound, nonceAttr, redactText) : roads ? `<script${nonceAttr}>${tab!.slice(1)}</script><script type="module" src="${escapeHtml(roads)}"${nonceAttr}></script>` : "") + (adapters?.tail(nonceAttr, redactText) ?? "") + fill(reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+      return (
+        serverScripts(req, options, { bound, reacts, shell, policy, language, site, nonceAttr, redactText }) +
+        (options.ending?.({ bound: bound !== null, reacts, adapters: adapters?.state() ?? null }) ?? "") +
+        (adapters?.tail(nonceAttr, redactText) ?? "") +
+        fill(reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain)
+      );
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head
@@ -1771,9 +1873,7 @@ export async function renderPage(
   // nothing, and one whose script is refused is still covered by the
   // browser's word on who posted
   const lateCookie = () =>
-    mintable && csrf.used && !csrf.sent
-      ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${csrfCookie}=`)}+${maskedTokenScript(csrfToken)}+${scriptJson(`; ${csrfCookieAttrs}`)}</script>`
-      : "";
+    mintable && csrf.used && !csrf.sent ? cookieScript(csrfCookie, csrfToken, csrfCookieAttrs, nonceAttr) : "";
 
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
@@ -1849,6 +1949,23 @@ export function freshCookieRequest(req: Request, setCookies: string[]): Request 
 // the match a request already did, handed on
 export type RouteMatch = { route: Route; params: RouteParamValues };
 
+// The request of the copy everybody is served, as a page's loader is given it.
+// It has nobody's cookie; who asks for one is told on, since the page they get
+// is the one of who is not signed in. A clone of it says nothing
+function nobodysRequest(req: Request, read: (what: string) => void): Request {
+  const own = new Request(req.url, { headers: req.headers });
+  for (const method of ["get", "has"] as const) {
+    const real = Headers.prototype[method];
+    Object.defineProperty(own.headers, method, {
+      value: (name: string) => {
+        if (/^(cookie|authorization|user-agent|x-forwarded-for)$/i.test(name)) read(`the ${name.toLowerCase()} header`);
+        return (real as (this: Headers, name: string) => unknown).call(own.headers, name);
+      },
+    });
+  }
+  return own;
+}
+
 export type RunLoaderFn = (
   req: Request,
   route: Route,
@@ -1892,12 +2009,16 @@ export function routeLoaders(wiring: {
   // whether the request is the go front's cache asking for the copy every
   // visitor is served, and where to say that a loader read the country there
   sharedRender?: (req: Request) => boolean;
+  // told what a loader reads of a visitor in that copy, where nobody is there: null in an app that does not ask (keep-server.ts)
+  sharedRead?: (req: Request) => ((what: string) => void) | null;
   // the request as the page is told of it: a navigation by data asks for the page's own address (navigation-server.ts)
   told?: (req: Request) => Request;
   // what the request may ask of borgo-framework/permissions
   permissionsFor?: (req: Request) => GivenPermissions;
+  // whether the request draws the copy of a page whose guards run for each visitor before it is sent
+  verdictFirst?: (req: Request, route: Route) => boolean;
   warn?: (line: string) => void;
-}): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
+}): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]>; askGuards: NonNullable<ActionOptions["runGuards"]> } {
   const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, siteFor, sharedRender } = wiring;
   const warn = wiring.warn ?? ((line: string) => console.error(line));
   // said once per page: a shared copy is rendered for nobody, so the country
@@ -1937,9 +2058,21 @@ export function routeLoaders(wiring: {
       ...(wiring.permissionsFor ?? nobodysPermissions)(req),
     };
     if (!shared) return ctx;
+    const read = wiring.sharedRead?.(req);
+    if (read) {
+      const noted = (name: "session" | "locals" | "guarded", what: string) => {
+        const value = ctx[name];
+        Object.defineProperty(ctx, name, { enumerable: true, configurable: true, get: () => (read(what), value) });
+      };
+      noted("session", "the session");
+      noted("locals", "the locals of api/middleware.go");
+      if (wiring.verdictFirst?.(req, route)) noted("guarded", "what the guard handed down");
+      ctx.request = nobodysRequest(ctx.request, read);
+    }
     return Object.defineProperty(ctx, "country", {
       enumerable: true,
       get() {
+        read?.("the visitor's country");
         if (!warnedShared.has(route.file)) {
           warnedShared.add(route.file);
           warn(
@@ -1951,11 +2084,15 @@ export function routeLoaders(wiring: {
     });
   };
   return {
+    // the guards alone, as they run in front of the loaders: for a page that is kept, whose parts are asked for
+    askGuards: (req, route, params, onSetCookie) => (guarded(route) ? passed(route, context(req, req, route, params, onSetCookie)) : Promise.resolve(null)),
     runLoader: (req, route, params, onSetCookie) =>
       route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
           loadRoute(route, context(req, req, route, params, onSetCookie), {
             bare: route === serverError,
+            // the copy for whoever the guards let in: they are asked before it is sent (askGuards)
+            unguarded: wiring.verdictFirst?.(req, route) ?? false,
             // a slot that failed to load is shown as failed, and said here: nothing else would
             onSlotError: (error, slot) => {
               noteSlotFailure(req, slot);

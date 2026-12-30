@@ -258,7 +258,7 @@ describe("a copy", () => {
     let sync: unknown;
     // a page whose components are all kept is written in one go, as a string and not a promise
     const server = slot.host!;
-    slot.host = { draw: (kept, props) => (sync = server.draw(kept, props)) as never };
+    slot.host = { ...server, draw: (kept, props) => (sync = server.draw(kept, props)) as never };
     await visit(<One />);
     slot.host = server;
     expect(sync).not.toBeInstanceOf(Promise);

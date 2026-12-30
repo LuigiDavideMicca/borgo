@@ -41,6 +41,7 @@ const ALLOWED: Record<string, [line: string, why: string][]> = {
     ["const fill = (fillAmbient() ?? drawing.fill?.()) as Fill | undefined;", "a can that is another's is refused in whatever fill it is, and nothing is answered with it"],
     ["for (const one of copy.stores as ReadonlySet<AsyncLocalStorage<unknown>>) if (outside(() => rawStore(one)) !== nothingIn(one)) return asyncContext();", "compared, as the first"],
     ["if (asking.ambient() !== at) at.astray = true;", "compared: the page's own, `at`, is what is used"],
+    ["if (asking.ambient() !== at) at.astray = true;", "compared: the page's own, `at`, is what is used; for a live component"],
   ],
   "ssr-string/engine.js": [["if (als && als.ambient() !== r) return als.run(r, withState, r, fn);", "compared, to enter it once"]],
 };

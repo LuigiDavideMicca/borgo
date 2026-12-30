@@ -250,7 +250,7 @@ func TestIsrACopyRenderedAgainAtOnceKeepsItsFile(t *testing.T) {
 	i := newIsr(nil, &isrPersist{dir: dir, buildID: "b"}, func(string) {})
 	const key = "http://example.com\x00/news"
 	put := func(body string) {
-		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, &isrPolicy{manual: true}, time.Now())
+		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, &isrPolicy{manual: true}, time.Now(), nil)
 		i.cache.store(key, entry)
 		i.saveEntry(key, entry)
 	}
@@ -288,7 +288,7 @@ func TestIsrASlowDiskHoldsFewWriters(t *testing.T) {
 	save := func(key, body string) {
 		i.mu.Lock()
 		defer i.mu.Unlock()
-		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, policy, time.Now())
+		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, policy, time.Now(), nil)
 		i.cache.store(key, entry)
 		i.saveEntry(key, entry)
 	}

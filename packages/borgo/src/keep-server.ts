@@ -9,11 +9,12 @@ import { csrfRuntime, withI18n, withIslandWatch, withSite, withTheme } from "./i
 import type { IslandWatch } from "./adapter-islands";
 import { LANGUAGE_HEADER } from "./i18n";
 import { pageLanguage, pagePayload, serverTranslator, type I18nRuntime } from "./i18n-server";
-import { areTags, type Kept, type KeepSlot } from "./keep";
+import { areTags, type Kept, type KeepSlot, type Live } from "./keep";
 import { carryProps, decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
 import { KEEP_COPY_BYTES, KeepStore, purgedBy, PurgeCount, type Copy, type Hole, type Purge } from "./keep-store";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
 import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, outOfFill, type Watching } from "./keep-watch";
+import { cookieLost, drawLive, liveParts, liveProps, namesAbove, type DrawnPart, type LivePart, type LivePlaces, type LiveRefusal, type PageEnd } from "./live-server";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import { nobodysPermissions, permissionsOf } from "./given-permissions";
@@ -26,7 +27,7 @@ import type { LoaderContext, Route } from "./router";
 import { placeFact } from "./tenants";
 import { SITE_HEADER, type Site } from "./sites";
 import { TENANT_HEADER, tenantName } from "./tenants-server";
-import { countryFrom, envInt, localsFrom, onceFor, pageAddress, requestApiClient, sessionFrom, SESSION_HEADER, LOCALS_HEADER, SHARED_RENDER_HEADER } from "./util";
+import { countryFrom, envInt, localsFrom, onceFor, pageAddress, requestApiClient, sessionFrom, SESSION_HEADER, LOCALS_HEADER, SHARED_RENDER_HEADER, STRICT_RENDER_HEADER } from "./util";
 
 /** On a shared render: a component of it was not kept, so the page is not either. */
 export const UNKEPT_HEADER = "X-Borgo-Unkept";
@@ -82,12 +83,16 @@ export type KeepWiring = {
   api: string;
   apiDefaults: Record<string, string>;
   retries: number;
-  // the visitor's own client, for a component drawn in its place
-  apiFor: (req: Request) => ApiClient;
+  // the visitor's own client, for a component drawn in its place; `heard`: told of each answer
+  apiFor: (req: Request, onSetCookie?: undefined, heard?: (call: string, res: Response) => void) => ApiClient;
   // what a component that is drawn in place may ask, of its page's visitor
   permissionsFor?: (req: Request) => GivenPermissions;
   // the origin the app declares, if it does
   origin?: string | null;
+  // what a part of a kept page that failed is told to, beside the log
+  report?: (error: unknown, req: Request) => void;
+  // which build this is, on a page the front keeps for its next requests
+  build?: string;
   log?: (line: string) => void;
   // for a test: BORGO_KEEP_BYTES, the entries, how long a fill may take
   bytes?: number;
@@ -115,6 +120,13 @@ type Asking = {
   tags?: Set<string>;
   until?: number;
   facts?: Facts;
+  // the live components a shared render met, and where they stand
+  places?: LivePlaces;
+  // the first thing the rest of that page asked about a visitor, who is nobody there
+  read?: string;
+  // the parts of a kept page are drawn, for the visitor of this request
+  parts?: boolean;
+  guarded?: boolean;
 };
 type Owner = Asking | Watching;
 // one fill, and everybody who waits for it
@@ -165,9 +177,25 @@ export type KeepServer = {
   questioned(asked: string): <R>(ask: () => R) => R;
   /** What a shared render says of the components in it. */
   seal(headers: Headers): void;
+  /** Whether the app has a live component: the shared render of a page is then told what it reads of a visitor. */
+  readonly watches: boolean;
+  /** What is said on the calls of that render: they are watched as a fill's are. */
+  readonly asFill: Record<string, string>;
+  /** The rest of the page a shared render draws read this of its visitor, and has none. */
+  read(req: Request, what: string): void;
+  /** The same, of what an api route that answered it says it read. */
+  heard(req: Request, call: string, res: Response): void;
+  /** Written in front of the scripts at the end of a page the front may keep with live parts. */
+  ending(end: PageEnd): string;
+  /** The page as the front keeps it with its live parts; null where it has none, or is not to be kept. */
+  frame(html: string, guarded: boolean): { head: string; html: string } | null;
+  /** One part of a kept page, for the visitor of the request in hand. */
+  part(part: LivePart, n: number, around: (element: Element) => Node, nonce: string): Promise<DrawnPart>;
 };
+// what an api route may read for a page whose copy is one for each language and theme
+const PAGES_OWN = new Set(["-", "language", "theme"]);
 
-const where = (kept: Kept) => `<${kept.name}>${kept.file ? ` (${kept.file})` : ""}`;
+const where = (kept: Pick<Kept, "name" | "file">) => `<${kept.name}>${kept.file ? ` (${kept.file})` : ""}`;
 
 export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   const { React, dev, render, languages } = wiring;
@@ -478,12 +506,12 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
 
   // --- drawing it ------------------------------------------------------------
 
-  // the component as any other of the page, with the visitor's own context
-  const inPlace = (kept: Kept, props: object, at: Asking): Element => {
+  // all that the visitor of a page has, for a component that is not kept
+  const theirs = (at: Asking, heard?: (call: string, res: Response) => void) => {
     const { req } = at;
     const facts = factsOf(at);
-    const context = {
-      api: wiring.apiFor(req),
+    return {
+      api: wiring.apiFor(req, undefined, heard),
       once: onceFor(),
       session: sessionFrom(req, render),
       locals: localsFrom(req, render),
@@ -494,6 +522,11 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       ...placeFact(facts.site),
       ...(wiring.permissionsFor ?? nobodysPermissions)(req),
     };
+  };
+
+  // the component as any other of the page, with the visitor's own context
+  const inPlace = (kept: Kept, props: object, at: Asking): Element => {
+    const context = theirs(at);
     const draw = () => kept.draw(props, context);
     return h(named(kept, at.astray ? () => at.home(draw) : draw), null);
   };
@@ -868,6 +901,47 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     }
   };
 
+  // --- live components -----------------------------------------------------------
+
+  const lives = liveParts({ lives: slot.lives, engine: engineNow, layers: wiring.layers, once, report: wiring.report ?? (() => {}) });
+  const forLive = (at: Asking) => (one: Live, refused: (error: LiveRefusal) => LiveRefusal) =>
+    theirs(at, (call, res) => {
+      if (res.headers.has("set-cookie")) throw refused(cookieLost(one, call));
+    });
+  const liveInPlace = (one: Live, props: object, at: Asking): Element => {
+    const refused = (error: LiveRefusal) => error;
+    const context = forLive(at)(one, refused);
+    const draw = () => drawLive(one, props, context, refused) as Node;
+    return h(Object.defineProperty(at.astray ? () => at.home(draw) : draw, "name", { value: `live(${one.name})` }), null);
+  };
+  // what stands in its place on the kept page: drawn as a kept component is, so it is everybody's
+  const fallbackOf = async (one: Live, n: number, at: Asking, engine: Engine, around: Around, outside: <R>(run: () => R) => R): Promise<string> => {
+    const as: Kept = { name: one.name, file: one.file, options: { revalidate: "manual" }, per: new Set<"language" | "theme">(["language", "theme"]), draw: () => one.fallback };
+    const fill = new Fill(as, at, factsOf(at), null, around.ctx, outside, {});
+    const drawn = await drawOnce(engine, fill, {}, around);
+    if (drawn instanceof NotKept) throw drawn;
+    if (drawn.holes.length || drawn.islands) throw new NotKept("holds an island or a client component, which the part that replaces it would leave behind");
+    at.until = Math.min(at.until ?? Infinity, drawn.until);
+    for (const tag of drawn.tags) (at.tags ??= new Set()).add(tag);
+    return drawn.html[0]!.join(`live${n}f`);
+  };
+  const livePlace = (one: Live, given: object, props: string, at: Asking, engine: Engine, around: Around, outside: <R>(run: () => R) => R): Element => {
+    const places = (at.places ??= { token: `l${crypto.randomUUID().replaceAll("-", "")}`, parts: [], end: null });
+    const n = places.parts.push({ name: one.name, props, mode: around.fmt.mode, scope: around.fmt.scope, above: namesAbove(around.ctx) }) - 1;
+    const Place = async () => {
+      try {
+        const html = await fallbackOf(one, n, at, engine, around, outside);
+        return h(engine.RawHtml, { html: `<!--${places.token}s${n}-->${html}<!--${places.token}e${n}-->` }) as Awaited<Node>;
+      } catch (error) {
+        const why = `the fallback of ${where(one)} ${error instanceof Error ? error.message : error}`;
+        at.unkept ??= why;
+        once(`live\n${one.name}\nfallback`, `borgo: ${why}, so the page it stands on is not kept [BORGO_E4215]`);
+        return liveInPlace(one, given, at) as Awaited<Node>;
+      }
+    };
+    return h(Place, null);
+  };
+
   drawing.fill = () => {
     const owner = engineNow()?.drawing();
     return owner instanceof Fill ? owner : undefined;
@@ -877,6 +951,34 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     if (queued || [...drawn].some((fill) => fill.renders)) for (const fill of drawn) fill.gone ??= "while it was drawn, a render that the app started itself read an async context (AsyncLocalStorage) that holds a value, and that render may be its own";
   };
   slot.host = {
+    live(one, given) {
+      const engine = engineNow();
+      const around = engine?.around() ?? null;
+      const owner = around && (engine!.drawing() as Owner | null);
+      const outer = around ? (owner instanceof Fill ? owner : undefined) : (fillHere() as Fill | undefined);
+      if (outer) throw outer.refuse("live", `holds <${one.name}>, a live component, which is drawn for each visitor`, "put it beside the kept component, on the page");
+      const at = (owner as Asking | null) ?? asking.here();
+      if (!at) throw new Error(`${where(one)}: ${lost() ?? "it is drawn outside a request [BORGO_E4211]"}`);
+      if (asking.ambient() !== at) at.astray = true;
+      const props = liveProps(given);
+      if (props instanceof KeepRefusal && dev) throw new Error(`${where(one)}: ${props.message}. Fix: ${props.fix} [BORGO_E4215]`);
+      if (!render && at.req.headers.get(STRICT_RENDER_HEADER) === "1") {
+        throw new Error(`${where(one)} is drawn for each visitor, and an exported page has nobody to ask: leave it out of the pages of borgo export [BORGO_E4215]`);
+      }
+      const fine = typeof props === "string" ? decodeProps(props) : given;
+      if (!at.shared || at.parts) return liveInPlace(one, fine, at);
+      const why =
+        props instanceof KeepRefusal ? props.message
+        : !around || !engine ? "was drawn by react-dom/server"
+        : around.wire ? "is drawn whole in an answer to a navigation"
+        : lives.barred.get(one.name) ?? (!around.plain || around.fmt.mode === 4 || around.fmt.mode === 5 || around.fmt.scope & 1
+          ? "stands inside a client component, the head, or an <svg>, <math>, <select> or <noscript>, where its fallback could not be replaced"
+          : null);
+      if (why === null) return livePlace(one, fine, props as string, at, engine!, around!, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R);
+      at.unkept ??= `${one.name}, which is live, ${why}`;
+      if (!around?.wire && around && !lives.barred.has(one.name)) once(`live\n${one.name}\n${why}`, `borgo: ${where(one)} ${why}. The page it stands on is drawn for each request, and not kept [BORGO_E4215]`);
+      return liveInPlace(one, fine, at);
+    },
     draw(kept, given) {
       // first: a hook tells whoever calls this outside a render that it is the
       // renderer's, and its value is where the component stands on this page
@@ -938,6 +1040,54 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     },
     permissions: () => (fillHere() as Fill | undefined)?.scope,
     questioned,
+    get watches() {
+      return slot.lives.size > 0;
+    },
+    asFill: { [FILL_HEADER]: "language,theme" },
+    read(req, what) {
+      const at = asking.here();
+      if (at?.shared && at.req === req) at.read ??= what;
+    },
+    heard(req, call, res) {
+      const at = asking.here();
+      if (!at?.shared || at.req !== req) return;
+      const read = (res.headers.get(READ_HEADER) ?? "what nobody can say").split(",").find((one) => !PAGES_OWN.has(one));
+      const says = /(^|[\s,])(private|no-store)\b/i.test(res.headers.get("cache-control") ?? "") || /(^|[\s,])(cookie|authorization|\*)/i.test(res.headers.get("vary") ?? "");
+      if (read) at.read ??= `${read.startsWith("permission:") ? "a permission" : read === "session" ? "the session" : read === "country" || read === "address" ? `the visitor's ${read}` : read}, through ${call}`;
+      else if (says) at.read ??= `what ${call} says is one visitor's (Cache-Control: private or no-store, or Vary)`;
+    },
+    ending(end) {
+      const at = asking.here();
+      if (!at?.places) return "";
+      at.places.end = end;
+      return `<!--${at.places.token}z-->`;
+    },
+    frame(html, guarded) {
+      const at = asking.here();
+      if (!at) return null;
+      if (!at.places) {
+        // (what a guard decides is kept for a page that was made for it, and says so by its live part)
+        if (guarded) at.unkept ??= "a guard decides who sees the page, and it has no live component to be asked with";
+        return null;
+      }
+      if (at.read) {
+        const name = at.places.parts[0]!.name;
+        at.unkept ??= `${name} is live, so the rest of its page is everybody's, and that read ${at.read}`;
+        once(`live\n${at.route?.file}\n${at.read}`, `borgo: pages/${at.route?.file} is not kept: <${name}> on it is live, so the rest of it is everybody's, and that read ${at.read}. Fix: read it in a live component [BORGO_E4215]`);
+      }
+      if (at.unkept) return null;
+      const framed = lives.frame(html, at.places, wiring.build ?? "", guarded);
+      if (typeof framed !== "string") return framed;
+      at.unkept = framed;
+      return null;
+    },
+    async part(part, n, around, nonce) {
+      const at = asking.here();
+      if (!at) return { failed: true };
+      at.parts = true;
+      await ready();
+      return lives.draw(part, n, { owner: at, req: at.req, client: at.client }, forLive(at), around, nonce, h);
+    },
     seal(headers) {
       const at = asking.here();
       if (!at) return;

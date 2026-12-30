@@ -3270,8 +3270,9 @@ function renderToHtml(element, options) {
    }
    // A page with no client code, and a part of it still waiting: were that part refused after the shell, nobody
    // could render it, and the visitor would keep its fallback. Such a page is react-dom/server's from the start
-   // (when everything is there by the end of the first walk, as above, it is the engine's).
-   if (options && options.noClient && r.blockers === 0 && r.pendingRoot === 0 && r.waits.length === 0) unsupported("a streamed part on a page without client code");
+   // (when everything is there by the end of the first walk, as above, it is the engine's; complete: the caller sends
+   // nothing before it is all there, so nothing is refused after bytes that left).
+   if (options && options.noClient && !options.complete && r.blockers === 0 && r.pendingRoot === 0 && r.waits.length === 0) unsupported("a streamed part on a page without client code");
   } catch (x) {
     // The walk is abandoned: the caller renders the page again with react-dom/server, or answers with an error.
     // Parts of it that wait on a promise must not run when it settles - they would run the app's components, its
@@ -3353,7 +3354,7 @@ function renderToHtml(element, options) {
           return;
         }
         if (r.pendingAll > 0 && options && options.noClient) {
-          if (r.waits.length > 0) return;
+          if (r.waits.length > 0 || options.complete) return;
           retire(r);
           reject(new Unsupported("a streamed part on a page without client code"));
           return;

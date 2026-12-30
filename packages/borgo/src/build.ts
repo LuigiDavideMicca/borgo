@@ -2228,6 +2228,16 @@ export function readBuildInventory(path = inventoryPath): string[] | null {
 // only the bundler knows which names it hashed: `stripe-checkout.js` matches
 // any eight-letter shape. Absent or malformed record: the empty set, which
 // pins nothing and spends a conditional request per asset
+// the word of its own every borgo build records; "" where there is none
+export function readBuildWord(path = inventoryPath): string {
+  try {
+    const { build } = JSON.parse(readFileSync(path, "utf8")) as { build?: unknown };
+    return typeof build === "string" ? build : "";
+  } catch {
+    return "";
+  }
+}
+
 export function readBuildOutputs(path = inventoryPath): BuildOutputs {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as { dir?: unknown; hashed?: unknown };

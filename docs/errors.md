@@ -407,6 +407,23 @@ Two things borgo cannot see, and does not refuse, because JavaScript and React g
 - A callback with no `await`: in `batch.then(() => can("x"))` the function is run by whoever settles the batch, maybe another visitor's request. `await batch`, then ask.
 - An effect or a lifecycle method (`useEffect`, `useLayoutEffect`, `componentDidMount`) of a document that `@react-pdf/renderer`, `ink` or another renderer made with `react-reconciler` draws on the server. They run after the drawing, in a queue all requests share. Pass the answer to the document as a prop.
 
+## BORGO_E4214
+
+A component made with `live()` answered with a `Response`, a redirect most of the time, or called a route of the api that set a cookie. A live component of a kept page is drawn when the page's status and headers have left, so neither can reach the browser. Its fallback is shown, the rest of the page is whole, and the message names the component and, for a cookie, the route. The same component on a page that is not kept is refused in the same way, so that it does not work on one page and fail on another.
+
+- To send a visitor elsewhere, do it in the page's `guard`: it is asked before the first byte, on a kept page too.
+- To set a cookie, call that route from the `guard`, or from the browser.
+
+## BORGO_E4215
+
+A page that exports `revalidate` and shows a component made with `live()` is drawn for each request and not kept. Nobody is shown anything wrong; the page costs a whole render each time. The message says why:
+
+- **The rest of the page read its visitor**: the session, a cookie, the country, or a route of the api that read the session. That part is everybody's. Read it in a live component.
+- **The live component needs its page**: it holds a client component or an `<OnlyIfDrawn>`, or it reads a React context that something on the page may provide. The first visitor who meets it is shown the fallback, and from then on the page is drawn whole. Use an `<Island>` for what runs in the browser, and pass the value of a context as a prop.
+- **Its fallback could not be replaced**: it stands inside a client component, the `<head>`, an `<svg>`, a `<select>`, or the fallback holds an island.
+- **Its props cannot be kept with the page**: they are what a kept component's may be - text, numbers, booleans, null, arrays and plain objects.
+- **`borgo export`** refuses the page, since a file has nobody to ask.
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).
