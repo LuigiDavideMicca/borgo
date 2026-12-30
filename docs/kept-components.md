@@ -129,4 +129,4 @@ With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-with
 
 `borgo export` draws a `keep` in its place, and refuses a page with a `live`: a file has nobody to ask.
 
-With `BORGO_METRICS=1`, `/metrics` counts the visits answered with a kept page and live parts (`borgo_live_pages_total`), and the parts by how each came (`borgo_live_parts_total`, `result` is `in_place`, `late` or `failed`). Many `late` ones are a slow api; a `failed` one is in the log.
+With `BORGO_METRICS=1`, `/metrics` counts the visits answered with a kept page and live parts (`borgo_live_pages_total`), and the parts by how each came (`borgo_live_parts_total`, `result` is `in_place`, `late` or `failed`). Many `late` ones are a slow api, or a machine with too much to do; a `failed` one is in the log.
