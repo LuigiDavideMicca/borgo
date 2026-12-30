@@ -201,6 +201,20 @@ describe("an intercepted request", () => {
     await Bun.sleep(5);
   });
 
+  test("in the page being left no loader has run past one that refused, and each is told what every guard handed down", async () => {
+    const ran: string[] = [];
+    let shut = "";
+    const load = (name: string) => async (c: LoaderContext) => (ran.push(`${name} ${JSON.stringify(c.guarded)}`), shut === name ? redirect("/login") : {});
+    const left = { ...grid, layouts: [{ default: Page, loader: load("outer") }, { default: Page, loader: load("inner") }], module: { default: Page, guard: () => ({ member: true }), loader: load("page") } } as never;
+    const photo: Route = { pattern: "/photos/:id", file: "photos/[id].tsx", module: { default: Page }, layouts: [] };
+    const all = ["outer", "inner", "page"];
+    for (const [at, name] of all.entries()) {
+      [shut, ran.length] = [name, 0];
+      expect(await shown(photo, hit, left, {}, "/photos")).toBeInstanceOf(Response);
+      expect(ran).toEqual(all.slice(0, at + 1).map((one) => `${one} {"member":true}`));
+    }
+  });
+
   test("a guard of the target that answers leaves the loader unasked", async () => {
     let asked = 0;
     const photo: Route = {

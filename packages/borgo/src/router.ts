@@ -515,21 +515,31 @@ export function interceptedRoute(target: Route, hit: Intercept, origin?: { route
     layouts: target.layouts.map(gated),
     slots: undefined,
     intercepts: undefined,
-    // (its slots answer for nobody: a slot's loader that fails or refuses is a corner of a page)
-    ...(origin ? { left: { ...origin, route: { ...origin.route, slots: undefined, intercepts: undefined }, told: (handed) => void (below = handed) } } : {}),
+    ...(origin ? { left: { ...origin, told: (handed) => void (below = handed) } } : {}),
   };
 }
 
 // Asks the page being left whether it lets this visitor in: its answer, or null.
-// `ctx` is of a request for its address. What its loaders return is dropped
+// `ctx` is of a request for its address. Its guards and then its loaders, as
+// loadRoute runs them and told what they are told there, but a loader after the
+// other: none has run past one that refused. What they return is dropped. Its
+// slots are not asked: one that fails or refuses is a corner of a page
 export async function passLeft(left: LeftPage, ctx: LoaderContext<RouteParamValues>): Promise<Response | null> {
-  const loaded = await loadRoute(left.route, ctx, { onGuarded: left.told });
-  if (loaded instanceof Response) return loaded;
-  // a promise among the data is what its page streams: nobody waits for it here, nor for its failure
-  const layouts = (loaded[LAYOUT_DATA] as Array<Record<string, unknown> | null> | undefined) ?? [];
-  for (const data of [loaded, ...layouts]) for (const value of Object.values(data ?? {})) if (value instanceof Promise) value.catch(() => {});
+  const passed = await passGuards(left.route, ctx);
+  if (passed instanceof Response) return passed;
+  left.told(passed.guarded);
+  for (const loader of [...left.route.layouts.map((layout) => layout.loader), left.route.module.loader]) {
+    const loaded = await loader?.(contextFor(passed));
+    if (loaded instanceof Response) return loaded;
+    unread(loaded);
+  }
   return null;
 }
+
+// a promise among data nobody is shown is what a page streams: nobody waits for it, nor for its failure
+const unread = (data: unknown): void => {
+  for (const value of Object.values(data ?? {})) if (value instanceof Promise) value.catch(() => {});
+};
 
 const withOwn = <T extends object>(ctx: T, change: Partial<T>): T =>
   Object.defineProperties(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), Object.getOwnPropertyDescriptors(change)) as T;
@@ -555,6 +565,7 @@ function gateOf(
       const handed = Object.freeze({ ...(ctx.guarded ?? {}), ...((said as object | null | undefined) ?? {}) }) as GuardData;
       const loaded = await loader(contextFor(withOwn(ctx, { guarded: handed }) as LoaderContext<RouteParamValues>));
       if (loaded instanceof Response) return loaded;
+      unread(loaded);
     }
     return said as GuardData | undefined;
   };
@@ -703,7 +714,7 @@ async function passGuards(route: Route, ctx: LoaderContext<RouteParamValues>): P
 export async function loadRoute(
   route: Route,
   given: LoaderContext<RouteParamValues>,
-  { bare = false, onSlotError, onGuarded }: { bare?: boolean; onSlotError?: (error: unknown, slot: string) => void; onGuarded?: (handed: GuardData) => void } = {},
+  { bare = false, onSlotError }: { bare?: boolean; onSlotError?: (error: unknown, slot: string) => void } = {},
 ): Promise<Loaded> {
   const page = route.module.loader;
   let passed: Response | LoaderContext<RouteParamValues> | null = null;
@@ -721,7 +732,6 @@ export async function loadRoute(
     return { [LAYOUT_DATA]: false };
   }
   const ctx = passed;
-  onGuarded?.(ctx.guarded);
   const slotted = (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
   if (!slotted && !route.layouts.some((layout) => layout.loader)) return ownProps(page ? await page(ctx) : {});
   const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));

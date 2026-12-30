@@ -198,8 +198,9 @@ describe.skipIf(!able)("no door of the render service opens for a visitor who ma
         const own = await ask(`/${area}/7?__borgo=props&__borgo_from=%2Fshelf`, { cookie: true });
         // the page's loader is a gate before the interceptor's own
         expect([own.status, own.ran]).toEqual([200, [`${area}.page`, `shelf>${area}.interceptor`]]);
+        // the page being left is asked whole, its own loader last
         const out = await ask(`/open/1?__borgo=props&__borgo_from=%2F${area}`, { cookie: true });
-        expect([out.status, out.ran, out.body.includes(`${SECRET} of ${area}.interceptor`)]).toEqual([200, [`${area}.interceptor`], true]);
+        expect([out.status, out.ran, out.body.includes(`${SECRET} of ${area}.interceptor`)]).toEqual([200, [`${area}.index`, `${area}.interceptor`], true]);
       });
     }
 
@@ -808,7 +809,7 @@ for (const engine of ["", "2"]) {
       isPrivate("allowed", yes);
       expect((await ask("ada", "/p/7", { method: "POST", body: new URLSearchParams({ name: "x" }) })).ran).toContain("p.action");
       expect((await ask("ada", "/p/7?__borgo=props&__borgo_from=%2Fpub")).body).toContain('"slot":"modal"');
-      expect((await ask("ada", "/open/1?__borgo=props&__borgo_from=%2Fp")).ran).toEqual(["p.interceptor"]);
+      expect((await ask("ada", "/open/1?__borgo=props&__borgo_from=%2Fp")).ran).toEqual(["p.index", "p.interceptor"]);
       for (const who of REFUSED) {
         for (const path of ["/p/7", "/p", "/p/7/", "/p/%37", "/p/7?x=1", "/p/frozen"]) {
           const no = await ask(who, path);
