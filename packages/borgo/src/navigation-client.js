@@ -1081,10 +1081,12 @@ export async function navigate(given, source, tab) {
         if (held[0]) commit(() => held.forEach((p) => (remake(p.k, p.n[2], renew(p.s.$t)), (p.f = 1))));
       } else {
         check(y, wait.space, wait.clients, 0);
+        // (the first of the tab: the entry is told of an island as it is drawn, so it is there before)
+        await isles();
+        if (over()) return;
+        a = mine;
         wait.n = y;
         commit(() => wait.at.forEach((p) => p.z || shows(p, y)));
-        // (the first of the tab: the entry makes them live as it starts)
-        await isles();
       }
     } else if (kind === "z") {
       if (line.length !== 3 || x !== lines - 1) refuse("count");
