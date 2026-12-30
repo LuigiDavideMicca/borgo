@@ -372,6 +372,33 @@ describe("gitignoredMatcher", () => {
     expect(ignore("srcX/page.tsx")).toBe(false);
   });
 
+  test("folders by how their name begins are ignored, and a file of such a name is not", () => {
+    const ignore = gitignoredMatcher("borgo-*/\n");
+    expect(ignore("borgo-scratch-x1/pages/index.tsx")).toBe(true);
+    expect(ignore(String.raw`borgo-scratch-x1\style.scss`)).toBe(true);
+    expect(ignore("borgo-notes.ts")).toBe(false);
+    expect(ignore("pages/borgo-x/index.tsx")).toBe(false);
+    expect(ignore("borg/x.ts")).toBe(false);
+    // what is taken back stays watched, and so does what may be
+    for (const back of ["!borgo-kept/", "!/borgo-kept", "!borgo-*/keep.ts", "!*.ts"]) expect(gitignoredMatcher(`borgo-*/\n${back}\n`)("borgo-kept/x.ts")).toBe(false);
+  });
+
+  test("a folder made and filled there asks for no rebuild", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-watch-prefix-"));
+    try {
+      mkdirSync(join(dir, "borgo-x/pages"), { recursive: true });
+      writeFileSync(join(dir, "borgo-x/pages/index.tsx"), "");
+      const asked = (text: string) => {
+        const ignore = gitignoredMatcher(text);
+        return createDirectoryIndex(dir, (file) => (watchIgnores(file, ignore) ? [] : ["app"])).sidesOf("borgo-x", (one) => !watchIgnores(one, ignore));
+      };
+      expect(asked("borgo-*/\n")).toEqual([]);
+      expect(asked("")).toEqual(["app"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("no gitignore, or nothing usable in it, ignores nothing", () => {
     expect(gitignoredMatcher("")("uploads/x")).toBe(false);
     expect(gitignoredMatcher("# just a comment\n\n")("uploads/x")).toBe(false);

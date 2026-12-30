@@ -724,7 +724,7 @@ export const undrawnNotice = (component: string, file: string) =>
 // what a server says, once per page and reason, when react-dom/server rendered a page with boundaries in place
 // of borgo's renderer
 export const boundariesByReactNotice = (file: string, why: string) =>
-  `borgo: pages/${file} has "use client" boundaries and was rendered by react-dom/server (${why === "off" ? "the page renderer is off" : why === "BORGO_SSR=react" ? why : "the page renderer does not take it"}): the page is the same and answers the same, but the browser renders each boundary anew instead of hydrating it [BORGO_E4154]`;
+  `borgo: pages/${file} has "use client" boundaries and was rendered by react-dom/server (${why === "off" ? "the page renderer is off" : why === "BORGO_SSR=react" ? why : "the page renderer does not take it"}): the page is the same and the browser hydrates it the same way; what is lost is the speed of borgo's renderer [BORGO_E4154]`;
 
 const componentName = (type: unknown): string => {
   const named = type as { displayName?: unknown; name?: unknown } | null;

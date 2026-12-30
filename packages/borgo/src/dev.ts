@@ -160,19 +160,27 @@ export const ignored = /(^|[\\/])(node_modules|\.git)([\\/]|$)|^(\.borgo|public|
 // requests in flight. .gitignore is already the list of "not source", so
 // honouring it costs the app nothing to declare.
 //
-// Deliberately literal: a plain name (`uploads`, `tmp`) and a bare extension
-// glob (`*.db`), nothing else. A watcher that half-understands gitignore's
+// Deliberately literal: a plain name (`uploads`, `tmp`), a bare extension
+// glob (`*.db`) and folders by how their name begins (`tmp-*/`), nothing else. A watcher that half-understands gitignore's
 // grammar would ignore a directory the developer is editing in, and silence
 // is the one failure this must not have.
 export function gitignoredMatcher(text: string): (file: string) => boolean {
   const roots = new Set<string>();
   const extensions = new Set<string>();
+  let begins: string[] = [];
+  const taken: string[] = [];
   for (const raw of text.split("\n")) {
     const line = raw.trim();
+    if (line.startsWith("!")) taken.push(line.slice(1).replace(/^\//, ""));
     if (!line || line.startsWith("#") || line.startsWith("!")) continue;
     const extension = /^\*(\.[A-Za-z0-9]+)$/.exec(line);
     if (extension) {
       extensions.add(extension[1].toLowerCase());
+      continue;
+    }
+    const folders = /^\/?([A-Za-z0-9._-]+)\*\/$/.exec(line);
+    if (folders) {
+      begins.push(folders[1]!);
       continue;
     }
     if (line.includes("*") || line.includes("?") || line.includes("[")) continue;
@@ -180,11 +188,15 @@ export function gitignoredMatcher(text: string): (file: string) => boolean {
     if (!name || name.includes("/")) continue;
     roots.add(name);
   }
-  if (!roots.size && !extensions.size) return () => false;
+  // (one of them is taken back, or may be: all of them stay watched)
+  begins = begins.filter((name) => !taken.some((one) => one.startsWith(name) || /^[^/]*[*?[]/.test(one)));
+  if (!roots.size && !extensions.size && !begins.length) return () => false;
   return (file: string) => {
     const path = file.replaceAll("\\", "/");
-    const first = path.split("/")[0];
+    const first = path.split("/")[0]!;
     if (first && roots.has(first)) return true;
+    // (what is in such a folder: a file of that name is not one)
+    if (first.length < path.length && begins.some((name) => first.startsWith(name))) return true;
     const dot = path.lastIndexOf(".");
     return dot > 0 && extensions.has(path.slice(dot).toLowerCase());
   };
