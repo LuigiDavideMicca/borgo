@@ -152,7 +152,7 @@ test("with the cookie, each door runs what is behind it", async () => {
     const into = await ask(`/${area}/7?__borgo=props&__borgo_from=%2Fpub`, { cookie: true });
     expect([area, into.status, into.ran, into.body.includes('"slot":"modal"')]).toEqual([area, 200, [`${area}.page`], true]);
     const out = await ask(`/open/1?__borgo=props&__borgo_from=%2F${area}`, { cookie: true });
-    expect([area, out.status, out.ran, out.body.includes(`${SECRET} of ${area}.interceptor`)]).toEqual([area, 200, [`${area}.interceptor`], true]);
+    expect([area, out.status, out.ran, out.body.includes(`${SECRET} of ${area}.interceptor`)]).toEqual([area, 200, [`${area}.index`, `${area}.interceptor`], true]);
   }
   const card = await ask("/og/open/1.png");
   expect([card.status, card.type]).toEqual([200, "image/png"]);
