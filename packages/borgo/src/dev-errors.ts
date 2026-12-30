@@ -33,7 +33,7 @@ const KEPT = 20;
 const AROUND = 5;
 
 export type DevFrame = { file: string; line: number; column: number; fn?: string; app: boolean };
-export type DevErrorKind = "render" | "client" | "rejection" | "hydration" | "build";
+export type DevErrorKind = "render" | "client" | "rejection" | "hydration" | "build" | "difference";
 export type DevErrorOrigin = "server" | "browser";
 export type DevError = {
   id: number;
@@ -54,7 +54,7 @@ export type DevError = {
   frames: DevFrame[];
   // "GET /tasks/3"
   route?: string;
-  // what React said did not match, when it said it: lines of a diff
+  // what React said did not match, when it said it, or where Intarsio's page is not react-dom's: lines of a diff
   hydration?: string[];
   borgo: string;
   // the page of the installed docs that is about this kind of failure
@@ -99,7 +99,10 @@ const DOCS_BY_KIND: Record<DevErrorKind, string> = {
   rejection: "dev-experience.md#the-error-overlay",
   hydration: "faq-and-troubleshooting.md",
   build: "dev-experience.md#the-error-overlay",
+  difference: "intarsio.md#the-second-drawing",
 };
+// what the two signs of a diff stand for
+export const DIFF_SIGNS = (kind: DevErrorKind): { plus: string; minus: string } => (kind === "difference" ? { plus: "Intarsio", minus: "react-dom" } : { plus: "the browser", minus: "the server" });
 
 const MAX_FRAME_LINE = 2_000;
 const MAX_STACK_LINES = 400;
@@ -346,7 +349,7 @@ export function thrownOf(error: unknown): Thrown {
   return { name: "Error", message: String(error), causes };
 }
 
-export function describeError(root: string, thrown: Thrown, context: { kind: DevErrorKind; route?: string; reportedBy?: DevErrorOrigin }): DevError {
+export function describeError(root: string, thrown: Thrown, context: { kind: DevErrorKind; route?: string; reportedBy?: DevErrorOrigin; diff?: string[] }): DevError {
   const reportedBy = context.reportedBy ?? "server";
   // cut before anything is looked up: a stack of ten thousand frames costs forty
   const frames = parseStack(thrown.stack ?? "").slice(0, MAX_FRAMES).map((frame) => resolveFrame(root, frame, reportedBy));
@@ -355,7 +358,7 @@ export function describeError(root: string, thrown: Thrown, context: { kind: Dev
   // the browser's is the one React handed to the dev client (mount.ts) -
   // words in a message do not make an error a hydration error
   const kind = context.kind;
-  const hydration = kind === "hydration" ? hydrationDiff(thrown.message) : undefined;
+  const hydration = kind === "hydration" ? hydrationDiff(thrown.message) : context.diff;
   const code = thrown.code ?? /\bBORGO_E\d{4}\b/.exec(thrown.message)?.[0];
   const known = code ? ERRORS[code] : undefined;
   const source = first ? excerpt(first) : undefined;
@@ -377,7 +380,7 @@ export function describeError(root: string, thrown: Thrown, context: { kind: Dev
   };
 }
 
-export function recordError(error: unknown, context: { kind: DevErrorKind; route?: string }, root = process.cwd()): DevError {
+export function recordError(error: unknown, context: { kind: DevErrorKind; route?: string; diff?: string[] }, root = process.cwd()): DevError {
   return keep(describeError(root, thrownOf(error), { ...context, reportedBy: "server" }));
 }
 
@@ -426,7 +429,7 @@ export function agentText(e: DevError): string {
     const width = String(e.source.lines[e.source.lines.length - 1]!.line).length;
     for (const { line, text } of e.source.lines) out.push(`${line === e.source.line ? ">" : " "} ${String(line).padStart(width)} | ${text}`);
   }
-  if (e.hydration) out.push("", "what did not match (+ the browser, - the server):", ...e.hydration.map((line) => `  | ${line.replace(/\r/g, "")}`));
+  if (e.hydration) out.push("", `what did not match (+ ${DIFF_SIGNS(e.kind).plus}, - ${DIFF_SIGNS(e.kind).minus}):`, ...e.hydration.map((line) => `  | ${line.replace(/\r/g, "")}`));
   if (e.frames.length > 0) {
     out.push("", "frames:");
     for (const frame of e.frames.slice(0, 15)) out.push(`  ${frame.file}:${frame.line}:${frame.column}${frame.fn ? ` ${frame.fn}` : ""}${frame.app ? "" : " (not the app's)"}`);
@@ -613,7 +616,7 @@ const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 
 // one secret against another, in time that says nothing of where they differ
-const sameSecret = (given: string | null, held: string | undefined): boolean => {
+export const sameSecret = (given: string | null, held: string | undefined): boolean => {
   if (!given || !held) return false;
   const a = Buffer.from(given);
   const b = Buffer.from(held);

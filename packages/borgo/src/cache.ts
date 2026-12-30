@@ -3,7 +3,10 @@
 // `borgo-framework`: nothing a browser is sent imports it, so adding it left
 // every bundle the bytes it was.
 
-type Slot = { used: boolean; wrap: (<T extends (...args: any[]) => unknown>(fn: T) => T) | null };
+type Call = (fn: (...args: any[]) => unknown, self: unknown, args: unknown[]) => unknown;
+// again: set by borgo dev, whose second drawing of a page react-dom makes, and which answers as this renderer does
+// where it is one (second-drawing.ts)
+export type CacheSlot = { used: boolean; again?: () => Call | undefined; wrap: (<T extends (...args: any[]) => unknown>(fn: T) => T) | null };
 
 // where the page renderer leaves its own cache() once it is loaded (ssr-string/index.ts)
 const SERVER_CACHE = Symbol.for("borgo.ssr.cache");
@@ -23,12 +26,15 @@ const SERVER_CACHE = Symbol.for("borgo.ssr.cache");
  * part of what tells two calls apart.
  */
 export function cache<F extends (...args: any[]) => unknown>(fn: F): F {
-  const g = globalThis as { [SERVER_CACHE]?: Slot };
+  const g = globalThis as { [SERVER_CACHE]?: CacheSlot };
   // said before the renderer is loaded, so that it can follow a request across an await from its first page
   (g[SERVER_CACHE] ??= { used: false, wrap: null }).used = true;
   let scoped: F | undefined;
   return function (this: unknown, ...args: unknown[]) {
-    const wrap = g[SERVER_CACHE]?.wrap;
+    const slot = g[SERVER_CACHE];
+    const again = slot?.again?.();
+    if (again) return again(fn, this, args);
+    const wrap = slot?.wrap;
     if (!wrap) return fn.apply(this, args);
     return (scoped ??= wrap(fn)).apply(this, args);
   } as F;

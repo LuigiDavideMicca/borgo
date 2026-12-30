@@ -68,8 +68,8 @@ func devToolPath(cleaned string) bool {
 		return true
 	// the bar of the dev tools, the list of the panels packages add to it, and
 	// what its inspector says of a page (packages/borgo/src/dev-panels.ts,
-	// dev-inspect.ts)
-	case "/__borgo/dev/panels.js", "/__borgo/dev/panels.json", "/__borgo/dev/inspect.json":
+	// dev-inspect.ts), and where Intarsio's page is not react-dom's (second-drawing.ts)
+	case "/__borgo/dev/panels.js", "/__borgo/dev/panels.json", "/__borgo/dev/inspect.json", "/__borgo/dev/compare.json":
 		return true
 	}
 	// a panel's module, by its id: one name under the folder, and no folder below

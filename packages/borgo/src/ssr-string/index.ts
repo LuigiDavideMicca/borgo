@@ -229,14 +229,16 @@ export function createStringSsr(
               null,
               [h(Canary, { key: 1 }), h(Canary, { key: 2 })],
               h(React.Suspense, { fallback: "f" }, h("input", { defaultValue: '"', disabled: true })),
-              // a boundary that fails: react's development build writes its message here, the production build does not
+              // a boundary that fails: react's development build writes its message here, the production build does not, and the renderer as they do
               h(React.Suspense, { fallback: "e" }, h(Fails)),
             ),
           );
         const silent = { onError: () => {} };
         const ours = engine.renderToHtml(tree(), silent);
         const theirs = await new Response(await renderToReadableStream(tree(), silent)).text();
-        if (ours !== theirs) why = "its canary page differs from react-dom/server's";
+        // (React's development build writes the stacks of the error too, which are of whoever called the component)
+        const said = (html: string) => html.replace(/ data-c?stck="[^"]*"/g, "");
+        if (said(ours) !== said(theirs)) why = "its canary page differs from react-dom/server's";
       } catch (e) {
         why = "its canary page threw: " + ((e as Error)?.message ?? String(e));
       }
@@ -299,7 +301,7 @@ export function createStringSsr(
               c.close();
             },
           });
-          return Object.assign(body, { allReady: Promise.resolve() });
+          return Object.assign(body, { allReady: Promise.resolve(), own: () => true });
         }
         const { shell, rest } = await r;
         count(routeKey, "string");
@@ -327,7 +329,8 @@ export function createStringSsr(
             done();
           },
         });
-        return Object.assign(body, { allReady });
+        // (own: drawn here from its first part to its last. borgo dev draws such a page a second time: second-drawing.ts)
+        return Object.assign(body, { allReady, own: () => rest.refused === undefined });
       } catch (e) {
         if (!(e instanceof engine.Unsupported)) throw e;
         refuse(routeKey, (e as { reason: string }).reason, false);

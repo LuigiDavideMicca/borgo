@@ -50,7 +50,7 @@ afterAll(() => {
 type Started = { fallback: boolean; get: (path: string) => Promise<{ status: number; html: string }>; said: () => string; stop: () => Promise<void> };
 const running: Started[] = [];
 
-async function start(): Promise<Started> {
+async function start(ssr?: "react"): Promise<Started> {
   const [apiPort, frontPort, renderPort] = await freePorts(3);
   const topology = frontTopology({ PORT: String(frontPort), API_PORT: String(apiPort), BORGO_RENDER_PORT: String(renderPort) });
   const env: Record<string, string | undefined> = {
@@ -67,6 +67,7 @@ async function start(): Promise<Started> {
     BORGO_PARENT_PID: String(process.pid),
   };
   for (const name of ["API_URL", "BORGO_SSR", "BORGO_SSR_STATS", "BORGO_ASSET_ORIGIN", "BORGO_CHANGED"]) delete env[name];
+  if (ssr) env.BORGO_SSR = ssr;
   const proc = Bun.spawn([process.execPath, join(root, "src/serve-entry.ts")], { cwd: app, env, stdout: "pipe", stderr: "pipe" });
   let said = "";
   const read = async (stream: ReadableStream<Uint8Array>) => {
@@ -133,10 +134,10 @@ describe("borgo dev with \"use client\" boundaries", () => {
       expect(dev.fallback).toBe(false);
       const index = await dev.get("/");
       expect(index.status).toBe(200);
-      // react-dom/server renders the page under borgo dev: each boundary is marked to be rendered anew (c), with its
+      // Intarsio draws the page under borgo dev too: each boundary is marked to be hydrated (b), with its
       // server children where the component drew them: a list, an element whose rows are a slot (s), and a client
       // component, which is an element of the one around it and has no marker of its own
-      expect(markers(index.html)).toBe("ccs");
+      expect(markers(index.html)).toBe("bbs");
       expect(index.html).toContain("self.__b=");
       // what loads the page again when a file is saved: the dev channel of a page without a bundle of its own
       expect(index.html).toContain('new EventSource("/__borgo/dev")');
@@ -150,12 +151,12 @@ describe("borgo dev with \"use client\" boundaries", () => {
       expect(entry).not.toMatch(/\bimport\(/);
       expect(assets().filter((name) => /^b--/.test(name))).toEqual([]);
       const flat = await dev.get("/flat");
-      expect(markers(flat.html)).toBe("c");
+      expect(markers(flat.html)).toBe("b");
       // an island and a boundary on one page: the islands' entry and the page's own, and the islands' entry leaves the
       // page's boundaries a way to ask for an island shown later
       const both = await dev.get("/both");
       expect(both.status).toBe(200);
-      expect(markers(both.html)).toBe("c");
+      expect(markers(both.html)).toBe("b");
       expect(both.html).toContain('data-borgo-island="Counter"');
       expect(named(both.html)).toContain("islands-client.js");
       expect(boundaryFiles(both.html).some((name) => name.startsWith("b-both-"))).toBe(true);
@@ -176,12 +177,23 @@ describe("borgo dev with \"use client\" boundaries", () => {
       expect(boundaryFiles(hydrated.html)).toEqual([]);
       // (the hydrated page of the app imports that module too, and its own chunk holds it: the pages' bundle is another matter)
       for (const name of assets()) if (/^(b-|islands-client)/.test(name)) expect([name, asset(name).includes("SERVER-ONLY-MARKER-7f3a")]).toEqual([name, false]);
-      // under borgo dev react-dom/server is the rule, and is not said as a page handed back
+      // no page was handed back to react-dom/server
       expect(dev.said()).not.toContain("BORGO_E4154");
     } finally {
       await dev.stop();
     }
-  }, 60_000);
+    // BORGO_SSR=react: the same pages are react-dom/server's (c), which is what was asked and is not said as a page handed back
+    const react = await start("react");
+    try {
+      const index = await react.get("/");
+      expect(markers(index.html)).toBe("ccs");
+      expect(index.html).toContain("self.__b=");
+      expect(markers((await react.get("/flat")).html)).toBe("c");
+      expect(react.said()).not.toContain("BORGO_E4154");
+    } finally {
+      await react.stop();
+    }
+  }, 90_000);
 
   test("a client component edited: the next start renders it and the document names a file that holds the edit", async () => {
     edit("components/Counter.tsx", "<button onClick={() => setN(n + 1)}>+1</button>", "<button onClick={() => setN(n + 1)}>+1 EDITED-CLIENT-3c1a</button>");
@@ -258,7 +270,7 @@ describe("borgo dev with \"use client\" boundaries", () => {
       expect(dev.fallback).toBe(false);
       const index = await dev.get("/");
       expect(index.status).toBe(200);
-      expect(markers(index.html)).toBe("ccs");
+      expect(markers(index.html)).toBe("bbs");
       for (const name of named(index.html)) expect([name, assets().includes(name)]).toEqual([name, true]);
       expect((await dev.get("/plain")).status).toBe(200);
       // six builds later the folder holds this build's files of the boundaries and none of an earlier one

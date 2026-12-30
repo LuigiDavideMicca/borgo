@@ -82,6 +82,8 @@ export type KeepWiring = {
   retries: number;
   // the visitor's own client, for a component drawn in its place
   apiFor: (req: Request) => ApiClient;
+  // borgo dev: this is the page drawn once more, to be compared
+  again?: () => boolean;
   // what a component that is drawn in place may ask, of its page's visitor
   permissionsFor?: (req: Request) => GivenPermissions;
   // the origin the app declares, if it does
@@ -560,7 +562,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     return html.split(token);
   };
 
-  // borgo dev draws with react-dom, and keeps nothing: the component is drawn
+  // borgo dev keeps nothing, whoever draws the page: the component is drawn
   // once as a fill for what it reads, and then in its place. Of the doors, a
   // React context is the one this does not see
   const tried = async (fill: Fill, props: object): Promise<void> => {
@@ -821,8 +823,11 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       // borgo export: its api is no front's, and says nothing of what it read
       if (!render) return notKept(kept, given, at, null);
       if (at.astray) return notKept(kept, given, at, "the page waited for something that another request settled, and went on in that one's async context");
+      // (a second drawing of the page looks at nothing again: second-drawing.ts)
+      if (dev && wiring.again?.()) return inPlace(kept, given, at);
+      if (dev) return start(kept, given, at, null, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R, id);
       // react-dom draws this page: the renderer is loading, off, or handed it back
-      if (!around && !dev) return notKept(kept, given, at, null);
+      if (!around) return notKept(kept, given, at, null);
       // (what is kept is HTML, and an answer to a navigation holds none: the component is drawn into it as any other)
       if (around?.wire) {
         at.unkept ??= `${kept.name} is not kept in an answer to a navigation`;

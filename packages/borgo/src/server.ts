@@ -68,13 +68,14 @@ import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, 
 import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, borrowsTag, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
-import { rendererSwitches } from "./ssr-string/switches";
+import { engineWords, rendererSwitches } from "./ssr-string/switches";
 import { PageHolder, boundariesByReactNotice, boundaryLayers, isPageHolder, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
 import { reactBoundaries, type ReactBoundaries } from "./boundaries-react";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { devAudience, devCaller, devToken } from "./dev-errors";
+import type { SecondDrawings } from "./second-drawing";
 import type { DevGraph } from "./dev-graph";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
@@ -148,6 +149,21 @@ const renderPageStream = pageRenderer(React, appRequire("react-dom"), renderToRe
 // and BORGO_ENGINE=2 alone only the pages that export `hydrate = false`, which are its to render as server pages.
 // With neither, both names are react-dom/server itself
 const renderHydratedStream = rendererSwitches().hydrated ? renderPageStream : (renderToReadableStream as unknown as typeof renderPageStream);
+
+// one more drawing of a page by Intarsio, whole, for borgo dev to hold against react-dom's (second-drawing.ts)
+async function drawnWhole(renderer: unknown, element: unknown, init: unknown): Promise<string> {
+  const engine = (renderer as { engine: () => { renderToHtml: (element: unknown, init: unknown) => string | Promise<{ shell: string; rest: AsyncIterable<string> }> } | null }).engine();
+  const drawn = engine!.renderToHtml(element, { ...(init as object), onError: () => {}, onRefused: () => {} });
+  if (typeof drawn === "string") return drawn;
+  const { shell, rest } = await drawn;
+  let html = shell;
+  for await (const part of rest) html += part;
+  return html;
+}
+const addressOf = (req: Request) => {
+  const url = new URL(req.url);
+  return url.pathname + url.search;
+};
 
 // set by serve() when BORGO_ENGINE=2 and the build agree: what the renderer is handed with a page that exports
 // `hydrate = false` (ssr-string/engine.js, layers)
@@ -786,11 +802,11 @@ export async function serve({
   };
   // A page with boundaries that react-dom/server rendered where borgo's renderer was asked for: the same page,
   // whose boundaries the browser renders anew instead of hydrating. Said once per page and reason - not while
-  // the renderer loads, which is the first pages of every process - and not under borgo dev, where it is the rule
+  // the renderer loads, which is the first pages of every process - and not under a borgo dev where it is the rule
   const saidHandedBack = new Set<string>();
   const handedBack = (file: string, why: string) => {
     const key = `${file}\n${why}`;
-    if (dev || why === "loading" || saidHandedBack.has(key) || saidHandedBack.size >= 2048) return;
+    if ((dev && !islandLayers) || why === "loading" || saidHandedBack.has(key) || saidHandedBack.size >= 2048) return;
     saidHandedBack.add(key);
     console.error(boundariesByReactNotice(file, why));
   };
@@ -931,12 +947,14 @@ export async function serve({
   // that does not is followed by nothing (permission-scope.ts). A front whose
   // api decides says so on every page, since the app may import it late
   const permission = permissionSlot();
+  // borgo dev, where Intarsio draws: react-dom draws each page once more when it has been sent (second-drawing.ts)
+  let second: SecondDrawings | null = null;
   let askers: RequestStore<PermissionScope> | null = null;
   const asker = () => askers?.here();
   // the scope of each request that has one, for what is handed over with it
   const scopes = new WeakMap<Request, PermissionScope>();
   const scopeOf = (req: Request): PermissionScope =>
-    permissionScope({
+    (second?.asks ?? ((scope) => scope))(permissionScope({
       req,
       api,
       headers: { ...apiDefaults, ...forwardedClient(req, render) },
@@ -945,7 +963,7 @@ export async function serve({
       jars: (set) => jarsAfter(req.headers.get("cookie"), set, pageAddress(req, Boolean(render))),
       warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
       ...(dev ? { failed: (error: Error) => reportServerError(error, { request: req }) } : {}),
-    });
+    }));
   // a page whose loader was answered by an api route that asked, in an app
   // that asks in go alone and is followed by nothing here
   const heardAsked = new WeakSet<Request>();
@@ -1202,6 +1220,7 @@ export async function serve({
         apiDefaults,
         retries: apiRetries,
         apiFor,
+        again: () => second?.again() === true,
         permissionsFor,
         origin: headOrigin,
       })
@@ -1228,6 +1247,7 @@ export async function serve({
     ...(boundaryPages.has(route.file) ? { boundaries: true } : {}),
     source: route,
   });
+  if (rendererSwitches().compared) second = (await import("./second-drawing")).devDrawings(React);
   const renderPage = (
     req: Request,
     route: Route,
@@ -1278,12 +1298,17 @@ export async function serve({
             }
           : {}),
         renderToStream: async (element, init) => {
+          // (never of an action's answer, nor of a copy somebody keeps)
+          const compares = req.method === "GET" && !shared ? second : null;
+          const drawnTwice = { file: `pages/${route.file}`, address: addressOf(req) };
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {
             element = withPermissions(element, permissionsFor(req));
             let layers: Record<string, unknown> | undefined = islandLayers;
             let handBack: ((why: string) => ReactBoundaries) | undefined;
+            let unsaid: ((into: BoundaryRecord[]) => ReturnType<typeof boundaryLayers>) | undefined;
+            const given = init;
             if (bounded) {
               // (a development server says, as the page is written, what a parser will move: in the terminal,
               // and in the document's last script for the browser's half to show - nesting.ts)
@@ -1305,6 +1330,8 @@ export async function serve({
               // (elements: a server child crosses as an element the client component can read - count, map, clone,
               // its type, key and props - and not as one opaque slot; the page's entry is built to make them)
               const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file), page: { fallback: route.module.ErrorBoundary }, nest }, { React, why: dev });
+              // (of a drawing that is thrown away: what it records is sent to nobody, and what it would say was said)
+              unsaid = (into) => boundaryLayers(table, into, { page: { fallback: route.module.ErrorBoundary } }, { React, why: dev });
               // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
               // page - the same records and the same markers, from the tree itself
               const apart = async (part: unknown, identifierPrefix: string) => {
@@ -1333,9 +1360,43 @@ export async function serve({
               layers = { ...layers, ...made() };
             }
             init = { ...init, noClient: true, ...(owner ? { owner } : {}), ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
-            return pageStream((await renderPageStream(element, init, route.file)) as never, pathNeedles, rendered(route.file));
+            const draw = () => renderPageStream(element, init, route.file);
+            if (!compares) return pageStream((await draw()) as never, pathNeedles, rendered(route.file));
+            const { Island } = await import("./index");
+            return pageStream((await compares.page(
+              {
+                ...drawnTwice,
+                hydrated: false,
+                ours: () => drawnWhole(renderPageStream, element, { ...init, ...(layers ? { layers: { ...layers, ...unsaid?.([]) } } : {}) }),
+                react: async (signal) => {
+                  const into: BoundaryRecord[] = [];
+                  const again = { ...given, noClient: true, signal, onError: () => {}, progressiveChunkSize: Infinity };
+                  const whole = async (part: unknown, identifierPrefix?: string) => {
+                    const stream = await renderToReadableStream(part as React.ReactNode, { ...again, ...(identifierPrefix === undefined ? {} : { identifierPrefix }) } as typeof init);
+                    return await stream.allReady, stream;
+                  };
+                  if (!unsaid) return new Response(await whole(element)).text();
+                  const page = reactBoundaries(React, element, unsaid(into), into, async (part, prefix) => new Response(await whole(part, prefix)).text(), (type) => type === Island);
+                  return new Response(page.body((await whole(page.element, "b")) as never) as never).text();
+                },
+              },
+              draw as never,
+            )) as never, pathNeedles, rendered(route.file));
           }
-          return pageStream(await renderHydratedStream(element, init, route.file), pathNeedles, rendered(route.file));
+          const draw = () => renderHydratedStream(element, init, route.file);
+          if (!compares) return pageStream(await draw(), pathNeedles, rendered(route.file));
+          return pageStream((await compares.page(
+            {
+              ...drawnTwice,
+              hydrated: true,
+              ours: () => drawnWhole(renderPageStream, element, init),
+              react: async (signal) => {
+                const stream = await renderToReadableStream(element, { ...init, signal, onError: () => {}, progressiveChunkSize: Infinity } as typeof init);
+                return await stream.allReady, new Response(stream).text();
+              },
+            },
+            draw as never,
+          )) as never, pathNeedles, rendered(route.file));
         },
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },
@@ -1823,7 +1884,10 @@ export async function serve({
         const seen = inspector?.answer(req, url, { behindFront: render });
         if (seen) return secure(seen);
         const { devPanels } = await import("./dev-panels");
-        const panel = devPanels(req, url, { behindFront: render });
+        const comparing = second && (await import("./second-drawing"));
+        const found = comparing && (await comparing.compareAnswer(req, url, second!, { behindFront: render }));
+        if (found) return secure(found);
+        const panel = devPanels(req, url, { behindFront: render, ...(comparing ? { more: comparing.COMPARE_CLIENT } : {}) });
         if (panel) return secure(panel);
         const { devTools } = await import("./dev-errors");
         const { overlayPanel } = await import("./overlay");
@@ -1984,6 +2048,14 @@ export async function serve({
   for (const [pattern, file] of table) {
     const colored = pattern.replace(/:\w+[+*]?/g, (m) => c.terracotta(m));
     console.log(`  ${colored}${" ".repeat(width - pattern.length)}  ${c.dim(file)}`);
+  }
+  // what borgo start does with these pages and borgo dev does not: said once in a session, not at each edit
+  if (dev && islandLayers) {
+    const aside = [
+      ...(keepSlot ? ["keep(): borgo dev keeps nothing, and draws on every request what borgo start would keep"] : []),
+      ...(engineWords().BORGO_NAVIGATION === "1" ? ["navigation by data: borgo dev has none, and going from one page to the next loads a document"] : []),
+    ];
+    if (aside.length) console.log(`\n${aside.map((line) => `  ${c.dim(`${g.dot} ${line}`)}`).join("\n")}`);
   }
   if (timedBySession) console.log("");
   else console.log(`\n  ${c.sage(g.ok)} ready in ${c.bold(fmtMs(ready))}`);

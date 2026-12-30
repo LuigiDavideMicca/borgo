@@ -159,7 +159,7 @@ test("the instruction scripts are the installed react-dom's own", () => {
 });
 
 describe("the switches", () => {
-  test("the renderer is opt-in: react-dom/server with nothing set, borgo's own with BORGO_SSR=borgo beside react's production build", () => {
+  test("the renderer is opt-in: react-dom/server with nothing set, borgo's own with BORGO_SSR=borgo ", () => {
     expect(rendererSwitches({ NODE_ENV: "production" }).renderer).toBe("react");
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "" }).renderer).toBe("react");
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "react" }).renderer).toBe("react");
@@ -169,10 +169,10 @@ describe("the switches", () => {
     // a value that names no renderer is refused at boot (below); here it is never borgo's
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "string" }).renderer).toBe("react");
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "string", BORGO_ENGINE: "2" }).renderer).toBe("react");
-    // borgo dev, a test runner, a start without NODE_ENV: react's development build, which the renderer is not compared with
+    // and so under borgo dev, a test runner, a start without NODE_ENV
     expect(rendererSwitches({}).renderer).toBe("react");
     expect(rendererSwitches({ NODE_ENV: "development" }).renderer).toBe("react");
-    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR: "borgo" }).renderer).toBe("react");
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR: "borgo" })).toMatchObject({ renderer: "string", hydrated: true });
     expect(rendererSwitches({ NODE_ENV: "test" }).renderer).toBe("react");
   });
 
@@ -244,7 +244,10 @@ describe("the switches", () => {
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_SSR: "borgo" }).islandScope).toBe(true);
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "1" }).islandScope).toBe(false);
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_SSR: "react" }).islandScope).toBe(false);
-    expect(rendererSwitches({ NODE_ENV: "development", BORGO_ENGINE: "2" }).islandScope).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_ENGINE: "2" }).islandScope).toBe(true);
+    // a navigation by data is a build's
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" }).navigation).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" }).navigation).toBe(true);
     expect(rendererSwitches({}).islandScopeBuild).toBe(false);
     expect(rendererSwitches({ BORGO_ENGINE: "2" }).islandScopeBuild).toBe(true);
   });

@@ -43,12 +43,12 @@ func TestDevToolCaller(t *testing.T) {
 }
 
 func TestDevToolPaths(t *testing.T) {
-	for _, p := range []string{"/__borgo/dev/errors.json", "/__borgo/dev/error", "/__borgo/dev/open", "/__borgo/dev/panels.js", "/__borgo/dev/panels.json", "/__borgo/dev/panels/stats-views.js", "/__borgo/dev/inspect.json"} {
+	for _, p := range []string{"/__borgo/dev/errors.json", "/__borgo/dev/error", "/__borgo/dev/open", "/__borgo/dev/panels.js", "/__borgo/dev/panels.json", "/__borgo/dev/panels/stats-views.js", "/__borgo/dev/inspect.json", "/__borgo/dev/compare.json"} {
 		if !devToolPath(p) {
 			t.Errorf("%s is one", p)
 		}
 	}
-	for _, p := range []string{"/__borgo/dev", "/__borgo/dev/css", "/__borgo/dev/js", "/__borgo/routes", "/__borgo/dev/open/x", "/__borgo/dev/inspect", "/__borgo/dev/inspect.json/x", "/__borgo/dev/panels", "/__borgo/dev/panels/", "/__borgo/dev/panels/a/b.js"} {
+	for _, p := range []string{"/__borgo/dev", "/__borgo/dev/css", "/__borgo/dev/js", "/__borgo/routes", "/__borgo/dev/open/x", "/__borgo/dev/inspect", "/__borgo/dev/inspect.json/x", "/__borgo/dev/compare", "/__borgo/dev/panels", "/__borgo/dev/panels/", "/__borgo/dev/panels/a/b.js"} {
 		if devToolPath(p) {
 			t.Errorf("%s is not one", p)
 		}

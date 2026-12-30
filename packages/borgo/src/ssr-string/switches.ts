@@ -36,6 +36,8 @@
 //                           the templates of a navigation by data between server
 //                           pages, the endpoint that answers one and
 //                           the router that asks (docs/design/navigation-format.md)
+//   BORGO_DEV_COMPARE=0     under `borgo dev`, where this renderer draws: react-dom does not draw each page a second
+//                           time, so its warnings are not said and nothing is compared (second-drawing.ts)
 //   BORGO_SSR_STATS=<path>  one JSON file per render process, <path>.<pid>.json:
 //                           how many renders each route got from which renderer,
 //                           and the routes handed back to react-dom/server, with why
@@ -58,9 +60,11 @@ export type RendererSwitches = {
   navigationBuild: boolean;
   // ...and the render process of what that build made answers a navigation (navigation-server.ts). An export has none
   navigation: boolean;
-  // an export: the first pages of a server are react-dom/server's while the renderer loads, and here they are the
-  // pages everybody gets
+  // an export and borgo dev: the first pages of a server are react-dom/server's while the renderer loads. Here they
+  // are the pages everybody gets, or the one the developer is looking at
   waits: boolean;
+  // borgo dev: react-dom draws each page once more beside this renderer (second-drawing.ts)
+  compared: boolean;
 };
 
 // What BORGO_SSR may be. One spelling each: a value that is neither is a mistake somebody should hear of at boot,
@@ -156,11 +160,15 @@ export const engineWords = (env: Env = process.env): EngineWords => (env === pro
 // Opt-in: with nothing set every page is react-dom/server's, as in 1.x, and
 // nothing of the renderer is loaded.
 //
-// The renderer is compared with react-dom/server's production build and runs
-// beside that build only: under `borgo dev`, or a `borgo start` with NODE_ENV
-// set to something else, react is its development build, which writes other
-// bytes (the message of a failed boundary) - there pages render with
-// react-dom/server whatever BORGO_SSR says.
+// Under `borgo dev` react is its development build, and the renderer writes what
+// that one writes (the message and the stacks of a failed boundary). The static
+// segments and a navigation by data are a build's, and dev has neither.
+function compareAsked(value: string | undefined): boolean {
+  if (!value || value === "1" || value === "true") return true;
+  if (value === "0" || value === "false") return false;
+  throw new Error(`borgo: BORGO_DEV_COMPARE: invalid value ${JSON.stringify(value)} (want "1"/"true" or "0"/"false"; unset means on)`);
+}
+
 export function rendererSwitches(from: Env = process.env): RendererSwitches {
   const env: Env = { ...from, ...(from === process.env ? held : null) };
   const production = env.NODE_ENV === "production";
@@ -168,17 +176,18 @@ export function rendererSwitches(from: Env = process.env): RendererSwitches {
   const engine = env.BORGO_ENGINE === "2";
   // server pages are the renderer's work: the engine's variable alone brings it, for them
   const forServerPages = engine && (env.BORGO_SSR === undefined || env.BORGO_SSR === "");
-  const renderer = production && (asked || forServerPages) ? "string" : "react";
+  const renderer = asked || forServerPages ? "string" : "react";
   return {
     renderer,
-    hydrated: production && asked,
+    hydrated: asked,
     staticSegments: production && asked && env.BORGO_SSR_STATIC === "1",
     statsPrefix: env.BORGO_SSR_STATS || undefined,
     prewarm: asked && env.BORGO_SSR_STATIC === "1",
     islandScope: renderer === "string" && engine,
     islandScopeBuild: engine,
     navigationBuild: engine && env.BORGO_NAVIGATION === "1",
-    navigation: renderer === "string" && engine && env.BORGO_NAVIGATION === "1" && env.BORGO_STATIC !== "1",
-    waits: env.BORGO_STATIC === "1",
+    navigation: production && renderer === "string" && engine && env.BORGO_NAVIGATION === "1" && env.BORGO_STATIC !== "1",
+    compared: !production && renderer === "string" && compareAsked(env.BORGO_DEV_COMPARE),
+    waits: !production || env.BORGO_STATIC === "1",
   };
 }

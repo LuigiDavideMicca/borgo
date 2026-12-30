@@ -124,6 +124,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4211: { where: "boot", meaning: "A call of keep() that cannot be: its name, its options, or where it stands." },
   BORGO_E4212: { where: "build", meaning: "Code for the browser imports borgo-framework/keep, which keeps components on the server." },
   BORGO_E4213: { where: "render", meaning: "It cannot be told whose page is being drawn, so what asks about its visitor is refused; or a second react is installed, which borgo may not see draw." },
+  BORGO_E4220: { where: "dev", meaning: "Intarsio did not draw a page as react-dom draws it, which borgo dev checks." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   BORGO_E5002: { where: "cli", meaning: "`borgo audit` was run outside the root of a borgo app, or was given an environment file it cannot read." },

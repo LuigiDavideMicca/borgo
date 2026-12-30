@@ -51,7 +51,8 @@ function listed(root: string): DevPanel[] {
   }
 }
 
-export type DevPanelsOptions = { root?: string; behindFront?: boolean; token?: string };
+// `more`: what else the script of every developer's page does in this session (second-drawing.ts)
+export type DevPanelsOptions = { root?: string; behindFront?: boolean; token?: string; more?: string };
 
 // the three doors. null: not one of them
 export function devPanels(req: Request, url: URL, options: DevPanelsOptions = {}): Response | null {
@@ -63,7 +64,7 @@ export function devPanels(req: Request, url: URL, options: DevPanelsOptions = {}
   if (req.method !== "GET") return json({ error: "GET" }, 405);
   const root = options.root ?? process.cwd();
   const token = options.token ?? devToken;
-  if (path === DEV_PANELS_SCRIPT) return script(DEV_PANELS_CLIENT);
+  if (path === DEV_PANELS_SCRIPT) return script(DEV_PANELS_CLIENT + (options.more ?? ""));
   if (path === DEV_PANELS_LIST) {
     if (!same(req.headers.get("x-borgo-dev"), token)) return json({ error: "the panels are listed for a page of the running dev session: its token in the X-Borgo-Dev header" }, 403);
     return json({ version: DEV_PANELS_VERSION, panels: listed(root).map((panel) => ({ ...panel, src: `${DEV_PANELS_PREFIX}${panel.id}.js?k=${panelKey(panel.id, token)}` })) });

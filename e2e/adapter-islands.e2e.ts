@@ -598,11 +598,11 @@ test("exported, on another origin for the files", async () => {
   for (const m of html.matchAll(/\/assets\/([\w.-]+)/g)) expect(assets, m[1]).toContain(m[1]);
 });
 
-test.describe("borgo dev", () => {
+for (const flags of [[], ["--intarsio"]]) test.describe(["borgo dev", ...flags].join(" "), () => {
   let dev: DevSession;
   test.beforeAll(async () => {
     test.setTimeout(200_000);
-    dev = await startDev("adapter-islands", {}, frameworks);
+    dev = await startDev("adapter-islands", {}, frameworks, flags);
   });
   test.afterAll(() => dev?.stop());
 
@@ -640,6 +640,13 @@ test.describe("borgo dev", () => {
     await page.locator("#more").click();
     await expect(island(page, "Vue").locator("h2")).toHaveText(`n1 (<b>&"', é)`);
     expect(errors).toEqual([]);
+  });
+
+  // (with --intarsio react-dom draws each page once more, and the two are compared)
+  test("no page is drawn otherwise by react-dom", async ({ request }) => {
+    for (const path of ["/static", "/hydrated", "/mixed", "/stream", "/plain"]) expect([path, (await request.get(dev.base + path)).status()]).toEqual([path, 200]);
+    await new Promise((r) => setTimeout(r, 2_000));
+    expect(dev.said()).not.toMatch(/BORGO_E4220|BORGO_E4201/);
   });
 });
 

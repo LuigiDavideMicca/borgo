@@ -39,7 +39,7 @@ const config = defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|adapter-islands|react-compiler|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms|adapters)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|adapter-islands|react-compiler|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms|adapters)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life|intarsio-dev)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -230,6 +230,13 @@ const config = defineConfig({
     {
       name: "dev-tools",
       testMatch: /dev-(?:frames|inspector|tailwind|monorepo|moves|life)\.e2e\.ts$/,
+    },
+    // borgo dev --intarsio: e2e/fixtures/intarsio-dev, and the apps of other
+    // specs drawn once by Intarsio and once by react-dom. Dev servers of their
+    // own, on free ports
+    {
+      name: "intarsio-dev",
+      testMatch: /intarsio-dev\.e2e\.ts$/,
     },
     // the site template of create-borgo, scaffolded, built and started on
     // ports of its own: nothing of the example's server is involved, so it
