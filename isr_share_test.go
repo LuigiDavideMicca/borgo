@@ -3,6 +3,7 @@ package borgo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -288,5 +289,41 @@ func TestOneClientNeverHasEveryPlaceOfTheRenders(t *testing.T) {
 		close(hold)
 		all.Wait()
 		renderer.Close()
+	}
+}
+
+// A copy nobody waits for, whose client is at its share, is given up; whoever
+// asks for it from that moment has a render of their own to wait for, and is not
+// told that somebody else had no room. The flight's goroutine takes the lock
+// again only later, and until then it was still there to be joined
+func TestAFlightThatGivesUpIsJoinedByNobody(t *testing.T) {
+	i := newIsr(func(*http.Request) (int, http.Header, string, error) { return 200, nil, "", nil }, nil, func(string) {})
+	i.share = newClientCap(1)
+	release, _ := i.share.takeKey("192.0.2.1", 1)
+	defer release()
+	r := httptest.NewRequest("GET", "/news", nil)
+	r.RemoteAddr = "192.0.2.1:9"
+	flight := &flightMeta{done: make(chan struct{})}
+	i.mu.Lock()
+	i.inflight["/news"] = flight
+	i.joined(flight, r)
+	i.mu.Unlock()
+	if _, _, _, err := i.renderFor("/news", flight, false, r); !errors.Is(err, errRendersBusy) {
+		t.Fatalf("given up with %v", err)
+	}
+	// its goroutine has not come back to the lock yet
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.inflight["/news"] != nil {
+		t.Error("the flight that gave up is there to be joined")
+	}
+	// one that somebody joined and that found room is still everybody's
+	other := &flightMeta{done: make(chan struct{}), clients: map[string]bool{"192.0.2.1": true, "192.0.2.2": true}}
+	i.inflight["/news"] = other
+	i.mu.Unlock()
+	_, _, _, err := i.renderFor("/news", other, false, r)
+	i.mu.Lock()
+	if err != nil || i.inflight["/news"] != other {
+		t.Errorf("a flight with room: %v, still there: %v", err, i.inflight["/news"] == other)
 	}
 }

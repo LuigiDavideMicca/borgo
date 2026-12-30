@@ -1801,28 +1801,36 @@ const (
 // them being at its share is no reason to refuse the others. With nobody left
 // waiting there is nothing to wait for, but in the background, where the copy
 // that is there serves meanwhile
-func (i *isr) renderFor(meta *flightMeta, background bool, anon *http.Request) (int, http.Header, string, error) {
+func (i *isr) renderFor(key string, meta *flightMeta, background bool, anon *http.Request) (int, http.Header, string, error) {
 	if i.share == nil {
 		return i.render(anon)
 	}
-	take := func() (release func(), waited bool) {
+	take := func(late bool) (release func(), over bool) {
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		for client := range meta.clients {
 			if release, ok := i.share.takeKey(client, i.share.max.Load()); ok {
 				meta.placed, meta.clients = true, nil
-				return release, true
+				return release, false
 			}
 		}
-		return nil, meta.waiting > 0
+		if !late && (background || meta.waiting > 0) {
+			return nil, false
+		}
+		// given up, and from this moment nobody joins it: whoever asks next has
+		// room of their own, or not, and is not told of the lack of it of these
+		if i.inflight[key] == meta {
+			delete(i.inflight, key)
+		}
+		return nil, true
 	}
 	for began := time.Now(); ; time.Sleep(shareLook) {
-		release, waited := take()
+		release, over := take(time.Since(began) >= shareWait)
 		if release != nil {
 			defer release()
 			return i.render(anon)
 		}
-		if time.Since(began) >= shareWait || !(waited || background) {
+		if over {
 			return 0, nil, "", errRendersBusy
 		}
 	}
@@ -1932,7 +1940,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 		}()
 		began := purges.stated()
-		status, header, html, err := i.renderFor(meta, background, anon)
+		status, header, html, err := i.renderFor(key, meta, background, anon)
 		// the copy is judged, compressed and put together before the lock,
 		// which every hit of every page takes: a page of 200 kB held them all
 		// for as long as its gzip took
