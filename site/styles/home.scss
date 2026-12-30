@@ -366,6 +366,7 @@
   // taller than most windows: it stays with its middle in the middle of them
   top: min(0px, 50svh - 550px);
   height: min(100%, max(100svh, 1100px));
+  container-type: size;
   overflow: hidden;
   // where the words begin, the wood is cut
   clip-path: polygon(8% 0, 100% 0, 100% 100%, 7% 100%, 0 68%, 5% 43%, 1% 21%);
@@ -374,7 +375,7 @@
   position: absolute;
   top: 50%;
   left: 53%;
-  width: min(104%, 112svh, 1160px);
+  width: min(104cqw, 112svh, 114cqh, 1160px);
   transform: translate(-50%, -51%);
   aspect-ratio: 900 / 760;
   overflow: visible;

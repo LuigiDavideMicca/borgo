@@ -52,6 +52,9 @@ function dress() {
     label.textContent = "Copy";
     button.append(label);
     pre.append(button);
+    // code wider than its block scrolls, with the arrow keys as well
+    const code = pre.querySelector<HTMLElement>("code");
+    if (code && code.scrollWidth > code.clientWidth) code.tabIndex = 0;
   }
 }
 
