@@ -91,7 +91,7 @@ export default function Home({ count, pkg }: { count: number; pkg: string }) {
 }
 ```
 
-- **`useSite<D>()`** is `{ id, origin, data }` of the site the page is served for, in a page, a layout, a component and an island, on the server and in the browser. The document carries it once, as JSON; a tab stays on its host, so every page it navigates to is of the same site.
+- **`useSite<D>()`** is `{ id, origin, data }` of the site the page is served for, in a page, a layout, a component and an island, on the server and in the browser. The document carries it once, as JSON; a tab stays on its host, so every page it navigates to is of the same site. Call it at the top of the component, never in a callback: `batch.then(() => useSite())` is run by whoever settles the batch, and in another visitor's page it answers with that visitor's site.
 - **`site`** is the same in the context of a loader, an action, `head`, a card, `middleware.ts`, and the functions of `sitemap.ts`, `feeds.ts` and `llms.ts`. It is there in every app with `sites.ts`, and absent without one.
 
 A page that belongs to some sites only says so in its loader: `notFound()` on the others.

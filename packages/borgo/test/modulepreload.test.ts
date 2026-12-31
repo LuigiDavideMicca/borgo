@@ -35,6 +35,8 @@ const metafile = {
   },
 };
 
+const NONE = { entry: [], pages: {}, islands: { entry: [], react: [] } };
+
 describe("modulePreloads: the chunk graph read", () => {
   test("the entry's static imports, and per page its chunk and what that imports, without the entry's", () => {
     const got = modulePreloads(metafile, (name) => (name === "...slug-s1.js" ? "slug-s1.js" : name));
@@ -45,9 +47,20 @@ describe("modulePreloads: the chunk graph read", () => {
     expect(got.pages["docs/[...slug].tsx"]).toEqual(["slug-s1.js"]);
   });
 
+  test("a page of islands: what its entry imports, and apart what that one downloads for the first island", () => {
+    const on = (...paths: string[]) => paths.map((path) => ({ path: `./${path}`, kind: "import-statement" }));
+    const outputs = {
+      "./islands-client-i1.js": { imports: [...on("shared-s1.js"), { path: "./islands-react-r1.js", kind: "dynamic-import" }], entryPoint: ".borgo/islands-client.tsx" },
+      "./islands-react-r1.js": { imports: on("shared-s1.js", "react-x1.js"), entryPoint: ".borgo/islands-react.tsx" },
+      "./react-x1.js": { imports: on("shared-s1.js") },
+      "./shared-s1.js": { imports: [] },
+    };
+    expect(modulePreloads({ outputs })).toEqual({ ...NONE, islands: { entry: ["shared-s1.js"], react: ["islands-react-r1.js", "react-x1.js"] } });
+  });
+
   test("a metafile as a string is read the same, and nothing is no graph", () => {
     expect(modulePreloads(JSON.stringify(metafile)).entry).toEqual(["client-c1.js"]);
-    expect(modulePreloads(undefined)).toEqual({ entry: [], pages: {} });
+    expect(modulePreloads(undefined)).toEqual(NONE);
   });
 
   test("only plain names of scripts are kept from the record", () => {
@@ -60,10 +73,12 @@ describe("modulePreloads: the chunk graph read", () => {
           modules: { entry: ["ok-1.js", "../up.js", 'q"x.js', "style.css", 7], pages: { "a.tsx": ["a-1.js", "/abs.js"], "b.tsx": "nope" } },
         }),
       );
-      expect(readModulePreloads(path)).toEqual({ entry: ["ok-1.js"], pages: { "a.tsx": ["a-1.js"], "b.tsx": [] } });
+      expect(readModulePreloads(path)).toEqual({ ...NONE, entry: ["ok-1.js"], pages: { "a.tsx": ["a-1.js"], "b.tsx": [] } });
+      writeFileSync(path, JSON.stringify({ modules: { islands: { entry: ["e-1.js", "../e.js"], react: ["r-1.js", 'r"x.js', 7] } } }));
+      expect(readModulePreloads(path)).toEqual({ ...NONE, islands: { entry: ["e-1.js"], react: ["r-1.js"] } });
       writeFileSync(path, "{}");
-      expect(readModulePreloads(path)).toEqual({ entry: [], pages: {} });
-      expect(readModulePreloads(join(dir, "missing.json"))).toEqual({ entry: [], pages: {} });
+      expect(readModulePreloads(path)).toEqual(NONE);
+      expect(readModulePreloads(join(dir, "missing.json"))).toEqual(NONE);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

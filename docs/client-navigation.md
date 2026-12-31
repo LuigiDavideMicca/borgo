@@ -178,13 +178,26 @@ export default function Guide() {
 }
 ```
 
-On a `hydrate = false` page each island hydrates independently — through a small dedicated entry that touches only the island markers — so a content page can carry a search box without hydrating anything else. `client="visible"` waits until the island scrolls into view. On normally hydrated pages `<Island>` renders inline as part of the page tree.
+On a `hydrate = false` page each island hydrates independently — through a small dedicated entry that touches only the island markers — so a content page can carry a search box without hydrating anything else. `client="visible"` waits until the island scrolls into view, and `client="idle"`, for React's islands new in 2.0, until the browser has nothing else to do, two seconds at most. On normally hydrated pages `<Island>` renders inline as part of the page tree.
 
 An `<Island>` can sit anywhere the page renders: in the page, in a layout, or in a component either of them draws, however deep — a theme toggle inside the site's header component, rendered by `pages/_layout.tsx`, hydrates on every `hydrate = false` page under that layout. Whether a document gets the islands entry is decided by its render: the entry is written after the body, once the render has finished, including boundaries that streamed in late, and only if an `<Island>` was drawn. A `hydrate = false` page whose render drew none ships no JavaScript at all.
 
 An island can be written in Svelte, Vue or Solid too, drawn by the server in the same way: [islands of another framework](adapter-islands.md).
 
-The tradeoff, stated: island modules are registered eagerly, so their code rides with the client entry (and the islands entry loads React). `client="visible"` defers the hydration *work*, not the download. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
+**React is downloaded when an island wants it.** New in 2.0. What a `hydrate = false` page with islands loads is an entry of about 1.5 kB with no React in it, which reads the islands of the page. React and the islands' code follow with the first island that is to live:
+
+| `client` of the page's islands | React is downloaded |
+| --- | --- |
+| one is `"load"`, the default | at once: the document links the files, so they come beside the entry |
+| all are `"visible"` | when the first is within half a screen of the window, so it is usually there as the island is seen |
+| the others are `"idle"` | when the browser is idle |
+| none is React's ([another framework's](adapter-islands.md)) | never |
+
+Until then the island is the server's HTML: its links and native forms work, its handlers do not answer. A form in it that has only an `onSubmit` is sent by the browser, with its fields in the address: give it `method="post"`. A click before that is not kept, as before 2.0; what was typed in a field the component does not control stays. A download that fails is reported once, after a second, to `window`'s `error` event and so in the console, and tried again when another island wants it or the network is back. In Safari a file that another one imports, once it failed, is not asked for again before the page is loaded again: there such a page keeps the server's HTML until then.
+
+**After a deploy, a page that was open asks for files of the build it came from.** The islands it has not reached yet need them, as any code that is loaded late does. `borgo build` on the server, with `borgo reload` or a restart, keeps those files. A new container has only its own, and there these islands stay the server's HTML until the visitor loads the page again: [files of the build before](deploy.md#files-of-the-build-before) says what to do.
+
+The tradeoff, stated: the islands of an app are one download, so the first that lives brings the code of all of them. On a page React hydrates, island code rides with the client entry, and `client` changes nothing. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
 
 ### Server pages: `BORGO_ENGINE=2`
 
@@ -230,8 +243,8 @@ What the switch changes, on those pages and no others:
 
 - **Each island has an id scope of its own.** Without the switch every island of a `hydrate = false` page is hydrated as a separate root with React's default ids, so `useId` in two islands returns the same value in the browser (`_r_0_` twice) and a value other than the server's: a `<label htmlFor>` points at the wrong field, and React reports a mismatch in development. With it, the server gives each `<Island>` marker a `data-borgo-iid`, renders the island's ids under it, and the islands entry hands it to `hydrateRoot` as `identifierPrefix`: the id in the HTML is the id the hook returns, and no two islands share one. An island drawn by another island is part of that one's tree, as in the browser.
 - **The markup outside the islands is written for a reader that is not React**: no `<!-- -->` between adjacent texts, which React needs only to hydrate.
-- **A component may be `async`**, as above, and is awaited where it stands. (`react-dom/server` also awaits it; the difference is the next line.)
-- **`cache(fn)`, from `borgo-framework/cache`, answers once per request**: every component that calls the returned function with the same arguments gets the same result, the same promise when `fn` is async. It is a saving and not a guarantee — with `BORGO_SSR=react`, on a page the renderer handed back, in a loader and in the browser it calls `fn` each time — so `fn` must be right when called twice. (It is also in effect on hydrated pages whenever borgo's renderer renders them, with or without the switch.) "The same arguments" means what it means to React's `cache`: an object or a function is the same when it is the same object, anything else when it has the same value (`1` is not `"1"`). Two objects holding the same data are two calls — pass an id rather than a freshly built object. A throw is remembered like a result, and nothing outlives the request: a timer that fires after the page was sent calls `fn` afresh.
+- **A component may be `async`**, as above, and is awaited where it stands. (`react-dom/server` also awaits it; the difference is the next line.) It asks your api with [`useApi()`](typed-bridge.md#in-a-server-component), as the page's visitor.
+- **`cache(fn)`, from `borgo-framework/cache`, answers once per request**: every component that calls the returned function with the same arguments gets the same result, the same promise when `fn` is async. It is a saving and not a guarantee — with `BORGO_SSR=react`, on a page the renderer handed back, in a loader and in the browser it calls `fn` each time — so `fn` must be right when called twice. Call what it returns in a component, never in a callback that another visitor's page may run, as in `batch.then(() => loadTeam())`: the answer comes from the page of whoever runs it. (It is also in effect on hydrated pages whenever borgo's renderer renders them, with or without the switch.) "The same arguments" means what it means to React's `cache`: an object or a function is the same when it is the same object, anything else when it has the same value (`1` is not `"1"`). Two objects holding the same data are two calls — pass an id rather than a freshly built object. A throw is remembered like a result, and nothing outlives the request: a timer that fires after the page was sent calls `fn` afresh.
 
 What it costs: the islands entry is one line longer. On the example app, 954 bytes without the switch and 1,030 with it (550 and 583 gzipped, 473 and 501 as brotli); every other file of the build is the same bytes, by hash. That byte count is why it is a switch and not the default: borgo's rule for 2.0 is that no page ships more than it did.
 
@@ -262,6 +275,33 @@ An app that has islands as well pays for the two to meet: each page's entry is 3
 In an app that has hydrated pages or islands as well, the entries are built with the pages' bundle, and there is one React in `/assets/`: a page with an `<Island>` and a boundary is seven requests and 78.1 kB, and a visitor who goes from a hydrated page to a server page fetches 7.1 kB more, not React again. The price is paid in requests by the other pages of such an app: the bundler keeps React apart from what only hydrated pages use, and each module both kinds of page import in a file of its own, so on the test app the hydrated page asks for eight files where it asked for four, and the island page for five where it asked for three, of the same bytes in all. An app whose pages are all server pages is not touched by this, and neither is any build without boundaries. Under `borgo dev`, and where `client.config.ts` sets `islands: true` or `shared`, the entries are a bundle of their own with a React of their own.
 
 When several server pages share a client component, the bundler moves it into a file of its own, and each of those pages asks for one file more, however small it is: one module in the browser whichever entries are loaded, which is what keeps a store or a context one.
+
+#### React only when a component is near
+
+A server page asks for React and the code of its client components as it loads. A component can say that it may wait:
+
+```tsx
+"use client";
+import { useState } from "react";
+
+export const hydrate = "visible";
+
+export function Reviews({ count }: { count: number }) {
+  const [open, setOpen] = useState(false);
+  return <button onClick={() => setOpen(!open)}>{open ? "Hide" : `Show ${count} reviews`}</button>;
+}
+```
+
+**A page waits when every client component of it says so**, those of its layouts included. It then loads one script of 1.6 kB (gzipped), and React and the components when the first of them is within half a screen of the window, or when the visitor first presses, clicks, touches, types a key or moves the focus anywhere on the page. A component that has no box as the server draws it - a banner that shows itself once it runs, a `<style>` - counts as near when the element that holds it is. The whole page starts then, as one tree: `useId`, context and portals are what they are on a page that does not wait. One component without the line keeps the page as it was, to the byte, and `borgo build` names it: `pages/product.tsx: its client components do not wait to be near, and React comes with the page: components/Nav.tsx does not say export const hydrate = "visible"`.
+
+- **How it is written.** In the component's own file, one that begins with `"use client"`, as `export const hydrate = "visible"` with the value written out: the build reads it without running the file. Another value, a variable or an `export { hydrate }` stops the build ([BORGO_E4150](errors.md#borgo_e4150)). A file that only hands on other files' components says it for itself. A client component of a package that does not say it keeps the page from waiting: import it from a file of your own that begins with `"use client"` and says it, and the page imports yours.
+- **When not to write it.** On a component that is on the screen as the page opens. The page starts at once there too, but after a trip to the server more: on a page with one such button, behind 150 ms of delay, it answered after 980 ms and not 790. Far below the fold it is the other way round: the same page asked for 1.9 kB of script and not 65.7, had loaded after 445 ms and not 796, and the button answered 533 ms after the visitor jumped to it.
+- **Before React is here** the page is the server's HTML. Links and native forms work. A click on a component is not kept: the press that wakes the page is not played again. What was typed stays, in a field the component controls too: the component is told with an `input` event (`change` for a `<select>`) as it starts, which any other listener of the page hears as well. It covers what is typed while React arrives and every choice of a `<select multiple>`. A checkbox or a radio button it controls is not told, and shows the component's own value the next time that is drawn; where a tick must not be lost, leave the line out. The same for text typed in an element with `contentEditable`: nobody is told of it, and it is lost.
+- **A form that may be sent before React is here** is sent by the browser, not by your `onSubmit`. Without a `method` that is a GET, and its fields go in the address: a login form with only `onSubmit` puts the password there, in the history and in the logs. Write `method="post"` on it, and an [`action`](pages-and-routing.md#form-actions) of the page that answers it; or leave the line out, which makes that time shorter and does not end it.
+- **What your own scripts change in the page before React is here** they change under a component that has not started: React expects the server's HTML there, and draws the component anew where it finds something else, or reports it. Change only what no client component draws, or wait for the component.
+- **Links.** On a page that waits a link loads a document, also in an app built with [`BORGO_NAVIGATION=1`](#going-between-server-pages-without-a-document-borgo_navigation1). Once the page is live its links are as elsewhere, and a page that is reached by data is live at once, whatever its components say. A page over which [another may open](pages-and-routing.md#slots-a-layout-with-more-than-one-hole) in a slot does not wait.
+- **A download that fails** is reported once, after a second - a visitor who leaves the page ends its downloads, and that is no failure - to `window`'s `error` event and so in the console, and the page stays the server's HTML. It is tried again when another component comes near, when something is touched, or when the network is back; in Safari a file that another one imports is not asked for again before the page is loaded again. After a deploy that took the old files away, the same: [files of the build before](deploy.md#files-of-the-build-before).
+- **Islands** of such a page go by [their own `client`](#islands), and React is downloaded once for both.
 
 #### Server children, in detail
 
@@ -348,7 +388,7 @@ A server page has its boundaries under every way borgo renders it. Borgo's own r
 
 Whether a page has boundaries is decided by the build: `borgo build` and `borgo dev` run with `BORGO_ENGINE=2` write the pages' entries, and a server that finds them serves them, whatever its own variables say: the server follows the build. Started without `BORGO_ENGINE=2`, it draws those pages with `react-dom/server` and says so once per page ([BORGO_E4154](errors.md#borgo_e4154)). A build made without the variable has none, and a `"use client"` component on a `hydrate = false` page is then what it was in 1.x: markup.
 
-A copy of a page kept by the page cache, an export or a CDN keeps the markers and the records it was written with, and works as the first response did: nothing in them belongs to one request. (Each document marks its boundaries with a short random token, so that a comment in HTML the app itself writes — user content through `dangerouslySetInnerHTML` — is never taken for a boundary. It is not a secret and not the CSP nonce.)
+A copy of a page kept by the page cache, an export or a CDN keeps the markers and the records it was written with, and works as the first response did: nothing in them belongs to one request. (Each document marks its boundaries with a short random token, so that a comment in HTML the app itself writes — user content through `dangerouslySetInnerHTML` — is never taken for a boundary. It is not a secret and not the CSP nonce: in a copy everybody can read it. What the copy holds was written before, and borgo takes the token out of what is drawn into the copy for each visitor, its [live parts](kept-components.md).)
 
 Client-side navigation to and between server pages is the full page load `hydrate = false` pages always had, unless the app asks for what follows.
 

@@ -25,14 +25,14 @@ export type {
 } from "./router";
 export { ApiError, pageItems, pages } from "./api";
 import { NOT_FOUND_HEADER } from "./router";
-import { makeApiClient, type ApiClient, type ApiOptions } from "./api";
+import { makeApiClient, type ApiClient, type ApiOptions, type ApiReader } from "./api";
 import { maskCsrfToken } from "./csrf-mask";
 // what a //borgo:export call throws when the Go function returned an error
 export { GoError } from "./go-call";
 // middleware.ts: what the page middleware returns, beside redirect below
 export { next, rewrite } from "./page-middleware";
 export type { MiddlewareResult, PageMiddleware, PageMiddlewareContext } from "./page-middleware";
-export type { ApiClient, ApiErrorOf, ApiErrors, ApiErrorStatus, ApiOptions, ApiRequest, ApiResponse, ApiRouteKey, Page } from "./api";
+export type { ApiClient, ApiErrorOf, ApiErrors, ApiErrorStatus, ApiOptions, ApiReader, ApiRequest, ApiResponse, ApiRouteKey, Page } from "./api";
 export { defineEnv } from "./env";
 export { defineI18n } from "./i18n";
 export type { I18n, I18nConfig, Pathnames } from "./i18n";
@@ -232,14 +232,14 @@ let browserClient: ApiClient | null = null;
  * through the proxy as the page's own request, with the csrf header attached
  * on unsafe methods, and throws ApiError on anything that is not 2xx.
  *
- * Browser-only. In a loader or an action use the `api` the context carries:
- * that one reaches Go without crossing the proxy, and carries the request's
- * session.
+ * Browser-only. In a loader or an action use the `api` the context carries,
+ * and in a server component the one useApi() returns: that one reaches Go
+ * without crossing the proxy, and carries the request's session.
  */
 export const api: ApiClient = ((route: string, options?: ApiOptions<string>) => {
   if (globalThis.__BORGO_BROWSER__ !== true && typeof location === "undefined") {
     throw new Error(
-      'api() from "borgo-framework" runs in the browser: a loader or an action uses the api its context carries, ({ api }) => api("GET /api/...")',
+      'api() from "borgo-framework" runs in the browser: a loader or an action uses the api its context carries, ({ api }) => api("GET /api/..."), and a server component the one of its page, const api = useApi() at its top',
     );
   }
   // no retries: a refused connection here is the visitor's network, not an
@@ -247,6 +247,28 @@ export const api: ApiClient = ((route: string, options?: ApiOptions<string>) => 
   browserClient ??= makeApiClient(location.origin, {}, undefined, 0, (url, init) => apiFetch(url, init));
   return (browserClient as (route: string, options?: ApiOptions<string>) => Promise<unknown>)(route, options);
 }) as ApiClient;
+
+/**
+ * The typed client in a server component: the one the page's loader is
+ * handed, with the visitor's session, for what a component reads itself.
+ * Called at the top of the component, before the first await, as any hook;
+ * what it returns is for that page alone, and asks GET and HEAD.
+ *
+ *     async function Tasks() {
+ *       const api = useApi();
+ *       const tasks = await api("GET /api/tasks");
+ *       return <ul>{tasks.map((task) => <li key={task.id}>{task.title}</li>)}</ul>;
+ *     }
+ *
+ * A page that hydrates, a client component and an island are drawn by the
+ * browser too, and it throws in them on both sides.
+ */
+export function useApi(): ApiReader {
+  // (the server's: api-context.ts)
+  const server = (globalThis as { [key: symbol]: { read: () => ApiReader } | undefined })[Symbol.for("borgo.api")];
+  if (server) return server.read();
+  throw new Error("useApi() is for a component of a server page (hydrate = false), which the browser does not draw: use what the loader returned, or api() from an event or an effect [BORGO_E4217]");
+}
 
 // server-rendered with the cookie's token, so no-js posts pass too
 export function CsrfField() {
@@ -470,11 +492,12 @@ export interface Islands {}
 // the props of a component that is a function
 export type PropsOfIsland<C> = C extends (props: infer P) => unknown ? (unknown extends P ? {} : P) : Record<string, unknown>;
 
-// `client`: when the browser takes the island over. "idle" and "only" (not
-// rendered on the server) are for the islands of other frameworks
+// `client`: when the browser takes the island over, and on a page that ships
+// no bundle downloads React for it. "only" (not rendered on the server) is for
+// the islands of other frameworks
 export type IslandProps<N extends string = string> = N extends keyof Islands
   ? { name: N; client?: "load" | "visible" | "idle" | "only" } & ({} extends Islands[N] ? { props?: Islands[N] } : { props: Islands[N] })
-  : { name: N; props?: Record<string, unknown>; client?: "load" | "visible" };
+  : { name: N; props?: Record<string, unknown>; client?: "load" | "visible" | "idle" };
 
 export function Island<N extends string>(props: IslandProps<N>): import("react").ReactElement;
 export function Island({ name, props = {}, client = "load" }: { name: string; props?: Record<string, unknown>; client?: string }): any {

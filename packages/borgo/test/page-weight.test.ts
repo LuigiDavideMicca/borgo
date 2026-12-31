@@ -20,15 +20,23 @@ const ready = existsSync(join(HOST, "node_modules/react")) && existsSync(PHOTO);
 
 type Weight = { gzip: number; files: number };
 const MEASURED_WITH = { bun: "1.5.0", react: "19.3.1" };
+// the bundler's import(), a file of its own (393 B) in an app that has pages React hydrates and pages of islands alone:
+// the entry of either has it, and React is no longer in both. Every page links it with the rest, so none waits for it
+const SPLIT = 1;
 const WEIGHTS: Record<string, { now: Weight; then: Weight }> = {
   // 1.7.0: 84276; 2.0 before what an app does not use was taken out: 85213
-  hydrated: { now: { gzip: 83949, files: 3 }, then: { gzip: 84276, files: 3 } },
+  hydrated: { now: { gzip: 83888, files: 4 }, then: { gzip: 84276, files: 3 + SPLIT } },
   // 1.7.0: 87548; 2.0 before what an app does not use was taken out: 91261
-  pictured: { now: { gzip: 87040, files: 3 }, then: { gzip: 87548, files: 3 } },
+  pictured: { now: { gzip: 86978, files: 4 }, then: { gzip: 87548, files: 3 + SPLIT } },
   // 1.7.0: 84050; 2.0 before what an app does not use was taken out: 84990
-  "[lang]/hello": { now: { gzip: 83726, files: 3 }, then: { gzip: 84050, files: 3 } },
+  "[lang]/hello": { now: { gzip: 83665, files: 4 }, then: { gzip: 84050, files: 3 + SPLIT } },
   // 1.7.0: 74948; 2.0 before what an app does not use was taken out: 75807
-  island: { now: { gzip: 74946, files: 2 }, then: { gzip: 74948, files: 2 } },
+  // (with an island that is live: the loader, what import() is made of, the islands' own file, React - each linked in the
+  // document. The 585 B are what it costs that a page like the next one downloads no React; 58 of them are what is said, once,
+  // when React does not come, and 20 that it is asked for again for an island that came near meanwhile)
+  island: { now: { gzip: 75533, files: 4 }, then: { gzip: 74948 + 590, files: 2 + SPLIT + 1 } },
+  // with visible islands alone, before one is near: React was downloaded here too
+  waiting: { now: { gzip: 1757, files: 2 }, then: { gzip: 74948, files: 2 } },
 };
 // a name the minifier chose otherwise moves the gzip of a file by some bytes with no change in it
 const MARGIN = 24;
@@ -102,9 +110,12 @@ beforeAll(async () => {
   } finally {
     process.chdir(cwd);
   }
-  const built = JSON.parse(readFileSync(join(dir, ".borgo/build-output.json"), "utf8")) as { entries: Record<string, string>; modules: { pages: Record<string, string[]> } };
+  const built = JSON.parse(readFileSync(join(dir, ".borgo/build-output.json"), "utf8")) as { entries: Record<string, string>; modules: { pages: Record<string, string[]>; islands: { entry: string[]; react: string[] } } };
   for (const name of ["hydrated", "pictured", "[lang]/hello"]) pages[name] = sent([built.entries["client.js"]!, ...built.modules.pages[`${name}.tsx`]!]);
-  pages.island = sent([built.entries["islands-client.js"]!]);
+  // a page whose islands are far below, and one with an island that is live
+  const far = [built.entries["islands-client.js"]!, ...built.modules.islands.entry];
+  pages.waiting = sent(far);
+  pages.island = sent([...far, ...built.modules.islands.react]);
 }, 120_000);
 
 afterAll(() => {

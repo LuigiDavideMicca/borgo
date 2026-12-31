@@ -411,6 +411,20 @@ jobs:
             if [ "$t" = full ]; then bunx borgo check --no-browser --strict; fi
           done
 
+          # the four as they are when the answer to "use intarsio" is no: the
+          # pages of react-dom/server, which every other step here leaves out
+          for t in minimal base full site; do
+            cd "$tmp"
+            bun "$GITHUB_WORKSPACE/packages/create-borgo/src/cli.ts" "react-$t" --template "$t" --no-intarsio
+            cd "react-$t"
+            echo "replace github.com/LuigiDavideMicca/borgo/v2 => $GITHUB_WORKSPACE" >> go.mod
+            sed -i "s#\"borgo-framework\": \"[^\"]*\"#\"borgo-framework\": \"file:../$tgz\"#" package.json
+            bun install
+            go mod tidy
+            bunx tsc --noEmit
+            bun run build
+          done
+
           # the site template: no api/, so no borgogen to diff - its types
           # are the ones of no routes, which the build writes the same - and a
           # serve round trip, since what it ships is what the front answers:
@@ -691,6 +705,11 @@ jobs:
         run: |
           go vet ./...
           go test -race -timeout 30m -count=1 ./...
+      # how long a job waits while a long chain is cancelled is held to a
+      # second here: the race detector slows each statement some thirty times
+      - name: the queue goes on during a long cascade, at full speed
+        working-directory: dbtest
+        run: go test -count=5 -run TestALongCascadeDoesNotHoldUpTheQueue .
 
   # package storage against a bucket, and borgo.Uploads through one: only an
   # S3 server can say whether the signatures, the listing and the addresses

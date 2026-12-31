@@ -21,6 +21,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { banner, c, g } from "./colors";
+import { WAIT } from "./boundaries";
+import type { BoundaryIndex } from "./boundaries-build";
 import type { ClientEntryIndex } from "./client-entries";
 import { goGuard, planExport } from "./export";
 import { isrPolicyTable } from "./isr";
@@ -161,7 +163,7 @@ export type RoutesInput = {
   preloads: { entry: string[]; pages: Record<string, string[]> };
   assetNames: AssetNames;
   // Intarsio's build: the script of each server page with a "use client" component, by the page's file
-  boundaries?: Record<string, { entry: string; preload: string[] }>;
+  boundaries?: BoundaryIndex;
   clientEntries: ClientEntryIndex;
   buildMode: "dev" | "production" | "export" | null;
   // a file of the build's output directory: its bytes, and gzipped
@@ -268,7 +270,7 @@ export function routeTable(input: RoutesInput): RoutesReport {
     // (an app of server pages alone has no client.js)
     if (route.module.hydrate === false) {
       const own = input.boundaries?.[route.file];
-      return shipped(own ? [own.entry, ...own.preload] : [], input.size);
+      return shipped(own ? [...(own.waits ? [input.boundaries![WAIT]!.entry] : []), own.entry, ...own.preload] : [], input.size);
     }
     if (!entry) return null;
     return shipped([entry, ...input.preloads.entry, ...(input.preloads.pages[route.file] ?? [])], input.size);

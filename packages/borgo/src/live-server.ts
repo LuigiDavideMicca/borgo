@@ -9,6 +9,7 @@ import type { KeptIslands } from "./island-server";
 import type { Live } from "./keep";
 import { decodeProps, encodeProps, KeepRefusal } from "./keep-key";
 import { OnlyIfDrawn } from "./only-if-drawn";
+import { apiContexts } from "./api-context";
 import { permissionsContext } from "./permission-context";
 import { isUndecided } from "./undecided";
 
@@ -17,7 +18,8 @@ type Fmt = { mode: number; scope: number };
 /** One live component where the shared render met it, as the front hands it back. */
 export type LivePart = { name: string; props: string; mode: number; scope: number; above: string[]; number?: number };
 /** What the end of a kept page holds already, for who writes it again with the parts' own (util.ts). */
-export type PageEnd = { bound: boolean; reacts: boolean; adapters: unknown; islands: KeptIslands | null; lines?: LineEnd };
+// (`token`: the word of its boundaries' markers, which everybody can read in the copy: no part may say it)
+export type PageEnd = { bound: boolean; token?: string; reacts: boolean; adapters: unknown; islands: KeptIslands | null; lines?: LineEnd };
 /** The same of an answer to a navigation: whose lines the parts go on with, and the templates it brought. */
 export type LineEnd = { token: string; tpl: string; sent: string[] };
 /** What the front asks: the parts of a kept page, for the visitor of this request. */
@@ -55,7 +57,7 @@ export function readLiveAsk(text: string): (LiveAsk & { build: string }) | null 
 // the contexts borgo itself provides on every page: a part is given its own of each
 export function borgosContexts(): Set<unknown> {
   const { react: _, ...contexts } = csrfRuntime() ?? { react: null };
-  return new Set<unknown>([...Object.values(contexts), permissionsContext()]);
+  return new Set<unknown>([...Object.values(contexts), permissionsContext(), ...apiContexts()]);
 }
 const contextName = (context: object): string => String((context as Partial<Context<unknown>>).displayName ?? "");
 

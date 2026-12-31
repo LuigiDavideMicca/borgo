@@ -23,6 +23,7 @@
 // A marker is a comment, which React cannot write: it writes an element whose name holds the render's token, and the
 // bytes are exchanged on their way out (swapMarkers).
 import type * as ReactTypes from "react";
+import { clientSide } from "./api-context";
 import { PageHolder, BoundaryGuardError, type boundaryLayers } from "./boundaries";
 import { OnlyIfDrawn } from "./only-if-drawn";
 // @ts-ignore javascript
@@ -296,7 +297,7 @@ export function reactBoundaries(
     const was = nest && nest.open();
     if (nest) nest.resume(s.t!);
     const apart: Where = { ...(s.b ? INSIDE : APART), h: s.b ? undefined : "s" + s.k, d: s.in, from: s.from };
-    const told = (held: unknown) => (s.d ? h(In, { value: s.d }, held) : held);
+    const told = (held: unknown) => clientSide(React, s.d ? h(In, { value: s.d }, held) : held, false);
     try {
       if (s.b) return around("s" + s.k, h(InChild, { value: 1 }, told(h(At, { value: apart }, rewrite(s.node, apart, apart)))));
       return h(React.Fragment, null, mark("s" + s.k), h(InChild, { value: 1 }, told(h(At, { value: apart }, rewrite(s.node, apart, apart)))), mark("/s" + s.k));
@@ -381,7 +382,7 @@ export function reactBoundaries(
       given.push({ n: r.n, type, slots, cs, vs: cs.map(use), at: use(In) as Drawn });
     }
     // (among what waits it is not rendered: engine.js, renderBound)
-    return marked(r.n, w, use(InChild) === 2 ? null : h(reader(type) as never, r.props));
+    return marked(r.n, w, use(InChild) === 2 ? null : clientSide(React, h(reader(type) as never, r.props), true));
   };
   // ...between its two comments, and where the browser draws it
   const marked = (n: number, w: Where, drawn: unknown) => {

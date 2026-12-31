@@ -67,7 +67,7 @@ describe("listClientEntries", () => {
 
   // borgo finds its own scripts by these prefixes: the runtime its build by
   // /assets/client, the exporter the islands entry by /assets/islands-client
-  test.each(["client", "client-widgets", "Clients", "islands-client", "refresh"])("%s is refused as a name", (name) => {
+  test.each(["client", "client-widgets", "Clients", "islands-client", "islands-react", "refresh"])("%s is refused as a name", (name) => {
     expect(entryNameRefusal(name)).toMatch(/may not start with/);
   });
 

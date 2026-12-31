@@ -4,7 +4,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as React from "react";
-import { boundaryEntrySource, boundaryLayers, islandsShownLater, PageHolder, referenceTable, type BoundaryRecord } from "../../src/boundaries";
+import { boundaryEntrySource, boundaryLayers, ISLANDS_DOOR, PageHolder, referenceTable, type BoundaryRecord } from "../../src/boundaries";
+import { navigationDefine } from "../../src/navigation-build";
 import { navigationAnswer, pageComponents, registerTemplates, Segment } from "../../src/navigation-writer";
 import { recordsLiteral } from "../../src/util";
 import { engine, GEN, RUNTIME, transform } from "../ssr-string/engine";
@@ -34,14 +35,14 @@ writeFileSync(
   DIR + "islands.tsx",
   [
     'import { createElement, useEffect, useState } from "react";',
-    'import { hydrateRoot } from "react-dom/client";',
-    `import { mountIslands } from ${JSON.stringify(at("../../src/islands-runtime.ts"))};`,
+    'import { createRoot, hydrateRoot } from "react-dom/client";',
+    `import { islandsReact, mountIslands } from ${JSON.stringify(at("../../src/runtime.ts"))};`,
     "const Clock = ({ label }) => { const [n, set] = useState(0); useEffect(() => (self.log.push('up ' + label), () => self.log.push('down ' + label)), []); return <button id={label} onClick={() => set(n + 1)}>{label} {n}</button>; };",
     "const islands = { Clock };",
-    ...islandsShownLater("hydrateRoot", true),
+    `${ISLANDS_DOOR}mountIslands({ names: islands, load: async () => ({ react: islandsReact({ createElement, hydrateRoot, createRoot, islands }) }) });`,
   ].join("\n"),
 );
-await bundled([DIR + "islands.tsx"], { naming: "[name].[ext]", splitting: false });
+await bundled([DIR + "islands.tsx"], { naming: "[name].[ext]", splitting: false, define: { "process.env.NODE_ENV": '"production"', ...navigationDefine(true) } });
 await bundled([at("../../src/navigation-client.js")], { naming: "nav.[ext]" });
 
 // ---- the cases: as written, and compiled with their templates

@@ -233,6 +233,7 @@ Since 2.0 the request may say which page the browser is leaving, in `__borgo_fro
     islands.gen.ts            island name -> component
     client.tsx                the browser entry point
     islands-client.tsx        the smaller entry for zero-js pages that use islands
+    islands-react.tsx         what that entry downloads for the first of them: React and the islands
     build-mode                "dev", "production" or "export" - which build wrote public/assets
     engine.json               which engine the build was made with, when the app asked for one
     build-incomplete          present while a build runs, and after one that died partway
@@ -244,7 +245,8 @@ Since 2.0 the request may say which page the browser is leaving, in `__borgo_fro
     borgo.gen.go              init() { borgo.Handle(...) } for every //borgo:route (borgogen)
   public/assets/
     client-<hash>.js          entry: runtime + react + layouts
-    islands-client-<hash>.js  entry: island hydration only (when islands/ exists)
+    islands-client-<hash>.js  entry: reads the islands of a page and waits (when islands/ exists)
+    islands-react-<hash>.js   chunk: what hydrates them, imported by that entry when one is to live
     <page>-<hash>.js          one chunk per hydrated page, content-hashed
     <entry>-<hash>.js         each entry of client/, bundled apart with client.config.ts's plugins
     style-<hash>.css          compiled from style.scss, or from tailwind
@@ -397,6 +399,6 @@ Go edits go through a scratch binary: the build writes `.borgo/next-api` while t
 
 **The front is your API's own process, not a gateway.** It does not cache, transform or rate-limit `/api/*`; what it adds is the body limit, the CSRF check and the counters. Anything else of that kind belongs in your handlers, or in the reverse proxy in front of borgo. Pages are the only thing it proxies, and only to the render service beside it.
 
-**Islands ship with the entry, not as separate chunks.** Island components are registered eagerly in `islands.gen.ts`, so `client="visible"` defers the hydration work, not the download. See [islands](client-navigation.md#islands).
+**Islands ship together, not one chunk each.** Island components are registered eagerly in `islands.gen.ts`: with the client entry on a page React hydrates, and with React on a `hydrate = false` page, where the first island that is to live downloads both. See [islands](client-navigation.md#islands).
 
 **Two processes mean two things to supervise.** `borgo start` hides that behind one command and one exit code, but a `docker stop` still has to reach both, and splitting them across two hosts is not supported: the render service must be on loopback from the front. [Deploy](deploy.md) covers the layouts that work.

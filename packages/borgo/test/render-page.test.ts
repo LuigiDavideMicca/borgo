@@ -531,6 +531,18 @@ describe("renderPage: the scripts of index.html", () => {
     registerCsrf(null);
   });
 
+  test("what React's islands download is linked where one is to live at once, whatever its client is written as, and nowhere else", async () => {
+    useRealReact();
+    registerIslands({ Toggle }, serverElement);
+    const shell = prepareShell(OWN, false, {}, "", "1", { entry: ["loader-1.js"], react: ["react-1.js"] });
+    for (const [client, linked] of [["visible", false], ["idle", false], ["load", true], [undefined, true], [null, true], [false, true], [0, true], [{}, true]] as const) {
+      const res = await render(opts({ shell, ...rendering(createElement(Island, { name: "Toggle", client } as never)) }), { route: route({ hydrate: false }) });
+      const body = await res.text();
+      expect([client, res.status, body.includes("loader-1.js"), body.includes("react-1.js")]).toEqual([client, 200, true, linked]);
+    }
+    registerCsrf(null);
+  });
+
   test("the language data an i18n app writes carries the nonce too, on a hydrated page and an islands page", async () => {
     const i18n = () => ({ lang: "it", version: "v1", messages: { a: "b" } });
     for (const module of [{}, { hydrate: false }] as const) {
@@ -903,6 +915,15 @@ describe("prepareShell", () => {
     expect(s.zeroJsEnd.islands).toBe(
       `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client.js"${ISLANDS_SLOT}></script></body></html>`,
     );
+  });
+
+  test("the files of the islands' entry are linked before it, and those it downloads only where one is to live at once", () => {
+    const s = prepareShell(SHELL, false, {}, "https://cdn.test", "1", { entry: ["shared-1.js"], react: ["islands-react-1.js", "react-1.js"] });
+    const link = (name: string) => `<link rel="modulepreload" href="https://cdn.test/assets/${name}"${NONCE_SLOT}>`;
+    const script = `<script${NONCE_SLOT} type="module" src="https://cdn.test/assets/islands-client.js"${ISLANDS_SLOT}></script>`;
+    expect(s.zeroJsEnd.plain).not.toContain("modulepreload");
+    expect(s.zeroJsEnd.islands).toContain(`</div>${link("shared-1.js")}${script}`);
+    expect(s.zeroJsEnd.eager).toContain(`</div>${link("shared-1.js")}${link("islands-react-1.js")}${link("react-1.js")}${script}`);
   });
 
   test("the client script tag is found regardless of attribute order", () => {

@@ -21,6 +21,7 @@ import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import { nobodysPermissions, permissionsOf } from "./given-permissions";
 import type { GivenPermissions } from "./permission-types";
+import { withApi, type PageApi } from "./api-context";
 import { withPermissions } from "./permission-context";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionSlot, type PermissionAnswer, type PermissionScope } from "./permission-scope";
 import { RequestStore, lost, rawStore } from "./request-store";
@@ -89,6 +90,8 @@ export type KeepWiring = {
   retries: number;
   // the visitor's own client, for a component drawn in its place; `heard`: told of each answer
   apiFor: (req: Request, onSetCookie?: undefined, heard?: (call: string, res: Response) => void) => ApiClient;
+  // what useApi() answers on the page of a request
+  pageApi?: (req: Request) => PageApi;
   // borgo dev: this is the page drawn once more, to be compared
   again?: () => boolean;
   // what a component that is drawn in place may ask, of its page's visitor
@@ -226,6 +229,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   const ready = async () => void (await wiring.renderer.state?.());
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => Element;
   const asking = new RequestStore<Asking>();
+  // ...and by its request, for what is told of it: an answer it asked for may come to it in another's
+  const asks = new WeakMap<Request, Asking>();
   if (!wiring.asked) {
     const one = slot.declared.values().next().value;
     throw new Error(`borgo-framework/keep is imported${one ? ` and keeps ${where(one)}` : ""}: it is for the server pages of BORGO_ENGINE=2, which is not set [BORGO_E4211]`);
@@ -462,7 +467,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (facts.siteId) headers[SITE_HEADER] = facts.siteId;
       if (kept.per.has("language") && facts.language) headers[LANGUAGE_HEADER] = facts.language;
       const given: Record<string, unknown> = {
-        api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant)),
+        api: allowed(this.at, requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant))),
         once: onceFor(),
         ...placeFact(facts.site),
         ...this.mine,
@@ -494,7 +499,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       let node: Node = h(named(kept, () => kept.draw(props, this.given)), null);
       if (kept.per.has("language") && facts.language) node = withI18n(node, pagePayload(languages!, facts.language, {}, {})) as Node;
       if (kept.per.has("theme") && facts.look) node = withTheme(node, facts.look.theme, facts.look.axes) as Node;
-      return withPermissions(withSite(node, facts.site), this.mine);
+      return withPermissions(withSite(withApi(node, { client: () => this.given.api as ApiClient, over: () => this.over }), facts.site), this.mine);
     }
 
     // What it is told of its islands, which is the document's to know: how many
@@ -531,12 +536,20 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
 
   // --- drawing it ------------------------------------------------------------
 
+  // borgo export: what a component is handed asks as useApi() does, of a page that said it may be asked for
+  const allowed = (at: Asking, api: ApiClient): ApiClient =>
+    ((route: string, ...options: unknown[]) => {
+      const ask = () => (api as unknown as (route: string, ...options: unknown[]) => Promise<unknown>)(route, ...options);
+      const ready = wiring.pageApi?.(at.req).ready?.();
+      return ready ? ready.then(ask) : ask();
+    }) as unknown as ApiClient;
+
   // all that the visitor of a page has, for a component that is not kept
   const theirs = (at: Asking, heard?: (call: string, res: Response) => void) => {
     const { req } = at;
     const facts = factsOf(at);
     return {
-      api: wiring.apiFor(req, undefined, heard),
+      api: allowed(at, wiring.apiFor(req, undefined, heard)),
       once: onceFor(),
       session: sessionFrom(req, render),
       locals: localsFrom(req, render),
@@ -549,11 +562,14 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     };
   };
 
+  // what useApi() answers in one of those: the client it is handed
+  const withTheirs = (element: Element, at: Asking, context: { api: ApiClient }) => withApi(element, { over: () => at.req.signal.aborted, ...wiring.pageApi?.(at.req), reader: undefined, waiting: undefined, client: () => context.api }) as Element;
+
   // the component as any other of the page, with the visitor's own context
   const inPlace = (kept: Kept, props: object, at: Asking): Element => {
     const context = theirs(at);
     const draw = () => kept.draw(props, context);
-    return h(named(kept, at.astray ? () => at.home(draw) : draw), null);
+    return withTheirs(h(named(kept, at.astray ? () => at.home(draw) : draw), null), at, context);
   };
 
   const rest = (key: string) => {
@@ -973,7 +989,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     const refused = (error: LiveRefusal) => error;
     const context = forLive(at)(one, refused);
     const draw = () => drawLive(one, props, context, refused) as Node;
-    return h(Object.defineProperty(at.astray ? () => at.home(draw) : draw, "name", { value: `live(${one.name})` }), null);
+    return withTheirs(h(Object.defineProperty(at.astray ? () => at.home(draw) : draw, "name", { value: `live(${one.name})` }), null), at, context);
   };
   // what stands in its place on the kept page: drawn as a kept component is, so it is everybody's
   const fallbackOf = async (one: Live, n: number, at: Asking, engine: Engine, around: Around, outside: <R>(run: () => R) => R): Promise<string> => {
@@ -1092,6 +1108,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         // told apart where a kept component is drawn: the rest of a page is not keep's
         resumed: () => {},
       };
+      asks.set(req, at);
       // the copy everybody is served is not one of the first pages of a process, which react-dom draws
       return shared ? ready().then(() => asking.run(at, answer, req)) : asking.run(at, answer, req);
     },
@@ -1112,12 +1129,12 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     },
     asFill: { [FILL_HEADER]: "language,theme" },
     read(req, what) {
-      const at = asking.here();
-      if (at?.shared && at.req === req) at.read ??= what;
+      const at = asks.get(req);
+      if (at?.shared) at.read ??= what;
     },
     heard(req, call, res) {
-      const at = asking.here();
-      if (!at?.shared || at.req !== req) return;
+      const at = asks.get(req);
+      if (!at?.shared) return;
       const read = (res.headers.get(READ_HEADER) ?? "what nobody can say").split(",").find((one) => !PAGES_OWN.has(one));
       const says = /(^|[\s,])(private|no-store)\b/i.test(res.headers.get("cache-control") ?? "") || /(^|[\s,])(cookie|authorization|\*)/i.test(res.headers.get("vary") ?? "");
       if (read) at.read ??= `${read.startsWith("permission:") ? "a permission" : read === "session" ? "the session" : read === "country" || read === "address" ? `the visitor's ${read}` : read}, through ${call}`;
@@ -1157,7 +1174,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (!at) return { failed: true };
       at.parts = true;
       await ready();
-      return lives.draw(part, n, { owner: at, req: at.req, client: at.client }, forLive(at), around, nonce, h, lines);
+      let context: ReturnType<typeof theirs> | undefined;
+      const given = forLive(at);
+      return lives.draw(part, n, { owner: at, req: at.req, client: at.client }, (one, refused) => (context = given(one, refused)), (element) => around(withTheirs(element, at, context!)), nonce, h, lines);
     },
     seal(headers) {
       const at = asking.here();

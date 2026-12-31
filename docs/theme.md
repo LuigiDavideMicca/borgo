@@ -95,6 +95,8 @@ export function Switch() {
 }
 ```
 
+Call it at the top of the component, never in a callback: `batch.then(() => useTheme())` is run by whoever settles the batch, and in another visitor's page it answers with that visitor's theme.
+
 `useTheme()` also says `resolved`, new in 1.6: `"light"` or `"dark"`, what the theme is drawn in now, `system` answered by the visitor's system. The server cannot know that, so for `system` it is `undefined` on the server and while the page hydrates, and is the word right after.
 
 `setTheme(null)`, new in 1.6, takes the choice back: the cookie is removed and the page is painted in the default.

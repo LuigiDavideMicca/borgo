@@ -79,6 +79,9 @@ export type ApiArgs<K extends string> = [ParamNames<K>] extends [never]
 
 export type ApiClient = <K extends ApiRouteKey>(route: K, ...paramsOrBodyTheRouteNeeds: ApiArgs<K>) => Promise<ApiResponse<K>>;
 
+// what useApi() returns in a server component: the same client, for what reads
+export type ApiReader = <K extends ApiRouteKey & (`GET ${string}` | `HEAD ${string}`)>(route: K, ...paramsOrBodyTheRouteNeeds: ApiArgs<K>) => Promise<ApiResponse<K>>;
+
 // the multipart form for a body, or null when the body is JSON's: a FormData
 // as given; an object whose values hold a Blob (a File is one) appended
 // part by part, an array as repeated parts, a string, number or boolean as
@@ -241,10 +244,11 @@ export function makeApiClient(
   send: (url: URL, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
 ): ApiClient {
   return (async (route: string, opts: ApiOptions<string> = {}) => {
-    const space = route.indexOf(" ");
-    // without this, slice(0, -1) silently mangles the key into nonsense
-    if (space === -1) throw new Error(`api route "${route}": expected "METHOD /path"`);
-    const method = route.slice(0, space);
+    // "@host/x" and "5/x" after the address of the api are another address, which would be sent the session and
+    // the key of this boot. (A param is escaped, and cannot make one; the url standard reads /\ as //, and drops a tab)
+    const [, method, pattern] = /^(\S+) (\/(?![\s/\\])[^]*)/.exec(route) ?? [];
+    // (whole under dev, where a key that cannot be is written)
+    if (!method) throw new Error(`api ${route}: ${globalThis.__BORGO_BROWSER__ === true ? "no route" : 'expected "METHOD /path"'}`);
     // {$} and {name...} were sent literally - the handler received
     // "{rest...}" - and a param of "." or ".." was resolved away by the url,
     // so DELETE /api/tasks/{id} with id ".." was DELETE /api/ (found by
@@ -261,7 +265,7 @@ export function makeApiClient(
       }
       return encodeURIComponent(value);
     };
-    const path = route.slice(space + 1).replace(/\{(\$|([^{}.]+)(\.\.\.)?)\}/g, (_, all, name, rest) => {
+    const path = pattern!.replace(/\{(\$|([^{}.]+)(\.\.\.)?)\}/g, (_, all, name, rest) => {
       if (all === "$") return "";
       // an own value, not null: {constructor} read Object's and sent its
       // source, and null went as "null" (found by the verifier of hunt 3's

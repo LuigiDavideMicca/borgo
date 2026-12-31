@@ -314,7 +314,7 @@ The animations of `images/` that this build would have to make are, together, mo
 
 ## BORGO_E4150
 
-With `BORGO_ENGINE=2`, a page that says `hydrate = false` is rendered from server components, and a module that begins with `"use client"` is where the browser's part starts. The build stops when it cannot make such a module a boundary: the page, one of its layouts or one of its slots itself begins with `"use client"` (a page of client components is a page without `hydrate = false`), or the module is CommonJS, whose exports the build cannot read (a package that ships an ES build is taken by that one; otherwise import it from a module of the app that begins with `"use client"`), or the app has no `oxc-parser`, which reads the modules. The message names the file. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+With `BORGO_ENGINE=2`, a page that says `hydrate = false` is rendered from server components, and a module that begins with `"use client"` is where the browser's part starts. The build stops when it cannot make such a module a boundary: the page, one of its layouts or one of its slots itself begins with `"use client"` (a page of client components is a page without `hydrate = false`), or the module is CommonJS, whose exports the build cannot read (a package that ships an ES build is taken by that one; otherwise import it from a module of the app that begins with `"use client"`), or the app has no `oxc-parser`, which reads the modules, or a client component's file exports `hydrate` as something else than [`export const hydrate = "visible"`](client-navigation.md#react-only-when-a-component-is-near), written out. The message names the file. [Client navigation](client-navigation.md#use-client-in-a-server-page).
 
 ## BORGO_E4151
 
@@ -465,6 +465,23 @@ A page that exports `revalidate` and shows a component made with `live()` is dra
 ## BORGO_E4216
 
 A page that exports `revalidate`, and shows no component made with `live()`, read the session while the copy of it was drawn that everybody is given. Nobody is signed in there, so whoever is signed in may see the page of who is not. A loader that copies its whole context, as `({ params, ...rest })` or `{ ...ctx }`, has read the session too, as far as borgo can tell: if it does nothing with it, take what it needs by name and the warning goes. Nothing of a visitor is in the copy, and the page is kept as before: this is a warning, once for each page. Read the session in a [live component](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors), or in the browser; or drop `revalidate`, and the page is drawn for each request.
+
+## BORGO_E4217
+
+[`useApi()`](typed-bridge.md#in-a-server-component) gives a server component the client of its page's visitor. Where it cannot be said whose page it is, or where the browser would run the same code, it throws instead of answering. The message says which of these it is:
+
+- **"where no component is being drawn"**: it was called after an `await`, in a callback, or in a function that no component calls. Call it on the first line of the component and keep what it returns: `const api = useApi()`.
+- **"is called in a function that is handed to ..."** and **"is called after an await"**: the same, found by `borgo build`, `borgo dev` and `borgo check` in the source, with the file, the line and the column. The first may answer as another visitor, so it is not left for the page to find out. Move the call to the top of the component, and use `api` in the function.
+- **"outside of a server page"**: the page does not export `hydrate = false`. The browser draws such a page too, and has no visitor's session to hand out. Ask in the page's `loader`, and use what it returns.
+- **"in a client component or an island"**: the same reason, inside a server page. Ask in the server component above it and pass the answer as a prop, or call the imported `api()` from an event or an effect.
+- **"in a render the app started itself"**: an e-mail, a PDF or a fragment drawn from inside a page. Ask before that render, and pass it the answer.
+- **"is no GET"**: a page may be drawn more than once, for one visit, so a component only reads. Write in an [action](pages-and-routing.md#form-actions), in the loader, or in the browser. Until it is moved, nothing is sent.
+- **"when the page it was given for was over"**: the client was kept in a variable of a module, or handed to something that outlives the page. It carries the session of that page's visitor. Call `useApi()` in each component that asks.
+- **"with the client of another page"**, a line of the log: the same mistake, made while the other page is still being drawn, by a page that `revalidate` keeps for everybody. What the client answers is one visitor's, so that copy is not kept.
+
+## BORGO_E4218
+
+A component under `<Suspense>` asked a route of your api with [`useApi()`](typed-bridge.md#in-a-server-component), and the answer set a cookie. The first part of the page had already been sent, and the headers with it, so the browser does not get that cookie. The component has its answer, and the page is drawn. The line names the page, the route and the name of the cookie. Ask that route in the page's `loader` or `guard`, which run before the first byte; or do not set a cookie in the answer to a `GET`. A component that is not under `<Suspense>` is drawn before the headers leave, and its cookies reach the browser as a loader's do.
 
 ## BORGO_E4220
 

@@ -167,6 +167,10 @@ A new app from `create-borgo` starts with these ranges. An app scaffolded earlie
 
 **A component can be kept, and it is opt-in** ([the guide](kept-components.md)). `keep` of the new entry [`borgo-framework/keep`](api-reference.md#borgo-frameworkkeep) makes a server component whose output is used again, for its props and what it declares to read, until its time or `RevalidateTag`. What to do: nothing; an app that does not import it runs none of it, and its pages and bundles are the same bytes. If you use it: a middleware in `api/` that reads the session of every request must skip the calls [`borgo.IsFill`](api-reference.md#cache-invalidation) names, and a kept component that reads what it does not declare is not kept, with a line that says why ([`BORGO_E4210`](errors.md#borgo_e4210)). `live`, of the same entry, makes a part of a page with `revalidate` each visitor's. In an app that has one, a page with `hydrate = false`, `revalidate` and a guard is no longer refused at start: its loader is run once with no session, and the page is kept only if it has a live part. With `BORGO_NAVIGATION=1` a link to such a page [is answered from its copy too](kept-components.md#going-between-pages-by-data). `borgo export` stops at a page that draws a live part, and names it, since a file has nobody to ask; and `borgo build` draws no page ahead of its first visitor.
 
+**A server component can ask your api.** [`useApi()`](typed-bridge.md#in-a-server-component), called at the top of a component of a page that exports `hydrate = false`, gives it the client its page's loader has. What to do: nothing; an app that does not call it ships the same bytes, and the imported `api()` goes on throwing on the server, now with a message that names it.
+
+**`api()` takes a path of your api and nothing else.** A key whose path does not begin with exactly one `/` is refused before anything is sent, in a loader, a component and the browser. `api("GET @host/x")` was sent to that host until now, from a loader with the visitor's cookie. What to do: nothing, if your routes are written as they are declared; if you build a key from what a visitor sends, pass it in `params`.
+
 **A guard, a loader and an action are handed `can`, `canEach` and `denied`**, for an app that says who may do what in Go ([permissions](permissions.md)). What to do: nothing in an app; a test that writes a `LoaderContext` or an `ActionContext` by hand no longer type-checks without the three, and `loaderContext()` of [`borgo-framework/testing`](testing.md#typescript-borgo-frameworktesting) gives them.
 
 ### CLI and tooling
@@ -196,7 +200,7 @@ Not breaks, and nothing to do for them:
 - **`borgo upgrade --confirm <step>` writes `borgo-upgrade.json`** in the app root, a file to commit: which of the steps no file can show - a key set on the host, a migration run - somebody has done.
 - **A new entry, `borgo-framework/client`**: [the calls behind the hooks with no React](client-entries.md#borgo-without-react-borgo-frameworkclient), for a custom element or an entry of `client/`. Nothing moves for an existing import: the root entry hands on the same functions. And a call of `api()` that leaves out what its route needs is told what, in the names `tsc` quotes.
 - **An entry of `client/` may export `onPage`**, [and is then called with each page it is on](client-entries.md#an-entry-that-stays-onpage). One of 1.x that happens to export that name is called now, once per document: rename the export.
-- **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.48 MB to about 0.97 MB.
+- **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.47 MB to about 2.2 MB, the engine included.
 - **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
 - **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.
 
@@ -235,6 +239,14 @@ Four packages beside the core, each to import or not: the root package imports n
 - **[Package `totp`](totp.md)**: codes from an authenticator app, and recovery codes.
 - **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
 - **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
+
+### React comes when an island wants it
+
+On a page with `hydrate = false`, `client="visible"` used to put off the hydration and not the download: React came with the page. Now it comes when the first island is within half a screen of the window, and with the page only where an island is `"load"`. Nothing to change in the app.
+
+What to check: a page whose islands are all `client="visible"`. A first visit that goes offline before it scrolls to one finds the server's HTML there and no more, until the network is back; an app with a [service worker](pwa.md) that has installed has the files already. The same goes for a page that was open when the site was deployed again in a new container: React's file of its build is gone, and what it had not reached stays HTML until it is loaded again. Where that matters, [keep the files of the build before](deploy.md#files-of-the-build-before) beside the new ones. A test that waited for React's file on such a page scrolls to the island first. `client="idle"` on an island of React's, which the types refused and which was taken for `"load"`, is what it says.
+
+The `"use client"` components of a server page can wait in the same way, and do so only if [each of them says it](client-navigation.md#react-only-when-a-component-is-near). A `"use client"` file of the app that already exports something named `hydrate` for a purpose of its own stops a build with `BORGO_ENGINE=2`: give it another name.
 
 ### The marker of an island
 

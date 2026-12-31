@@ -172,14 +172,35 @@ func TestABatchIsBounded(t *testing.T) {
 	p := joinRelay(t, base, "topics=room&batch=1")
 	p.awaitCount("room", 1, 2*time.Second)
 	const each, events = 200 << 10, 12
+	pushed := make(chan error, 1)
 	go func() {
 		for i := range events {
-			Push("room", "e", strings.Repeat(string(rune('a'+i)), each))
+			if err := Push("room", "e", strings.Repeat(string(rune('a'+i)), each)); err != nil {
+				pushed <- fmt.Errorf("event %d: %w", i, err)
+				return
+			}
 		}
+		pushed <- nil
 	}()
 	seen := ""
+	// one that is lost never comes, however long the wait; one that is late,
+	// on a machine with other work, does. Where the rest stands is said
+	waiting := time.AfterFunc(20*time.Second, func() {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		held := 0
+		if w := relay.windows["room"]; w != nil {
+			held = len(w.waiting)
+		}
+		for c := range relay.topics["room"] {
+			c.queueMu.Lock()
+			t.Logf("after 20s: %d events wait in the window, %d frames (%d bytes) are queued or being written, ended: %v", held, c.pending, c.queued, c.ended())
+			c.queueMu.Unlock()
+		}
+	})
+	defer waiting.Stop()
 	for len(seen) < events {
-		payload := p.nextEvent(5 * time.Second)
+		payload := p.nextEvent(30 * time.Second)
 		if len(payload) > wsMaxMessage {
 			t.Fatalf("a frame of %d bytes", len(payload))
 		}
@@ -193,6 +214,9 @@ func TestABatchIsBounded(t *testing.T) {
 		for _, e := range list {
 			seen += e.Data[:1]
 		}
+	}
+	if err := <-pushed; err != nil {
+		t.Fatal(err)
 	}
 	if seen != "abcdefghijkl" {
 		t.Errorf("the order is %s", seen)

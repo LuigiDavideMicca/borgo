@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
+import { askedInExport } from "./api-context";
 import { TENANTS_FILE } from "./tenants-server";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
@@ -716,7 +717,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   // and nothing that carries it follows a redirect: the key stays on loopback
   // (found by the verifier of hunt 3's fixes)
 
-  let apiProc: import("bun").Subprocess | null = null;
+  let apiProc = null as import("bun").Subprocess | null;
   // named before the build: a build that dies partway still leaves the file
   let apiBin: string | null = null;
 
@@ -728,13 +729,16 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   const stageDir = `dist/.site-staged-${process.pid}`;
   sweepAbandoned("dist", (name) => /^\.site-staged-(\d+)$/.exec(name)?.[1]);
   try {
-    if (needApi) {
+    // (begun where it is needed: by a loader, or by the first component that asks with useApi())
+    let begun: Promise<boolean> | null = null;
+    const startApi = () => (begun ??= bootApi());
+    const bootApi = async (): Promise<boolean> => {
       // dist/ may be running under borgo start, and windows locks executing binaries
       apiBin = `.borgo/export-${goBinName()}`;
       const goBuild = Bun.spawn(["go", "build", "-o", apiBin, "."], { windowsHide: true, env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
       if ((await goBuild.exited) !== 0) {
         console.error(`  ${c.red(g.err)} go build failed`);
-        return 1;
+        return false;
       }
       // a mutated process.env does not reliably reach children
       apiProc = Bun.spawn([apiBin], { windowsHide: true,
@@ -753,19 +757,20 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       for (;;) {
         if (exited !== null) {
           console.error(`  ${c.red(g.err)} the api exited at boot (${exited}) - its own error is above`);
-          return 1;
+          return false;
         }
         try {
           await fetch(probe, { signal: AbortSignal.timeout(1_000) });
-          break;
+          return true;
         } catch {}
         if (Date.now() > deadline) {
           console.error(`  ${c.red(g.err)} api never answered on :${apiPort}`);
-          return 1;
+          return false;
         }
         await Bun.sleep(100);
       }
-    }
+    };
+    if (needApi && !(await startApi())) return 1;
 
     // the api's internal listener is bound to the v4 loopback address
     const apiUrl = `http://127.0.0.1:${apiPort}/api`;
@@ -802,6 +807,24 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     // the real front server renders: an export is byte-identical to ssr
     const { serve } = await import("./server");
     await serve({ dev: false });
+    // what a component asks with useApi() is data in a file, as a loader's is: only where the page says it may be. No
+    // plan can know it, so a page that does not say so is found out as it is drawn, and left out
+    const prerendered = new Set(pages.filter(({ route }) => (route.module as ExportModule).prerender === true).map(({ path }) => decode(path)));
+    const probe404 = notFoundProbe(routes.map((r) => r.pattern));
+    if ((notFound?.module as ExportModule | undefined)?.prerender === true) prerendered.add(probe404);
+    const asks = new Set<string>();
+    const ASKS = "has a component that asks the api, without `export const prerender = true` in the page";
+    // (a kept component has thirty seconds to be drawn in, and may call nothing but the api: the build of it is no part of that)
+    const keeps = (globalThis as { [key: symbol]: { declared?: { size: number } } | undefined })[Symbol.for("borgo.keep")]?.declared?.size;
+    if (keeps && prerendered.size) await startApi();
+    askedInExport(async (at) => {
+      const path = decode(at);
+      if (!prerendered.has(path)) {
+        asks.add(path);
+        throw new Error(`the page ${ASKS}`);
+      }
+      if (!(await startApi())) throw new Error("the api of the app did not start");
+    });
 
     rmSync(stageDir, { recursive: true, force: true });
     mkdirSync(stageDir, { recursive: true });
@@ -830,6 +853,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       const target = join(stageDir, outputPath(path));
       try {
         const html = await htmlOf();
+        if (asks.has(decode(path))) throw new Error(ASKS);
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal(path, residue);
         mkdirSync(dirname(target), { recursive: true });
@@ -843,11 +867,17 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         const note = zeroJs ? ` ${g.dot} zero js` : "";
         console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${rel}${note}`)}`);
       } catch (error) {
+        if (asks.has(decode(path))) {
+          skipped.push({ pattern: path, reason: ASKS });
+          continue;
+        }
         failures++;
         failed.push(path);
         console.log(`  ${c.red(g.err)} ${path.padEnd(16)} ${error instanceof Error ? error.message : error}`);
       }
     }
+    // (no card and no line of the sitemap for one that was left out)
+    for (let i = pages.length; i--; ) if (asks.has(decode(pages[i]!.path))) pages.splice(i, 1);
     // 404.html is what static hosts serve for unknown paths, by name
     let wrote404 = false;
     if (export404) {
@@ -865,6 +895,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         const errored = erroredRender(res.headers);
         if (errored) throw new Error(errored);
         const html = await res.text();
+        if (asks.has(probe404)) throw new Error(ASKS);
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal("404", residue);
         await Bun.write(join(stageDir, "404.html"), fileKeys(html));
@@ -873,9 +904,12 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
           `  ${c.sage(g.ok)} ${"404".padEnd(16)} ${c.dim(`${g.arrow} ${outDir}/404.html ${g.dot} wire it as your host's error page`)}`,
         );
       } catch (error) {
-        failures++;
-        failed.push("404");
-        console.log(`  ${c.red(g.err)} ${"404".padEnd(16)} ${error instanceof Error ? error.message : error}`);
+        if (asks.has(probe404)) skipped.push({ pattern: "404", reason: ASKS });
+        else {
+          failures++;
+          failed.push("404");
+          console.log(`  ${c.red(g.err)} ${"404".padEnd(16)} ${error instanceof Error ? error.message : error}`);
+        }
       }
     }
     // the card of every page written, at the address its og:image names

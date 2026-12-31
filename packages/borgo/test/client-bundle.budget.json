@@ -6,24 +6,28 @@
   },
   "recorded": {
     "page": {
-      "bytes": 25594,
-      "gzip": 10482
+      "bytes": 25667,
+      "gzip": 10487
     },
     "islands": {
-      "bytes": 4376,
-      "gzip": 2158
+      "bytes": 2785,
+      "gzip": 1519
+    },
+    "islandsLive": {
+      "bytes": 3961,
+      "gzip": 1905
     },
     "slotted": {
       "bytes": 28483,
-      "gzip": 11437
+      "gzip": 11438
     },
     "mutating": {
-      "bytes": 39031,
-      "gzip": 15707
+      "bytes": 39008,
+      "gzip": 15663
     },
     "navigating": {
       "bytes": 27266,
-      "gzip": 10940
+      "gzip": 10941
     }
   },
   "reference": {
@@ -36,12 +40,16 @@
       "islands": {
         "bytes": 4079,
         "gzip": 1882
+      },
+      "islandsLive": {
+        "bytes": 4079,
+        "gzip": 1882
       }
     },
     "paid": {
-      "islands": {
-        "bytes": 350,
-        "gzip": 310
+      "islandsLive": {
+        "bytes": 0,
+        "gzip": 23
       }
     }
   }

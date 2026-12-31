@@ -195,7 +195,7 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
   };
 }
 
-// (as boundaries.ts has it, islandsShownLater: nothing, or an element a navigation drew, or which elements are about to
+// (as islands-runtime.ts has it, AskIslands: nothing, or an element a navigation drew, or which elements are about to
 // leave; or a language)
 type Asked = [el?: Element | ((at: Element) => boolean | void), language?: unknown, row?: IslandRow];
 type Ask = ((...asked: Asked) => void) & { bare?: boolean };
@@ -216,7 +216,7 @@ export function startAdapterIslands(table: AdapterTable, at: string): AdapterLoa
   all();
   // what a navigation asks: of a document it fetched, or of an answer it draws
   if (!own("__borgoIslands") || !page.__borgoIslands) page.__borgoIslands = { read: readIslandTable, mountAll: loader.mountAll, unmountAll: loader.unmountAll, sheets: loader.sheets, drawn: loader.drawn };
-  // server children a client component shows later (boundaries.ts, islandsShownLater)
+  // server children a client component shows later (boundaries.ts, ISLANDS_DOOR)
   // - which React's islands wait for by the same name, before this ran or after
   // (an element with that id is not one)
   let theirs = own("__bi") ? page.__bi : undefined;
