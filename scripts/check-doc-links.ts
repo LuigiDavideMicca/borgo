@@ -86,6 +86,12 @@ for (const source of sources) {
   for (const m of text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) checkTarget(source, m[1]);
   // html rides in markdown too: <a href>, <img src>
   for (const m of text.matchAll(/<[a-z][^>]*\s(?:href|src)="([^"]+)"/g)) checkTarget(source, m[1]);
+  // a row that a blank line cuts off its table is drawn as a paragraph full of pipes
+  const blocks = raw.replace(/\r/g, "").replace(/^\s*```[\s\S]*?^\s*```/gm, "").split(/\n\s*\n/);
+  for (const block of blocks) {
+    const [row, under] = block.replace(/^\n+/, "").split("\n");
+    if (row.startsWith("|") && !/^\|[-| :]+\|\s*$/.test(under ?? "")) fail(`${source}: a table row with no table above it: ${row.slice(0, 80)}`);
+  }
   // bare prose mentions like `docs/realtime.md` are root-relative promises
   for (const m of stripFences(raw).matchAll(/(?<![\w/.([])docs\/[\w.-]+\.md/g)) {
     if (!existsSync(m[0])) fail(`${source}: mentions ${m[0]}, which does not exist`);
