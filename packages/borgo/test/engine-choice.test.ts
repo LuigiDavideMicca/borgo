@@ -63,6 +63,10 @@ describe("what an app asks for", () => {
     // the flag does not hide it
     expect(said(askedWords(["--intarsio"], {}, '{"borgo":{"navigation":true}}'))).toEndWith("[BORGO_E2005]");
     expect(said(askedWords([], { BORGO_SSR: "string" }, null))).toEndWith("[BORGO_E2004]");
+    // what Bun reads is read: a comma too many, a comment, a byte order mark
+    const asked = said(askedWords([], {}, '{"borgo":{"engine":"intarsio"}}'));
+    expect(asked).not.toEqual(NONE);
+    for (const text of ['{"borgo":{"engine":"intarsio",},}', '{// ours\n"borgo":{"engine":"intarsio"/* 2.0 */}}', '\ufeff{"borgo":{"engine":"intarsio"}}']) expect(said(askedWords([], {}, text))).toEqual(asked);
     for (const none of [null, "", "[]", "null", '"borgo"', '{"name":"borgo"}']) expect(said(askedWords([], {}, none))).toEqual(NONE);
   });
   test("the commands that take the flag, and those that do not", () => {
