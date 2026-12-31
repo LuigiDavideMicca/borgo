@@ -712,7 +712,16 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
 // What a document's markers carry after their number, and its script first: 8 characters of 0-9a-z drawn for one
 // render (41 bits). It is not the nonce and is not made from it: a copy kept by the page cache is replayed with
 // another nonce in place of the render's wherever those bytes stand, and a nonce in a comment could be read by
-// markup that cannot run a script. A kept copy keeps its token: what its HTML holds was written before it was drawn
+// markup that cannot run a script.
+// A kept copy keeps its token, and everybody can read it there. What the copy holds was written before the token was
+// drawn; what enters its document afterwards could say it, and is kept from passing for a marker where it enters:
+// - a live part, drawn for each visitor: the token is taken out of its html and out of the props of its islands, with
+//   whatever kept components it holds (island-server.ts, PageIslands);
+// - an answer to a navigation, shown in the page's place or over it: nodes made from its lines, under a token of its
+//   own, and its live parts lose that one (navigation-writer.ts, navigationPart). Its HTML is never searched for markers;
+// - what the app's own scripts, or its islands, put in the page: the document's markers are read once, as the page's
+//   entry starts, right after the document was parsed. A page whose entry waits (boundary-wait.ts) has its markers
+//   read then all the same, and given a word that is in no document
 export function boundaryToken(): string {
   // 252 is seven whole runs of the 36 letters: a byte from there up would make the first four more likely, and is
   // drawn again

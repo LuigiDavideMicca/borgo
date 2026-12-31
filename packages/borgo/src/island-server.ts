@@ -76,13 +76,16 @@ export class PageIslands extends IslandIds {
   others: object = {};
   // `kept`: the page is a copy, and this is a part of it that is drawn for one visitor (live-server.ts). The copy has its
   // key and its rows, and the part is drawn with a key of its own, which `settled` replaces: everybody can read the
-  // copy's, and a text in the part that says it must not pass for the marker of an island that was thrown away
+  // copy's, and a text in the part that says it must not pass for the marker of an island that was thrown away.
+  // `token`: that of the markers of the copy's client components (boundaries.ts, boundaryToken), taken out in the same way
   constructor(
     private mint: () => string,
     private kept: KeptIslands | null = null,
+    token?: string,
   ) {
     super();
-    this.own = kept ? unsaid(kept.key) : (text) => text;
+    const words = [kept?.key, token].flatMap((word) => (word ? [unsaid(word)] : []));
+    this.own = (text) => words.reduce((said, out) => out(said), text);
     for (const [id, row] of kept?.rows ?? []) {
       this.rows.set(id, row);
       this.sent.add(id);
@@ -121,9 +124,8 @@ export class PageIslands extends IslandIds {
     this.rest = "";
     this.see(Buffer.from(html));
     this.rest = "";
-    if (!this.kept) return html;
     const own = this.own(html);
-    return this.made ? own.replaceAll(this.made, this.kept.key) : own;
+    return this.made && this.kept ? own.replaceAll(this.made, this.kept.key) : own;
   }
   // the rows of what was sent
   told(): IslandText[] {

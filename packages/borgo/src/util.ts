@@ -1727,7 +1727,7 @@ export function renderLive(
   let formed = false;
   let cookied = Boolean(cookieToken);
   const { site, language, around: dressed } = pageAround(req, route, params, options);
-  const told = new PageIslands(randomToken, page.islands);
+  const told = new PageIslands(randomToken, page.islands, page.token);
   const adapters = options.adapterIslands?.(told);
   if (adapters) adapters.resume(page.adapters);
   const islands = { rendered: 0 };
@@ -1915,7 +1915,7 @@ export async function renderPage(
       const { table, tag, eager } = told!.tail(redactText);
       return (
         scripts +
-        (options.ending?.({ bound: bound !== null, reacts, adapters: adapters?.state() ?? null, islands: told!.state() }) ?? "") +
+        (options.ending?.({ bound: bound !== null, token: bound?.records[0] as string | undefined, reacts, adapters: adapters?.state() ?? null, islands: told!.state() }) ?? "") +
         table +
         (adapters?.tail(nonceAttr, tag) ?? "") +
         fill(reacts ? shell.zeroJsEnd[eager ? "eager" : "islands"].replace(ISLANDS_SLOT, tag) : shell.zeroJsEnd.plain)

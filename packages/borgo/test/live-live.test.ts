@@ -7,7 +7,7 @@ import { builtApp, servable, type Served, settled } from "./built-app";
 
 setDefaultTimeout(60_000);
 
-const page = (body: string, more = "") => `import { Menu, Cart, Slow, Does, Form, Ask, Isle, Holding, Beside, Drawn, Vote, Themed, Bare, Theme, Aside, Tail, Kept } from "../lib/parts";\nimport { useId } from "react";\nexport const hydrate = false;\n${more}\nconst Id = () => <i id={useId()} />;\nexport default (props: any) => <main>${body}</main>;\n`;
+const page = (body: string, more = "") => `import { Menu, Cart, Slow, Does, Form, Ask, Isle, Holding, Beside, Drawn, Vote, Themed, Bare, Theme, Aside, Tail, Kept, Raw } from "../lib/parts";\nimport { useId } from "react";\nexport const hydrate = false;\n${more}\nconst Id = () => <i id={useId()} />;\nexport default (props: any) => <main>${body}</main>;\n`;
 const kept = `export const revalidate = "manual";`;
 const loader = (body: string) => `export const loader = async (ctx: import("borgo-framework").LoaderContext) => { ${body} };`;
 const query = `export const cacheQuery = ["q"];\n${loader(`return { q: new URL(ctx.request.url).searchParams.get("q") ?? "" };`)}`;
@@ -94,6 +94,8 @@ const Boom = async (): Promise<never> => { await Bun.sleep(20); throw new Error(
 export const Beside = live("beside", { fallback: <em>no isle</em> }, ({ deny }: { deny?: boolean }, { session }) => deny
   ? <><Suspense fallback={<Isle says="skeleton" />}><Isle says="SECRET" /><Boom /></Suspense><q>{nameOf(session)}</q><s dangerouslySetInnerHTML={{ __html: nameOf(session) }} /></>
   : <Isle says={"mine " + nameOf(session)} />);
+export const Raw = live("raw", { fallback: null }, (_: object, { session }) => <><s dangerouslySetInnerHTML={{ __html: nameOf(session) }} /><Quoted html={nameOf(session)} /><Isle says={nameOf(session)} /></>);
+const Quoted = keep("quoted", { revalidate: "manual" }, ({ html }: { html: string }) => <u dangerouslySetInnerHTML={{ __html: html }} />);
 export const Drawn = live("drawn", { fallback: <em>no button</em> }, () => <Button of="client" />);
 export const Vote = Button;
 const Colour = createContext("grey");
@@ -119,6 +121,7 @@ export const Holds = keep("holds", { revalidate: "manual" }, () => <s><Menu /></
   "pages/islands.tsx": page(`<Isle says="page" /><Holding /><Beside /><Beside deny /><p>end</p>`, kept),
   "pages/client.tsx": page(`<p>one</p><Drawn />`, kept),
   "pages/both.tsx": page(`<Vote of="page" /><Menu />`, kept),
+  "pages/posed.tsx": page(`<Vote of="page" /><Raw />`, kept),
   "pages/context.tsx": page(`<Theme><p>one</p><Themed /></Theme>`, kept),
   "pages/bare.tsx": page(`<Theme><p>one</p><Bare /></Theme>`, kept),
   "pages/aside.tsx": page(`<Aside />`, kept),
@@ -309,6 +312,29 @@ describe.skipIf(!servable)("live components, served", () => {
       const met: string[] = [];
       new HTMLRewriter().on(`[data-borgo-iid="${id}"]`, { element: (el) => void met.push(el.getAttribute("data-borgo-key")!.replace(/&#(x?)(\w+);?/g, (_, hex, n) => String.fromCodePoint(parseInt(n, hex ? 16 : 10)))) }).transform(raw);
       expect([written, met]).toEqual([written, [key, "-"]]);
+    }
+  });
+
+  // everybody can read the word that tells the page's markers from a comment somebody wrote, in the copy that has it
+  test("a text in a part that says a marker of the page's client components is none", async () => {
+    const forged = (word: string) => `<!--~b1.${word}--><button>evil</button><!--~/b1.${word}-->`;
+    const wordOf = (text: string) => /<!--~[bc]\d+\.(\w+)-->/.exec(text)![1]!;
+    await web.kept("/posed");
+    const { text } = await web.get("/posed");
+    const word = wordOf(text);
+    const marks = text.split(word).length;
+    expect(marks).toBeGreaterThan(3);
+    const posed = await web.get("/posed", await web.login(encodeURIComponent(forged(word))));
+    // in the part, in a kept component in it, and in what its island shows and is given: said, and without the word
+    expect([posed.cache, posed.text.split("evil").length - 1, posed.text.split(word).length]).toEqual(["hit", 4, marks]);
+    // react-dom/server draws no page with a live part that is kept, so there is no word to have read
+    const other = await app.serve({ BORGO_INTERNAL_KEY: KEY, BORGO_SSR: "react" });
+    try {
+      const drawn = [await other.get("/posed"), await other.get("/posed"), await other.get("/posed")];
+      expect(drawn.map((one) => one.cache === "hit")).toEqual([false, false, false]);
+      expect(new Set(drawn.map((one) => wordOf(one.text))).size).toBe(3);
+    } finally {
+      await other.stop();
     }
   });
 
