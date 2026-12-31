@@ -77,7 +77,7 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/near.tsx": page(`<h1>near</h1><a id="to-far" href="/far">far</a><Count text="one" />${gap()}<Count text="two" />`),
   "pages/plain.tsx": page(`<h1>plain</h1><a id="to-far" href="/far">far</a>`),
   "pages/some.tsx": page(`<h1>some</h1>${gap()}<Count text="one" /><Always />`).replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fields'),
-  "pages/chat.tsx": page(`<h1>chat</h1><Island name="Chat" /><Always /><Fold><Count text="inner" /></Fold>`, "export const revalidate = 600;").replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fold } from "../components/Fold";\nimport { Fields'),
+  "pages/chat.tsx": page(`<h1>chat</h1><Island name="Chat" /><Always /><Fold><section><p dangerouslySetInnerHTML={{ __html: "<i>raw</i>" }} /><Count text="inner" /></section></Fold>`, "export const revalidate = 600;").replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fold } from "../components/Fold";\nimport { Fields'),
   "pages/talk.tsx": page(`<h1>talk</h1><Island name="Chat" /><Always />`).replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fields'),
   "pages/fields.tsx": page(`<h1>fields</h1><Fields /><Soon />`).replace("\nimport { Fields", '\nimport { Soon } from "../components/Soon";\nimport { Fields'),
   "pages/untouched.tsx": page(`<h1>untouched</h1><Untouched />`).replace("\nimport { Fields", '\nimport { Untouched } from "../components/Untouched";\nimport { Fields'),
