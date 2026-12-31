@@ -166,3 +166,29 @@ func TestAStreamWhoseWritesTakeNoDeadlineSaysSoOnce(t *testing.T) {
 		t.Fatalf("said %d times: %q", n, logged.String())
 	}
 }
+
+// a handler that asks for the signal after the shutdown rang it - a websocket
+// whose 101 went out as the server began to stop - was given one of its own,
+// which nothing would ever ring: its client was never told to go elsewhere
+func TestTheShutdownSignalIsStillRungForWhoAsksLate(t *testing.T) {
+	for name, stop := range map[string]func(srv *http.Server, disarm func()){
+		"after Shutdown":      func(srv *http.Server, _ func()) { srv.Shutdown(context.Background()) },
+		"after the run ended": func(_ *http.Server, disarm func()) { disarm() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &http.Server{}
+			disarm := armStreamShutdown(srv)
+			r := httptest.NewRequest("GET", "/ws", nil)
+			r = r.WithContext(context.WithValue(r.Context(), http.ServerContextKey, srv))
+			early := shutdownSignal(r)
+			stop(srv, disarm)
+			// net/http runs its hooks on goroutines of their own
+			waitFor(t, func() bool { return isClosed(early) }, "the signal to ring")
+			// what the hook did after ringing it is over too
+			time.Sleep(20 * time.Millisecond)
+			if !isClosed(shutdownSignal(r)) {
+				t.Fatal("a signal asked for after the shutdown is one that never rings")
+			}
+		})
+	}
+}

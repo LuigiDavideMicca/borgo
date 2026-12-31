@@ -113,29 +113,25 @@ func latchFor(srv *http.Server) *streamLatch {
 	actual, loaded := streamLatches.m.LoadOrStore(key, fresh)
 	if !loaded {
 		// neither may capture srv: the hook lives inside the server, the cleanup
-		// must not reference what it waits on. net/http runs the hook as `go f()`
-		// without waiting, so it can fire after a later latch took the key:
-		// CompareAndDelete drops its own entry only
-		srv.RegisterOnShutdown(func() {
-			fresh.trip()
-			streamLatches.m.CompareAndDelete(key, fresh)
-		})
+		// must not reference what it waits on. A latch that tripped stays the
+		// server's, which net/http never lets serve again: a handler that asks
+		// for it late would otherwise be given a new one that nothing trips. The
+		// cleanup drops it with the server
+		srv.RegisterOnShutdown(fresh.trip)
 		runtime.AddCleanup(srv, dropLatch, key)
 	}
 	return actual.(*streamLatch)
 }
 
-// the returned func trips the latch and forgets the server; serveContext
-// defers it, so a run that never reached Shutdown leaves nothing behind
+// the returned func trips the latch; serveContext defers it, so a run that
+// never reached Shutdown leaves no stream waiting
 func armStreamShutdown(srv *http.Server) func() {
 	latch := latchFor(srv)
-	key := weak.Make(srv)
 	// and what its handlers take (hijack.go): armed before the first request,
 	// closed when the run ends however it ends
 	taken := takenOf(srv)
 	return func() {
 		latch.trip()
-		streamLatches.m.CompareAndDelete(key, latch)
 		taken.shut()
 	}
 }

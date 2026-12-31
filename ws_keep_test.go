@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2125,7 +2126,9 @@ func TestAnOpenSocketIsGivenAFreshTokenBeforeItsOwnEnds(t *testing.T) {
 	if word := back.joined("room:1"); !word.Recovered {
 		t.Fatalf("the fresh token was refused: %+v", word)
 	}
-	if got := seqs(t, "room:1", back.frames(quiet/3)); fmt.Sprint(got) != "[4 5]" {
+	// on a busy machine its own next token is due before the reading ends
+	events := slices.DeleteFunc(back.frames(quiet/3), func(frame string) bool { return readKept(t, frame).Event == wsJoinedEvent })
+	if got := seqs(t, "room:1", events); fmt.Sprint(got) != "[4 5]" {
 		t.Fatalf("got %v", got)
 	}
 	back.conn.Close()
