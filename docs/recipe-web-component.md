@@ -38,6 +38,7 @@ if (!customElements.get("vote-button")) customElements.define("vote-button", Vot
 
 ```tsx
 // pages/post.tsx
+export const hydrate = false;
 export const scripts = ["elements"];
 
 declare module "react" {

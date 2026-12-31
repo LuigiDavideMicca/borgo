@@ -6,6 +6,8 @@ A page that lists what a folder holds - one file per project, per question, per 
 // pages/faq.tsx; each file of faq/ exports a `question`
 const questions = import.meta.glob("../faq/*.ts", { eager: true, import: "question" }) as Record<string, string>;
 
+export const hydrate = false; // a server page: the browser gets the list, and no file of faq/
+
 export default function Faq() {
   return (
     <ul>

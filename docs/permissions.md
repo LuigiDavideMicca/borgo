@@ -1,6 +1,6 @@
 # Permissions
 
-New in 2.0. One function of your app decides who may do what, and every place that has to know asks it: an API route, a page's guard, a loader, a form action, a server component. The decision is taken in Go, for the session of the request, and never in the browser.
+New in 2.0. One function of your app decides who may do what, and every place that has to know asks it: an API route, a page's guard, a server component, a form action, a loader. The decision is taken in Go, for the session of the request, and never in the browser.
 
 borgo brings the question and the doors. It has no roles, no tables and no rule language: your function reads whatever your app has.
 
@@ -60,19 +60,37 @@ borgogen finds the function by its directive and the actions by their declaratio
 | The same, about a list | `await canEach("tasks.delete", ids)`, or `borgo.CanEach(r, DeleteTask, ids)` in Go | `false` in its place | throws; in Go `false` in its place |
 | A guard, a loader or an action, as an answer | `await denied("tasks.delete", id)` | the 401 or 403 to return; `null` when allowed | the 503 to return |
 
+A page with all of them. The guard decides who sees it, the component which buttons are drawn, the action who may delete:
+
 ```tsx no-check
-import type { ActionContext, LoaderContext } from "borgo-framework";
-import { requires } from "borgo-framework/permissions";
+// pages/tasks.tsx
+import { CsrfField, redirect, useApi, type ActionContext } from "borgo-framework";
+import { requires, usePermissions } from "borgo-framework/permissions";
+
+export const hydrate = false;
 
 export const guard = requires("tasks.list");
 // about one thing: the id comes from the address
 // export const guard = requires("tasks.delete", ({ params }) => params.id);
 
-export async function loader({ api, canEach }: LoaderContext) {
-  const { tasks } = await api("GET /api/tasks");
-  // one question for the list: what the page may show, decided on the server
-  const may = await canEach("tasks.delete", tasks.map((t) => t.id));
-  return { tasks: tasks.map((t, i) => ({ ...t, mayDelete: may[i] })) };
+async function Tasks() {
+  const api = useApi();
+  const { canEach } = usePermissions(); // both hooks before the first await
+  const tasks = (await api("GET /api/tasks")).tasks ?? [];
+  // one question for the list
+  const may = await canEach("tasks.delete", tasks.map((t) => String(t.id)));
+  return (
+    <form method="post">
+      <CsrfField />
+      <ul>
+        {tasks.map((t, i) => (
+          <li key={t.id}>
+            {t.title} {may[i] && <button name="id" value={t.id}>Delete</button>}
+          </li>
+        ))}
+      </ul>
+    </form>
+  );
 }
 
 export async function action({ request, api, denied }: ActionContext) {
@@ -80,8 +98,15 @@ export async function action({ request, api, denied }: ActionContext) {
   const no = await denied("tasks.delete", id);
   if (no) return no;
   await api("DELETE /api/tasks/{id}", { params: { id } });
-  return { deleted: id };
+  return redirect("/tasks");
 }
+
+export default () => (
+  <main>
+    <h1>Tasks</h1>
+    <Tasks />
+  </main>
+);
 ```
 
 `can`, `canEach` and `denied` are **handed over**: they are members of the context of a guard, a loader and an action, of the second argument of a component made with `keep`, and, `can` and `canEach` alone, of what a route in `api/*.ts` is given. Each is made for one request and answers for it, whoever runs it. When that request is over - answered, left by its visitor, or given up on by the front - it is a no; so is the one of a kept component once that has been drawn. Asked inside a [kept component](api-reference.md#borgo-frameworkkeep) it was not given to, it answers its own request, and that copy is not kept, for it may hold one visitor's answer ([BORGO_E4210](errors.md#borgo_e4210)).
@@ -90,19 +115,28 @@ export async function action({ request, api, denied }: ActionContext) {
 
 A page with `revalidate`, or a kept component, that settles a batch other pages wait in runs their callbacks, and is not kept that time. That is of a batch that keeps a list of functions and calls them. One that gives each page a promise runs nothing of theirs: what follows an `await` goes on in its own request.
 
-A [server component](client-navigation.md#server-pages-borgo_engine2) takes them with a hook:
+### In a component, and in a loader
+
+A component of a [server page](pages-and-routing.md#server-pages) takes `can` and `canEach` with the hook `usePermissions()`, as `Tasks` does above. For one thing:
 
 ```tsx no-check
-import { usePermissions } from "borgo-framework/permissions";
-
-async function Task({ id }: { id: string }) {
+async function EditLink({ id }: { id: string }) {
   const { can } = usePermissions(); // before the first await, as any hook
-  const task = await load(id);
-  return <li>{task.title} {(await can("tasks.delete", id)) && <DeleteButton id={id} />}</li>;
+  return (await can("tasks.edit", id)) ? <a href={`/tasks/${id}/edit`}>Edit</a> : null;
 }
 ```
 
 It reads who the page is drawn for from React's tree, so it answers in a component of a page with `hydrate = false` and nowhere else: called after an `await`, in a page that hydrates, or in a render you start yourself, it throws. It is never called in a callback: `batch.then(() => usePermissions())` is run by whoever settles the batch, and in another visitor's page it answers with the `can` of that visitor. Take `can` at the top of the component, and use it in the callback. A document of your own - an e-mail, a PDF - is given `can` as a prop, and that one answers for the page's visitor inside it too, in an effect as well. In a component that is [kept](api-reference.md#borgo-frameworkkeep) the hook answers what its `can:` declares, as the one it is given.
+
+A page that hydrates cannot ask while it is drawn: its components run in the browser too. There the loader asks, and hands the answers on with the data:
+
+```tsx no-check
+export async function loader({ api, canEach }: LoaderContext) {
+  const tasks = (await api("GET /api/tasks")).tasks ?? [];
+  const may = await canEach("tasks.delete", tasks.map((t) => String(t.id)));
+  return { tasks: tasks.map((t, i) => ({ ...t, mayDelete: may[i] })) };
+}
+```
 
 A route in TypeScript asks as `borgo.Can(r, …)` does in a Go handler: about whoever `permit=` would have asked, before and beside it.
 
@@ -169,16 +203,16 @@ The store was down, the decision failed or panicked, it took longer than [its ti
 `can` and `canEach` throw a `PermissionUndecidedError`. Left alone, it is `pages/_500.tsx` with the status 503, for a loader, an action, a slot and a component alike; in a route of `api/*.ts` it is a `503` with `Retry-After`. A page that can do without the answer catches it:
 
 ```tsx no-check
-import { PermissionUndecidedError } from "borgo-framework/permissions";
+import { PermissionUndecidedError, usePermissions } from "borgo-framework/permissions";
 
-export async function loader({ params, can }: LoaderContext) {
-  let mayEdit = false;
+async function EditLink({ id }: { id: string }) {
+  const { can } = usePermissions();
   try {
-    mayEdit = await can("tasks.edit", params.id!);
+    if (await can("tasks.edit", id)) return <a href={`/tasks/${id}/edit`}>Edit</a>;
   } catch (error) {
     if (!(error instanceof PermissionUndecidedError)) throw error;
   }
-  return { mayEdit };
+  return null;
 }
 ```
 
@@ -195,7 +229,7 @@ if errors.Is(err, borgo.ErrUndecided) {
 }
 ```
 
-A page whose loader calls such a route is told by `api` as of any other 503: an `ApiError`, and the page's own error is a 500 unless the loader says otherwise.
+A page whose component or loader calls such a route is told by `api` as of any other 503: an `ApiError`, and the page's own error is a 500 unless a loader says otherwise.
 
 What a client can bring about at will stays a no, or anybody could make a page look broken: cookies that leave it open who asks, and more questions than a request may ask. The second is also a mistake of the page's, which asking again would only repeat.
 
@@ -249,7 +283,7 @@ An answer is remembered for the rest of one `GET`, until such a change, so askin
 
 ## Caches
 
-A page or an `/api` answer that asked is its visitor's alone. `Cache-Control` becomes `private, no-store`, over whatever a handler or `middleware.ts` set, and `Expires` and the headers CDNs read are removed (every `…-Cache-Control`, `Surrogate-Control`, cache tags). A page whose loader calls a route that asked is one that asked. A page with [`revalidate`](pages-and-routing.md) that asks is rendered for each visitor and not kept (`X-Borgo-Cache: bypass`), and `borgo export` fails on it by name. It fails on a page whose loader calls a route that asks as well, in Go or in TypeScript, and the log names the route.
+A page or an `/api` answer that asked is its visitor's alone. `Cache-Control` becomes `private, no-store`, over whatever a handler or `middleware.ts` set, and `Expires` and the headers CDNs read are removed (every `…-Cache-Control`, `Surrogate-Control`, cache tags). A page whose component or loader calls a route that asked is one that asked. A page with [`revalidate`](pages-and-routing.md) that asks is rendered for each visitor and not kept (`X-Borgo-Cache: bypass`), and `borgo export` fails on it by name. It fails on a page whose loader calls a route that asks as well, in Go or in TypeScript, and the log names the route.
 
 Headers leave before the last part of a stream runs, and cannot be taken back:
 

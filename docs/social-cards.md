@@ -22,6 +22,9 @@ import { defineCard, notFound, type LoaderContext } from "borgo-framework";
 import type { Task } from "@/.borgo/api-types";
 import { sans } from "@/fonts";
 
+export const hydrate = false;
+
+// the card is drawn with the page's props: what it shows comes from here
 export async function loader({ params, api }: LoaderContext) {
   const { task } = await api("GET /api/tasks/{id}", { params: { id: String(params.id) } }).catch(() => ({ task: null }));
   return task ? { task } : notFound();
@@ -68,7 +71,7 @@ Every document of `/tasks/7` then carries, in its head:
 <meta name="twitter:image:alt" content="The task Write the docs">
 ```
 
-and `/og/tasks/7.png` is the card. `render` and `alt` are called with the page's props - what its loader returned, the card needing no fetch of its own - and with `{ params, lang, t, layouts }`, what a [`head` function](pages-and-routing.md#the-page-head) is handed, `params` added. `card` is taken out of the browser's bundle with `loader`, so what it imports ships nowhere.
+and `/og/tasks/7.png` is the card. `render` and `alt` are called with the page's props - what its loader returned, the card needing no fetch of its own; what a component asks for with `useApi()` is no prop, and a card does not see it - and with `{ params, lang, t, layouts }`, what a [`head` function](pages-and-routing.md#the-page-head) is handed, `params` added. `card` is taken out of the browser's bundle with `loader`, so what it imports ships nowhere.
 
 | Field | What it is | Default |
 | --- | --- | --- |

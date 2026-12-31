@@ -174,6 +174,8 @@ export const serif = defineFont({
 ```tsx
 import { sans } from "@/fonts";
 
+export const hydrate = false; // a font needs no code in the browser
+
 export default function About() {
   return <main className={sans.className}>set in Inter</main>;
 }

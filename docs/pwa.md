@@ -8,18 +8,39 @@ A borgo app installed: with an icon and a window of its own on a desk, on the Ho
 bunx borgo pwa init
 ```
 
-That writes two files: **`pwa.ts`**, to fill in, and **`public/sw.js`**, a working service worker [described below](#what-the-generated-worker-does). Add the icons to `public/`, name them in `pwa.ts`, and call two functions in the root layout:
+That writes two files: **`pwa.ts`**, to fill in, and **`public/sw.js`**, a working service worker [described below](#what-the-generated-worker-does). Add the icons to `public/`, name them in `pwa.ts`, and call two functions in a component that runs in the browser:
 
 ```tsx
-import { useEffect, type ReactNode } from "react";
+// components/Pwa.tsx
+"use client";
+import { useEffect } from "react";
 import { registerServiceWorker, useLaunch } from "borgo-framework";
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export function Pwa() {
   useLaunch();
   useEffect(() => registerServiceWorker(), []);
-  return <div className="app">{children}</div>;
+  return null;
 }
 ```
+
+```tsx no-check
+// pages/_layout.tsx
+import type { ReactNode } from "react";
+import { Pwa } from "@/components/Pwa";
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <div className="app">
+      <Pwa />
+      {children}
+    </div>
+  );
+}
+```
+
+In the root layout it is on every page, and brings [React, about 66 kB](client-navigation.md#use-client-in-a-server-page), to those that have nothing else live. Where that is too much, draw `<Pwa />` only on pages that are live already: a worker registered from one page serves the whole site, and on the others [a launch](#a-launch-into-the-open-window) loads its address.
+
+In an app without [Intarsio](intarsio.md), where the layouts hydrate with their pages, the two calls may stand in the root layout itself, as in 1.x.
 
 ## pwa.ts
 
@@ -105,7 +126,7 @@ Without an element with `app-region: drag` the window cannot be moved by its top
 
 ### A launch into the open window
 
-A shortcut, a link of the app's own or a share that comes while a window is open goes to that window. `useLaunch()`, called once in the root layout, takes it through [`navigate()`](client-navigation.md), so a draft, a scroll or a call in progress is not lost to a reload. On a page that does not call it, or has no JavaScript, borgo's head script loads the address whole: a launch is never dropped.
+A shortcut, a link of the app's own or a share that comes while a window is open goes to that window. `useLaunch()`, called once, [as above](#set-it-up), takes it through [`navigate()`](client-navigation.md#navigating-from-code): where that needs no document - between pages that hydrate, and between server pages with [`"navigation": true`](client-navigation.md#going-between-server-pages-without-a-document) - a draft, a scroll or a call in progress is not lost to a reload. On a page that does not call it, or has no JavaScript, borgo's head script loads the address whole: a launch is never dropped.
 
 `useLaunch((url) => …)` may send one elsewhere: return the address to go to, `null` to stay, `undefined` for the launch's own.
 
@@ -115,6 +136,8 @@ A shortcut, a link of the app's own or a share that comes while a window is open
 
 ```tsx
 import { openLink, redirect, type LoaderContext } from "borgo-framework";
+
+export const hydrate = false; // it draws nothing: it only says where to go
 
 export const loader = ({ request }: LoaderContext) => {
   const link = new URL(request.url).searchParams.get("link");
@@ -153,6 +176,7 @@ An iPhone gives web push to an app on the Home Screen and to no tab. borgo sends
 ## Asking to install
 
 ```tsx
+"use client";
 import { useInstall } from "borgo-framework";
 
 export function Install() {
@@ -170,7 +194,7 @@ export function Install() {
 | `"ios"` | An iPhone or an iPad: the share sheet, by hand |
 | `"mac"` | Safari 17 or later on a Mac: File, Add to Dock |
 | `"installed"` | This is the installed app, or it was installed a moment ago |
-| `"none"` | No way, or none offered yet. Also the server's answer, until the page hydrates |
+| `"none"` | No way, or none offered yet. Also the server's answer, until the component is live |
 
 In a tab of a browser where the app is already installed the answer is `"none"`: the browser makes no offer and does not say why.
 
@@ -264,7 +288,7 @@ if (event.request.mode === "navigate") {
 
 `registerServiceWorker(path = "/sw.js")` no-ops server-side, in browsers without support, and **in development**. That last one is deliberate: a caching worker attached to a dev server will serve you yesterday's chunks while you edit, and you will spend an afternoon convincing yourself that fast refresh is broken. Production builds register normally.
 
-The guard reads `window.__BORGO_DEV__`, which the server writes into the props script — and, on a page with `hydrate = false`, which ships no props script, into the zero-JS dev client it injects in its place. That second write is there for one reason: such a page can still run islands, an island is exactly where you would call this, and before it existed the flag was absent there and the call registered a caching worker over a dev session. Every page that can run the call now carries the flag.
+The guard reads `window.__BORGO_DEV__`, which the server writes into the props script — and, on a page with `hydrate = false`, which ships no props script, into the zero-JS dev client it injects in its place. That second write is there for one reason: such a page still runs client components and islands, which is exactly where you would call this, and before it existed the flag was absent there and the call registered a caching worker over a dev session. Every page that can run the call now carries the flag.
 
 If you need to test the worker locally, run a production build: `bun run build && bun run start`.
 

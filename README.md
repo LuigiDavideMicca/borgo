@@ -18,14 +18,14 @@
 
 **[borgo.luigimicca.com](https://borgo.luigimicca.com)** is the site: the docs to read in order, what is built with it, and the benchmarks. It is a borgo app, and its source is in [site/](site/).
 
-File-based React pages server-rendered by Bun, API routes written in Go, or in TypeScript where you prefer it. You get the DX — `bunx create-borgo@latest my-app`, drop a file in `pages/`, drop a file in `api/`, one dev command — without the platform. Deployment is one Go binary and one Bun server on any box you control.
+File-based React pages drawn on the server by Bun, with code sent only for the pieces that move; API routes written in Go, or in TypeScript where you prefer it. You get the DX — `bunx create-borgo@latest my-app`, drop a file in `pages/`, drop a file in `api/`, one dev command — without the platform. Deployment is one Go binary and one Bun server on any box you control.
 
 ## Why borgo?
 
 - **The backend is Go.** Not Node pretending to be a backend — a static binary on `net/http`, with one dependency (the Go project's own `golang.org/x/image`) and real concurrency, whose footprint you can [measure against the others yourself](#benchmarks). The process that pages you at 3 a.m. is the boring one.
 - **The API types are generated from Go source.** `borgogen` reads your handlers with `go/types` and writes the TypeScript bridge — routes, response types, request bodies, WebSocket payloads. Rename a Go field and `tsc` fails on the page that read it. No OpenAPI spec to keep honest, because there is no spec: the code is the spec.
 - **React, unmodified. Bun, one toolchain.** The ecosystem you already know — no fork and no component model of borgo's own — with the dev loop of a modern meta-framework and no bundler config to own.
-- **An engine of its own, when you ask for it.** [Intarsio](docs/intarsio.md), new in 2.0, writes the page's HTML in place of `react-dom/server`, and draws server pages: components that run on the server and are never sent to the browser, with `"use client"` components where a page has to react. It is off until an app turns it on, and React is still what runs in the browser.
+- **An engine of its own.** [Intarsio](docs/intarsio.md), new in 2.0, draws the page on the server in place of `react-dom/server`: your components run there and are never sent to the browser, but for those that begin with `"use client"`. In the browser it is still React that runs. `create-borgo` asks `use intarsio (Y/n)`; an app that upgrades keeps `react-dom/server` until it asks, with one line of `package.json`.
 - **Self-hosted, by conviction.** Any VPS, container host or bare-metal box. React, SSR, typed APIs, WebSockets, streaming and Docker — without depending on Vercel, Cloudflare or Netlify.
 - **The code says why.** About 160,000 lines of TypeScript and Go, comments included, with a comment line for every four of code, giving the reason rather than the action. No part of it is minified or generated where you cannot look: `borgo-framework` ships its source, and what `borgo build` writes into your app is ordinary files.
 
@@ -43,36 +43,84 @@ go mod tidy   # fetches the borgo go module
 bun run dev
 ```
 
-Four templates: `base` (default — a tour of loaders, actions, islands and SSE), `minimal` (one page, one route), `full` (notes on SQLite with migrations, auth with page and API middleware, a cached page, typed WebSockets) and `site` (a public website: zero-JS cached pages painted in the visitor's theme, a self-served font, images, social cards, a sitemap and a feed) — pick with `--template`, or let the interactive prompt ask.
+It asks `use intarsio (Y/n)`: this README is written for a yes, and [what a no means](docs/getting-started.md#without-intarsio) is in the guide. Four templates: `base` (default — a tour of server components, actions, one live piece and SSE), `minimal` (one page, one route), `full` (notes on SQLite with migrations, auth with page and API middleware, a kept page with a live corner, typed WebSockets) and `site` (a public website: zero-JS cached pages painted in the visitor's theme, a self-served font, images, social cards, a sitemap and a feed) — pick with `--template`, or let the interactive prompt ask.
 
-Open http://localhost:3000 — edit a page and watch fast refresh keep your state. For a guided build instead of a tour, [getting started](docs/getting-started.md) takes you from here to a working feature in about half an hour. When it's time to ship: `docker compose up -d` (the scaffold includes the Dockerfile), or see the [deploy guide](docs/deploy.md).
+Open http://localhost:3000 — edit a page and see it change. For a guided build instead of a tour, [getting started](docs/getting-started.md) takes you from here to a working feature in about half an hour. When it's time to ship: `docker compose up -d` (the scaffold includes the Dockerfile), or see the [deploy guide](docs/deploy.md).
 
 To poke at the full demo instead, clone this repo and run `bun install`, then `cd examples/tasks && bun run dev`.
 
+## A page
+
+```tsx
+// pages/tasks.tsx  ->  /tasks
+import { CsrfField, redirect, useApi, type ActionContext } from "borgo-framework";
+
+export const hydrate = false; // a server page: the browser gets its HTML
+
+// a component asks your Go API for what it draws, where it draws it. The
+// route and the shape of the answer come from the Go code
+async function Tasks() {
+  const api = useApi();
+  const { tasks } = await api("GET /api/tasks");
+  return (
+    <ul>
+      {(tasks ?? []).map((task) => (
+        <li key={task.ID}>{task.title}</li>
+      ))}
+    </ul>
+  );
+}
+
+// the form's POST, answered on the server; it works without JavaScript
+export async function action({ request, api }: ActionContext) {
+  const form = await request.formData();
+  await api("POST /api/tasks", { body: { title: String(form.get("title") ?? "") } });
+  return redirect("/tasks");
+}
+
+export default function Page() {
+  return (
+    <main>
+      <Tasks />
+      <form method="post">
+        <CsrfField />
+        <input name="title" aria-label="Title" />
+        <button>Add</button>
+      </form>
+    </main>
+  );
+}
+```
+
+No code of this page is sent. A piece that has to move goes in a file of its own, which begins with `"use client"`, and the page draws it like any other component. [Server pages](docs/pages-and-routing.md#server-pages) has both halves and their limits.
+
 ## Every page picks how it ships
 
-Most frameworks make rendering strategy an application-level decision, or a different framework entirely. In borgo it is one export, per page, and every mode composes with the same loaders, layouts and typed API client:
+Most frameworks make rendering strategy an application-level decision, or a different framework entirely. In borgo it is an export or two, per page, and every mode composes with the same layouts, actions and typed API client:
 
 | You write | The page is |
 | --- | --- |
-| nothing | **SSR** — rendered on every request, streamed through Suspense |
-| `export const revalidate = 300` | **ISR** — rendered once, cached and shared; re-rendered when the clock runs out |
+| `export const hydrate = false` | **a server page** — components that run on the server; only the files that begin with `"use client"` are sent, and with none of them not one byte of JavaScript |
+| …and `hydrate = "visible"` in every `"use client"` file it draws | …and [React waits](docs/client-navigation.md#react-only-when-a-component-is-near) until one of those pieces is near the screen |
+| `export const revalidate = 300` | **ISR** — drawn once, kept and shared; drawn again when the clock runs out. A corner of it may still be [each visitor's](docs/kept-components.md) |
 | `export const tags = ["notes"]` | …and (beside `revalidate`) also the moment Go calls `borgo.RevalidateTag("notes")` — on-demand invalidation from the handler that changed the data |
 | `export const prerender = true` | **static** — baked to plain HTML by `borgo export`, servable by nginx or any CDN, no server at all (`prerenderPaths` enumerates dynamic routes) |
-| `export const hydrate = false` | **zero-JS** — server HTML only, not one byte of JavaScript shipped |
-| `export const hydrate = "visible"` | **deferred** — hydration waits until the marked element (or the page root) scrolls into view |
-| `<Island name="Counter" />` | **islands** — only that component's JavaScript, inside an otherwise static page; written in React, or in [Svelte, Vue or Solid](docs/adapter-islands.md) |
-| `hydrate = false`, in an app that runs [Intarsio](docs/intarsio.md) | **server page** — a tree of server components; only the modules that begin with `"use client"` are sent |
+| no `hydrate` | **hydrated whole** — drawn on every request from its `loader`'s data, then taken over by React in the browser: [the way of 1.x](docs/pages-and-routing.md#the-page-that-hydrates-whole), for a page of which nearly all moves |
+| `export const hydrate = "visible"` in the page | the same, **deferred** — hydration waits until the marked element (or the page root) scrolls into view |
+| `<Island name="Counter" />` | **islands** — a component hydrated by itself on a `hydrate = false` page; how it is done without Intarsio, and for pieces in [Svelte, Vue or Solid](docs/adapter-islands.md) |
 
-And after the first load, every *hydrated* page gets **SPA-style client navigation** for free: plain `<a>` tags become client-side transitions with per-route code splitting, hover/viewport prefetching and scroll restoration — no `<Link>` component, no router config. A zero-JS page keeps honest full-page links, because it shipped no runtime to do otherwise.
+A `<Suspense>` streams its part of any of them.
+
+Links are plain `<a>` tags: no `<Link>` component, no router config. Between server pages they load documents, unless `package.json` says `"borgo": { "engine": "intarsio", "navigation": true }`: then only [what changed](docs/client-navigation.md#going-between-server-pages-without-a-document) comes, and a layout two pages share stays where it is, with what is typed in it. Between hydrated pages they are client-side transitions by themselves, with per-route code splitting, hover and viewport prefetching and scroll restoration.
 
 ```tsx
 // pages/news.tsx - one real page from the full template
+export const hydrate = false;
 export const revalidate = 300;      // cached and shared for five minutes...
 export const tags = ["notes"];      // ...unless Go invalidates it first
 ```
 
-Deep dives: [pages and routing](docs/pages-and-routing.md) for SSR and ISR, [client navigation and hydration](docs/client-navigation.md) for hydration modes and islands, [static export](docs/deploy.md#static-export) for the no-server case.
+Deep dives: [pages and routing](docs/pages-and-routing.md) for server pages and ISR, [client navigation and hydration](docs/client-navigation.md) for `"use client"`, hydration modes and islands, [static export](docs/deploy.md#static-export) for the no-server case.
 
 ## Conventions
 
@@ -80,19 +128,31 @@ Everything below is a file convention. Each gets one paragraph here and a deep-d
 
 ### Pages
 
-React components in `pages/`, routed by file name — `pages/tasks/[id].tsx` → `/tasks/:id`. A page may export a `loader` that runs on the server before rendering; its result becomes the component's props. Loader and action code is stripped from client bundles, so server-only imports never reach the browser.
+React components in `pages/`, routed by file name — `pages/tasks/[id].tsx` → `/tasks/:id`. A component of a server page is `async` when it asks for something, as [above](#a-page). A page may also export a `loader`, which runs before anything is drawn: for what the address says, for a redirect or a 404, for the title. What it returns becomes the page's props:
 
 ```tsx
-import type { LoaderContext } from "borgo-framework";
+import { ApiError, notFound, type Head, type LoaderContext } from "borgo-framework";
 import type { Task } from "@/.borgo/api-types";
 
+export const hydrate = false;
+
 export async function loader({ params, api }: LoaderContext) {
-  const { task } = await api("GET /api/tasks/{id}", { params: { id: params.id } });
-  return { task };
+  try {
+    return await api("GET /api/tasks/{id}", { params: { id: params.id } });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return notFound();
+    throw error;
+  }
 }
 
-export default function TaskDetail({ task }: { task: Task }) { /* ... */ }
+export const head = ({ task }: { task: Task }): Head => ({ title: task.title });
+
+export default function TaskDetail({ task }: { task: Task }) {
+  return <h1>{task.title}</h1>;
+}
 ```
+
+Loader and action code is in no file a browser gets, so server-only imports never reach it.
 
 Layouts (`_layout.tsx`, nested), catch-all routes (`[...slug].tsx`, `[[...slug]].tsx`), a redirect table the Go front answers before any render (`redirects.ts`), per-page `head` exports, streaming SSR through Suspense, and custom `_404.tsx`/`_500.tsx` error pages round out the page model. Deep dive: [pages and routing](docs/pages-and-routing.md). `sitemap.ts`, `robots.ts` and `feeds.ts` write `/sitemap.xml` from the routes with its `hreflang` alternates, `/robots.txt`, RSS, Atom or JSON Feed feeds linked from every page, an entry's images, videos and news in the sitemap's extensions, and `llms.ts` writes `/llms.txt` for language models: [sitemap, robots.txt, feeds and llms.txt](docs/sitemaps-and-feeds.md). A page that exports a `card` gets the image a shared link shows, drawn from JSX with its own props and named by `og:image`: [social cards](docs/social-cards.md).
 
@@ -100,7 +160,7 @@ A site in several languages names them in `i18n.ts`: every page under `pages/[la
 
 ### API routes and the typed bridge
 
-API routes are Go files in `api/`; annotate a handler with a route directive and it is mounted for you. The Go runtime imposes no database, and the `borgo` package your binary links imports nothing outside the standard library.
+API routes are Go files in `api/`; annotate a handler with a route directive and it is mounted for you. The Go runtime imposes no database, and the `borgo` package your binary links has one dependency outside the standard library, the Go project's own `golang.org/x/image`, for resizing pictures.
 
 ```go
 //borgo:route GET /api/tasks
@@ -113,7 +173,7 @@ func ListTasks(w http.ResponseWriter, r *http.Request) {
 
 ### Form actions
 
-A page may export an `action`; the render service runs it for `POST` requests to that page's URL. On hydrated pages the runtime enhances the form — the action runs over `fetch`, the page re-renders in place and the scroll position stays put — while without JavaScript the same form falls back to the classic post cycle. `redirect(to)` gives you post/redirect/get either way:
+A page may export an `action`; the render service runs it for `POST` requests to that page's URL. On a server page that is the browser's own form, with JavaScript and without: `redirect(to)` gives you post/redirect/get, and any other object draws the page again with it, for a message beside the form. A change that has to show before the answer is there is a client component's, with [`useMutation`](docs/mutations.md). On a page hydrated whole the runtime does it over `fetch`, in place, and the scroll position stays put.
 
 ```tsx
 import { redirect, type ActionContext } from "borgo-framework";
@@ -121,6 +181,7 @@ import { redirect, type ActionContext } from "borgo-framework";
 export async function action({ request, api }: ActionContext) {
   const form = await request.formData();
   const title = String(form.get("title") ?? "").trim();
+  if (!title) return { error: "give the task a title" };
   await api("POST /api/tasks", { body: { title, body: String(form.get("body") ?? "") } });
   return redirect("/");
 }
@@ -130,7 +191,7 @@ Deep dive: [pages and routing](docs/pages-and-routing.md#form-actions).
 
 ### Client navigation and hydration
 
-Plain `<a>` tags become client-side transitions — no `<Link>` component — with per-route code splitting, hover/viewport prefetching, and scroll restoration on back/forward. Pages control their JavaScript: `export const hydrate = false` ships zero JS, `"visible"` defers hydration until scrolled into view, and `<Island>` components hydrate independently inside otherwise-static pages. With [Intarsio](docs/intarsio.md) on, a `hydrate = false` page may hold `"use client"` components too, and [going from one such page to another](docs/client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1) can keep the layout they share. Deep dive: [client navigation and hydration](docs/client-navigation.md).
+What a page sends is the page's to say. A `hydrate = false` page sends the code of the `"use client"` components it draws, and theirs alone; they are one React tree, so a context crosses the finished HTML between them, and `hydrate = "visible"` in their files has React wait until one is near. [Going from one such page to another](docs/client-navigation.md#going-between-server-pages-without-a-document) can keep the layout they share. A page without the export is hydrated whole, and `<Island>` components hydrate by themselves in an app without Intarsio. Deep dive: [client navigation and hydration](docs/client-navigation.md).
 
 ### Realtime
 
@@ -163,11 +224,11 @@ func init() {
 
 ### Static export
 
-`borgo export` prerenders every statically exportable page into `dist/site/` — plain HTML next to the built assets, servable by nginx, a CDN, anything. Pages with loaders opt in with `export const prerender = true`; dynamic routes list their param sets with `prerenderPaths`. `hydrate = false` pages export with zero JavaScript, and a page `middleware.ts` guards is skipped, since a static host runs no guard. Deep dive: [static export](docs/deploy.md#static-export).
+`borgo export` prerenders every statically exportable page into `dist/site/` — plain HTML next to the built assets, servable by nginx, a CDN, anything. Pages with a loader, or a component that asks the API, opt in with `export const prerender = true`; dynamic routes list their param sets with `prerenderPaths`. `hydrate = false` pages export with zero JavaScript, and a page `middleware.ts` guards is skipped, since a static host runs no guard. Deep dive: [static export](docs/deploy.md#static-export).
 
 ### Dev experience
 
-`borgo dev` keeps the browser hot: component and hook edits apply through react-refresh with state intact, styles recompile and swap in place (`style.scss` by default, Tailwind v4 for a `style.css` that begins with `@import "tailwindcss"`), Go changes rebuild the binary and reload once the new API answers, and a broken build keeps serving the error overlay instead of taking the port down. When something is off, `borgo doctor` diagnoses the environment — bun and go versions, the bun shim on `PATH`, docker, the two ports and who holds them, disk space, generated types, dependencies, write access — with a one-line fix beside each failing check. Deep dive: [dev experience](docs/dev-experience.md); stuck? [FAQ and troubleshooting](docs/faq-and-troubleshooting.md).
+`borgo dev` keeps the browser hot: a server page is drawn again at each edit, component and hook edits of a page that hydrates apply through react-refresh with state intact, styles recompile and swap in place (`style.scss` by default, Tailwind v4 for a `style.css` that begins with `@import "tailwindcss"`), Go changes rebuild the binary and reload once the new API answers, and a broken build keeps serving the error overlay instead of taking the port down. When something is off, `borgo doctor` diagnoses the environment — bun and go versions, the bun shim on `PATH`, docker, the two ports and who holds them, disk space, generated types, dependencies, write access — with a one-line fix beside each failing check. Deep dive: [dev experience](docs/dev-experience.md); stuck? [FAQ and troubleshooting](docs/faq-and-troubleshooting.md).
 
 ### Security
 
@@ -182,7 +243,7 @@ The Go front answers `/healthz` with `{status, uptime, render}` — `render` is 
 Two processes, one front door:
 
 - **Go front and API** — answers the public port: plain `net/http` with method patterns for `/api/*`, answered in the same process that owns the port; the static assets; the cache for pages that export `revalidate`; the WebSocket relay on `/ws`; and a reverse proxy to the render service for the pages.
-- **Bun render service** — on loopback, behind a key minted for each boot: server-renders pages with `react-dom/server`, or with [Intarsio](docs/intarsio.md) when the app asks for it, and runs loaders and actions, which call the Go API on its internal listener during SSR; props are serialized into the HTML and the client bundle hydrates the same tree.
+- **Bun render service** — on loopback, behind a key minted for each boot: draws pages with [Intarsio](docs/intarsio.md), or with `react-dom/server` in an app that did not ask for it, and runs the server components, loaders and actions, which call the Go API on its internal listener. The browser gets the HTML, and for each `"use client"` component its code and its props; a page hydrated whole gets the props of its loader and hydrates the same tree.
 
 `borgo dev` and `borgo start` launch both. Compression is built-in: `borgo build` precompresses assets to `.gz`/`.br` (hashed chunks served immutable), SSR HTML and API JSON are gzipped at runtime.
 
@@ -258,7 +319,7 @@ Honest comparison with the frameworks a borgo adopter would otherwise pick. ✓ 
 | Typed server↔client bridge | ✓ generated from Go source, request bodies included | ✓ Server Actions (API routes: manual / tRPC) | ✓ Nitro `$fetch` | ✓ server functions |
 | Client nav, prefetch, scroll restoration | ✓ | ✓ | ✓ | ✓ |
 | Per-route code splitting | ✓ | ✓ | ✓ | ✓ |
-| Hydration control | ✓ page-level opt-out, deferred, islands | — (RSC instead) | ✓ islands (experimental) | — (fine-grained reactivity instead) |
+| Hydration control | ✓ per component (`"use client"`), per page, deferred, islands | — (RSC instead) | ✓ islands (experimental) | — (fine-grained reactivity instead) |
 | Form actions | ✓ | ✓ | ✓ | ✓ |
 | SSE + WebSockets first-class | ✓ typed event payloads | bring your own | ✓ Nitro | bring your own |
 | Static export | ✓ `borgo export` | ✓ | ✓ | ✓ |
@@ -268,7 +329,7 @@ Honest comparison with the frameworks a borgo adopter would otherwise pick. ✓ 
 | Sessions/auth | ✓ signed cookie, hashing, login helpers, CSRF | libraries | modules | libraries |
 | Security headers + CSP by default | ✓ nonced, overridable | DIY | modules | DIY |
 | Fast refresh | ✓ state-preserving, bun-native transform | ✓ | ✓ | ✓ |
-| Server components | ✓ on `hydrate = false` pages, opt-in, [by borgo's own engine](docs/why.md#why-an-engine-of-its-own); no Server Functions | ✓ React's | n/a | n/a |
+| Server components | ✓ on `hydrate = false` pages, [by borgo's own engine](docs/why.md#why-an-engine-of-its-own); no Server Functions | ✓ React's | n/a | n/a |
 | ISR (cached pages + on-demand invalidation) | ✓ `revalidate`/`tags` + `borgo.RevalidateTag` from Go | ✓ | ✓ | ✓ |
 | Containers that stop when idle (Fly, Cloud Run) | ✓ generated configs | ✓ | ✓ | ✓ |
 | Edge / function targets | — | ✓ | ✓ | ✓ |
@@ -301,11 +362,11 @@ The results render as a page — **live at [luigidavidemicca.github.io/borgo](ht
 
 Everything here is a deliberate choice, with the reason attached:
 
-- **Server components, but not React's protocol.** Until 2.0 this list opened with "no React Server Components". borgo now has [server pages](docs/client-navigation.md#server-pages-borgo_engine2), drawn by an engine of its own and off until an app asks. It does not speak Flight, React's wire format: a library that needs it, or the `react-server` build of a package, does not work here, and there are no Server Functions - no `"use server"`. [Why, and what it costs](docs/why.md#why-an-engine-of-its-own). A loader that hands its page plain props is still the model to begin with.
+- **Server components, but not React's protocol.** Until 2.0 this list opened with "no React Server Components". borgo now has [server pages](docs/client-navigation.md#server-pages), drawn by an engine of its own, which a new app is asked about and an old one turns on. It does not speak Flight, React's wire format: a library that needs it, or the `react-server` build of a package, does not work here, and there are no Server Functions - no `"use server"`. [Why, and what it costs](docs/why.md#why-an-engine-of-its-own).
 - **No edge or function targets.** borgo is a process that stays up while it is used: a box of yours, or a container a platform [stops when idle](docs/deploy.md#switched-off-when-idle-fly-cloud-run), and never one invocation per request. Pages that declare `revalidate` are rendered once and shared with on-demand invalidation from Go — ISR economics without the edge — and `borgo export` covers the fully static case.
 - **Images made at build, or fetched from where the app says.** The images of [`images/`](docs/images.md) are made into AVIF, WebP and their own kind at a ladder of widths and shown by `<Image>` as a `<picture>`; a picture of `public/`, of `images/` or of the app's store named at run time is resized by [`/_image`](docs/images.md#a-picture-named-at-run-time) when `images.ts` turns it on, at a width of the list and nothing else; one from another site is fetched only from the addresses [`images.ts` lists](docs/images.md#a-picture-from-another-site), never from a private network, and `/_image` is never an open proxy. Fonts get the same treatment as files of the app: [`fonts.ts`](docs/fonts.md) serves the files you give it under hashed names - a `.ttf`, `.otf` or `.woff` as the woff2 the build makes of it, and cut to the characters you name when you name some - preloads them and fits a fallback to each face; a font is fetched from another host only by `borgo font add`, once, when you run it, and never when a page loads.
 - **Packages add, and never change.** There are no hooks around the app's pages, loaders, handlers or HTML, and nothing is discovered or loaded at run time. Code written elsewhere is taken through [packages](docs/packages.md), provisional in 2.0: a `packages.ts` lists them in order, each adds pages behind the app's guards, routes under a prefix, tables, jobs, settings and origins, all of it accepted by the app in `packages.lock.json` - a file `borgo packages accept` writes and every build compares, so an update that adds anything is a diff - and `borgo build` prints what each one adds. Tailwind is the first one. Bundler plugins for the browser code are still [`client.config.ts`](docs/client-entries.md#plugins-clientconfigts)'s.
-- **Loader data is not streamed on client navigations** — one JSON payload, fetched in parallel with the route chunk (and usually prefetched on hover). Streaming applies to initial SSR, where it matters most.
+- **Loader data is not streamed on client navigations** between hydrated pages — one JSON payload, fetched in parallel with the route chunk (and usually prefetched on hover). Streaming applies to initial SSR, where it matters most.
 - **Auth is mechanics, not policy.** Signed cookie, hashing, login/logout/register handlers and CSRF for actions are provided; the user store and its schema stay in your hands. Sign-in through a provider is three packages beside the core — OpenID Connect ([`borgo/oidc`](docs/auth-and-sessions.md#signing-in-through-a-provider-borgooidc)), SAML ([`borgo/saml`](docs/auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml)) and LDAP ([`borgo/ldap`](docs/auth-and-sessions.md#signing-in-against-a-directory-borgoldap)); 2FA, email verification and password reset are yours.
 - **The typed bridge is static analysis, no runtime reflection.** Helpers are followed across the packages of your module, inline `json.NewEncoder(w).Encode(v)` is read, and `//borgo:type` covers custom marshalers; what stays invisible is a helper *outside* your module, an encoder stored in a variable, and a dynamically chosen type — those routes type as `unknown`, so the escape hatch is visible, not silent.
 - **WebSocket topics are a relay, not RPC.** The Go process forwards `{event, data}` between subscribers and `borgo.Push`; per-message business logic belongs in Go routes. The relay runs no logic of its own: who may hold a topic is `borgo.CanSubscribe`'s answer, taken once at the handshake with the session verified, and a production relay with no answer refuses every subscription.

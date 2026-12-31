@@ -13,11 +13,13 @@ images/
     portrait.png
 ```
 
-A page imports the file and hands it to `<Image>`:
+A page imports the file and hands it to `<Image>`. Neither needs code in the browser, so this is a [server page](pages-and-routing.md#server-pages) that sends none; `<Image>` is the same in a client component and on a page that hydrates whole:
 
 ```tsx
 import { Image } from "borgo-framework";
 import harbour from "@/images/harbour.jpg";
+
+export const hydrate = false;
 
 export default function Home() {
   return (
@@ -42,7 +44,7 @@ The import is not the file. It is what the build made of it, typed as `StaticIma
 | `art` | Other pictures for other screens, new in 2.0: a list of `{ media, src, width?, height?, sizes? }`, the first whose `media` matches shown in place of `src`. See [another picture for another screen](#another-picture-for-another-screen). | none |
 | `focus` | The point of the picture kept in a box of other proportions, new in 2.0: `"center"`, `"top"`, `"bottom left"`…, or `{ x, y }` from 0 to 1. See [a focal point](#a-focal-point). | none |
 
-Anything else - `className`, `style`, `id`, `onLoad`, a `data-` attribute - goes to the `<img>`.
+Anything else - `className`, `style`, `id`, `onLoad`, a `data-` attribute - goes to the `<img>`. A handler such as `onLoad` runs only where the browser has the component: in a `"use client"` module, or on a page that hydrates.
 
 ## What it renders
 
@@ -86,7 +88,7 @@ export const Thumbnail = () => <Image src={harbour} alt="" width={320} />;
 - **Make the sizes.** The ladder of widths is 64, 128, 256, 384, 640, 828, 1080, 1280, 1920 and 2560, the steps below the image's own width and then that width itself; an image wider than 2560 stops there. Each width is written in AVIF (quality 50), WebP (quality 75) and the fallback: a JPEG (quality 75, mozjpeg) for a JPEG, a PNG for a PNG, and for an AVIF or a WebP source a JPEG, or a PNG if it has transparency. Those are the defaults; [`images.ts`](#the-widths-and-the-qualities) changes them.
 - **Name them by their bytes.** `harbour-1080-5lpgbcvv.jpg`, in `public/assets`. A changed image is new addresses, so every file is served `public, max-age=31536000, immutable` with its type, like every other output of the build, as long as the bytes on disk are the ones it recorded.
 
-A page's import becomes the record of those files, in the client bundle and in the render service alike, so the HTML the server writes and the one React hydrates are the same. Nothing of the image itself goes into a script.
+A page's import becomes the record of those files, in the client bundle and in the render service alike, so where React hydrates an image, the HTML is the one the server wrote. Nothing of the image itself goes into a script.
 
 **What it costs.** Measured on a development laptop with eight threads: a 3936 × 2216 camera JPEG of 1.7 MB became 30 files, 780 KB in all, in 5.8 seconds; the 1920-pixel version is 41 KB in AVIF, 53 KB in WebP and 91 KB in JPEG. The files are kept in `.borgo/cache/images`, under the hash of the image's bytes and of the settings, so the next build copies them in 25 milliseconds and only a new or changed image is made again. An image removed from `images/` is removed from the cache by the next build. A cached file is reused only if its bytes still hash to its name and begin as its kind's do, and an entry only under the image it was made from, so a disk that flips a byte or a copied folder makes the image again instead of publishing the damage. The cache is part of the working tree, like `images/` and the pages: it guards against accidents, not against someone who writes into it on purpose, who could as well change the image itself. `rm -rf .borgo/cache/images` makes every image again.
 

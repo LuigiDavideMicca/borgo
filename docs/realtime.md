@@ -49,22 +49,47 @@ func CreateTask(w http.ResponseWriter, r *http.Request) {
 
 An event stream is an ordinary `/api` route: everyone who can open it gets every event published on its hub, logged in or not. Wrap it in `borgo.Authed`, or cover it in [`api/middleware.go`](middleware-and-authorization.md), when the events are not public.
 
-And in the page:
+And in the page, a client component that starts from what the server drew:
 
 ```tsx
+// components/live-tasks.tsx
+"use client";
 import { useEffect, useState } from "react";
+import { api } from "borgo-framework";
 import type { Task } from "@/.borgo/api-types";
 
-export default function Tasks({ tasks: initial }: { tasks: Task[] }) {
-  const [tasks, setTasks] = useState(initial);
+export function LiveTasks({ first }: { first: Task[] }) {
+  const [tasks, setTasks] = useState(first);
   useEffect(() => {
     const source = new EventSource("/api/events");
-    const refresh = async () => setTasks((await (await fetch("/api/tasks")).json()).tasks);
+    const refresh = async () => setTasks((await api("GET /api/tasks")).tasks ?? []);
     source.addEventListener("task-created", refresh);
     return () => source.close();
   }, []);
-  return <ul>{tasks.map((t) => <li key={t.ID}>{t.title}</li>)}</ul>;
+  return (
+    <ul>
+      {tasks.map((t) => (
+        <li key={t.ID}>{t.title}</li>
+      ))}
+    </ul>
+  );
 }
+```
+
+```tsx no-check
+// pages/tasks.tsx, a server page
+import { useApi } from "borgo-framework";
+import { LiveTasks } from "@/components/live-tasks";
+
+export const hydrate = false;
+
+async function Tasks() {
+  const api = useApi();
+  const { tasks } = await api("GET /api/tasks");
+  return <LiveTasks first={tasks ?? []} />;
+}
+
+export default () => <Tasks />;
 ```
 
 `Send` and `Ping` return an error, and it is worth reading: a stream the handler ended itself with `stream.Close()` answers every later write with `borgo.ErrStreamClosed` (one value, `errors.Is`-able), while a stream the client dropped or the server is shutting down reports whatever the connection reported — that is the more useful answer, and `Done()` is where you watch for it. `Close()` is for the handler that detached the request context (`context.WithoutCancel`, a clone onto a background context) and so holds a stream no disconnection will ever end: idempotent, safe from any goroutine, and it writes nothing — the response ends when the handler returns. The hub has the same pair: `hub.Subscribers()` for the live count (publish it on a timer for presence, or skip producing when it is zero) and `hub.Close()`, which ends every open stream and makes later `Publish` calls no-ops.
@@ -101,6 +126,7 @@ channel.close();
 `subscribe` returns the channel, not a cleanup function, so `useEffect(() => subscribe(...))` is a type error - deliberately: the socket has to be closed when the component goes, or every navigation leaves one open. In a component, open it in the effect and close it in the effect's cleanup:
 
 ```tsx
+"use client";
 import { useEffect, useState } from "react";
 import { subscribe } from "borgo-framework";
 
@@ -203,7 +229,7 @@ Every realtime app has per-entity topics — `"channel:"+id`, `"user:"+id` — a
 borgo.Push("channel:"+id, "message", msg)
 ```
 
-The directive sits on the line above the call, or at the end of the line the call starts on, and names that one call; literal text and `{name}` placeholders, no `/`, no `,`, no whitespace, at most 128 characters of literal text (counted as the relay counts, in UTF-16 units). It becomes a template-literal key, `\`channel:${string}/message\``, and `subscribe("channel:42", ...)` or `subscribe(\`channel:${id}\`, ...)` narrows `data` exactly as a literal topic does; `channel.publish` is held to it too. A pattern with no placeholder says the topic is exactly that name. Every mistake fails the run and names the line: a directive on a `Push` whose topic is already a literal, one on no `Push` at all, one claimed by two calls, one with a computed event name, a comment that looks like the directive but is not one, a malformed pattern — and a collision, where a literal `Push` names a topic the pattern admits with a payload the pattern does not carry, or two patterns nest with different payloads, since the generated file would then type one event two ways, and `tsc` settles it in silence with no Go line to point at: the literal topic keeps its own payload whatever the pattern says, and two nested patterns type the event `never`, which no handler can read. A typing that silently did not happen is the drift this exists to end. `Push` still accepts a computed topic with no directive — nothing is recorded, the subscriber keeps the untyped callback, and borgogen says nothing about it. Do not hand-write a key for the same pattern in the app's `.d.ts`: that is the same duplicate index signature, and under `skipLibCheck` nothing reports it. The escape hatch is for browser-published events, which have no Go source to read. One consequence on the client: `subscribe(topic)` with a `topic` that is any `string` is untyped, since there is no name to narrow on — it used to see every event of every literal topic at once.
+The directive sits on the line above the call, or at the end of the line the call starts on, and names that one call; literal text and `{name}` placeholders, no `/`, no `,`, no whitespace, at most 128 characters of literal text (counted as the relay counts, in UTF-16 units). It becomes a template-literal key, `` `channel:${string}/message` ``, and `subscribe("channel:42", ...)` or ``subscribe(`channel:${id}`, ...)`` narrows `data` exactly as a literal topic does; `channel.publish` is held to it too. A pattern with no placeholder says the topic is exactly that name. Every mistake fails the run and names the line: a directive on a `Push` whose topic is already a literal, one on no `Push` at all, one claimed by two calls, one with a computed event name, a comment that looks like the directive but is not one, a malformed pattern — and a collision, where a literal `Push` names a topic the pattern admits with a payload the pattern does not carry, or two patterns nest with different payloads, since the generated file would then type one event two ways, and `tsc` settles it in silence with no Go line to point at: the literal topic keeps its own payload whatever the pattern says, and two nested patterns type the event `never`, which no handler can read. A typing that silently did not happen is the drift this exists to end. `Push` still accepts a computed topic with no directive — nothing is recorded, the subscriber keeps the untyped callback, and borgogen says nothing about it. Do not hand-write a key for the same pattern in the app's `.d.ts`: that is the same duplicate index signature, and under `skipLibCheck` nothing reports it. The escape hatch is for browser-published events, which have no Go source to read. One consequence on the client: `subscribe(topic)` with a `topic` that is any `string` is untyped, since there is no name to narrow on — it used to see every event of every literal topic at once.
 
 One naming rule: a topic cannot contain `/`, which would make the `"topic/event"` key ambiguous and subscribe the browser to the part before the slash. Such a push still delivers — refusing to generate would break a working app over a typing detail — so borgogen warns, names the file and line, and leaves that event untyped.
 
@@ -462,6 +488,7 @@ That is one call for as many requests through the guard as the hub has streams, 
 New in 1.6. Each `subscribe` opens a socket of its own. A page made of parts that each subscribe - a sidebar, a room, a bell - can hold one instead:
 
 ```tsx
+"use client";
 import { useEffect } from "react";
 import { subscribe } from "borgo-framework";
 

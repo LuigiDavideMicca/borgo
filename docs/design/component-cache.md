@@ -200,7 +200,7 @@ So once `RevalidateTag("tasks")` has returned, no later request is given the old
 
 ### Limits
 
-| | |
+| Limit | Value |
 | --- | --- |
 | Memory | 32 MiB in each render process, `BORGO_KEEP_BYTES`; a page with live parts counts in `BORGO_CACHE_BYTES` as now |
 | Entries | 4,096; one entry at most 1 MiB; key at most 2 KiB |
@@ -259,7 +259,7 @@ The status is sent. These are the consequences, not defects to hide:
 | draws a form with `CsrfField` | the token is this visitor's. The cookie is set as a late field's is today; a session that has no token yet is given the whole page, uncached, as now |
 | reads a permission that has no answer | its fallback |
 | is slow | in place within the budget, then late, then at the render's deadline its fallback |
-| draws an island | its script is named by the part's frame and written once, with the nonce, before the end of the page. Its [row](renderer-threat-model.md#server-pages-borgo_engine2-what-of-the-layered-mode-is-reachable) goes in the table of that visitor's page, after those the copy has, and never into the copy |
+| draws an island | its script is named by the part's frame and written once, with the nonce, before the end of the page. Its [row](renderer-threat-model.md#server-pages-what-of-the-layered-mode-is-reachable) goes in the table of that visitor's page, after those the copy has, and never into the copy |
 | reads a React context the page may provide above it, or holds a client component | it cannot be drawn without its page: the first visitor sees its fallback, the copy is dropped, and from then on the page is drawn whole and not kept, with one line that names the reason |
 | the visitor leaves | the request to Bun is aborted |
 | Bun is down or full, no guard | the kept page with its fallbacks, 200, counted. This is new: today a page with one personal part is an error then |

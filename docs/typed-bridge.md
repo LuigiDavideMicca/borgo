@@ -567,16 +567,95 @@ Note that the second one does not change the generated type — borgogen reads t
 
 ## The generated client
 
-Loaders and actions receive `api`, a client typed by the map above. The route pattern is the key, path params come from the pattern itself, and the response type follows:
+`api` is a client typed by the map above. The route pattern is the key, path params come from the pattern itself, and the response type follows. It is the same client everywhere; what differs is where you get it:
+
+| Where | How |
+| --- | --- |
+| a component of a [server page](pages-and-routing.md#server-pages) | `const api = useApi()`, on its first line: [reads only](#in-a-server-component) |
+| a `loader`, an `action`, a `guard` | `api` is in what it is called with: [below](#in-a-loader-or-an-action) |
+| a `"use client"` component, a page that hydrates | `import { api } from "borgo-framework"`: [from the browser](#from-the-browser) |
+
+### In a server component
+
+New in 2.0. A component of a [server page](pages-and-routing.md#server-pages), one that exports `hydrate = false`, runs on the server alone, and can ask for what it draws where it draws it. `useApi()` gives it the client the page's loader has:
 
 ```tsx
-import type { LoaderContext } from "borgo-framework";
+// pages/tasks/[id].tsx
+import { useApi, type LoaderContext } from "borgo-framework";
 
-export async function loader({ params, api }: LoaderContext) {
-  const { task } = await api("GET /api/tasks/{id}", { params: { id: params.id } });
-  return { task };
+export const hydrate = false;
+
+// a page is given what its loader returns, and nothing else
+export const loader = ({ params }: LoaderContext) => ({ id: params.id });
+
+async function Task({ id }: { id: string }) {
+  const api = useApi();
+  const { task } = await api("GET /api/tasks/{id}", { params: { id } });
+  return <h1>{task.title}</h1>;
+}
+
+export default function Page({ id }: { id: string }) {
+  return <Task id={id} />;
 }
 ```
+
+It is that client itself, not one like it: the visitor's session, the tenant and the site, the retries, and the cookies your api set while the loader ran. On the copy of a page that [`revalidate`](performance.md#cached-pages-incremental-regeneration) keeps for everybody it asks as nobody, as a loader does there. In a [kept component](kept-components.md) it is the client that component is given, and what it reads without declaring it is found.
+
+- **Call it at the top of the component, before the first `await`**, as any hook, and keep what it returns. After an `await`, nobody can say for certain whose page goes on: a query of a library may be settled by another visitor's request. So it throws there. What it returned before is that visitor's wherever it is called. The imported `api` has no such moment, which is why it goes on throwing on the server.
+- **Never call `useApi()` in a callback.** In `batch.then(() => useApi())` the function is run by whoever settles the batch. If that is a component of another visitor's page, while it is being drawn, `useApi()` gives the client of *that* visitor, and borgo cannot tell: React sees a hook of that component. Call it first and use it in the callback: `const api = useApi()`, then `batch.then(() => api(...))`, which is right whoever runs it. `borgo build`, `borgo dev` and `borgo check` refuse a `useApi()` written in a function that is handed to a call, and one that comes after an `await`, with the file and the line. They do not see one that a function of another file calls.
+- **It reads**: `GET` and `HEAD`. A page may be drawn more than once, so anything else is refused, by the types and when it runs. Write in an action or a loader.
+- **The route is written in the code, never made of what a visitor sends**: `api("GET /api/tasks/{id}", { params: { id } })` and not `` `GET /api/tasks/${id}` ``. A param is escaped. A path that does not begin with exactly one `/`, such as `@host/x` or `//host/x`, or that has a `.` or `..` for a segment, is refused, by every `api` there is, and nothing is sent.
+- **Asked twice in a page, it is two calls.** Wrap the question in [`cache()`](client-navigation.md#server-pages) to make it one, and give it the client, as below. Every component of a page is given the same client, so it is the same question. `cache()` works where [Intarsio](intarsio.md) draws the page, and calls through elsewhere: with `react-dom`, and on the first pages after a start, while Intarsio is being loaded. `use(api(...))` in a component that is not `async` is two calls by itself: the component is drawn again when the answer is there, and asks again. Write `await api(...)` in an `async` one, or put the question in `cache()`.
+- **It is for its page, and ends with it.** Once the page has been drawn, or its visitor has left, it refuses ([`BORGO_E4217`](errors.md#borgo_e4217)). While the page is still being drawn it answers as that page's visitor to whoever calls it, as the `api` of a loader does. So do not put it in a variable of a module, where the request of another visitor could find it. If a page with `revalidate` asks with one that was left there, the log says so, and that copy is not kept for everybody. There is one case it cannot see: `called(() => theirs(...))`, where the question itself is run by the request of the visitor whose client it is. The copy then says what that visitor was told, to everybody, until it is drawn again.
+- **Not where the browser draws too**: a page that hydrates, a client component, an island. It throws there, on the server and in the browser. A server component given to a client component as its child may ask.
+- **What it draws, a client component cannot read.** `useApi()` is a hook, and what a component with a hook drew is handed to a client component [as one closed piece](client-navigation.md#server-children-in-detail). A client component that only shows its children is not concerned. One that looks into them - a search that filters rows, tabs that look for their tabs - finds one child and not ten. Ask in the component around it, and write the rows between its tags:
+
+  ```tsx no-check
+  async function Members() {
+    const api = useApi();
+    const { team } = await api("GET /api/team");
+    return <Search><ul>{(team ?? []).map((one) => <li key={one.id}>{one.name}</li>)}</ul></Search>;
+  }
+  ```
+- **A page that asks is not exported** by [`borgo export`](deploy.md#static-export) unless it says `prerender = true`: a file cannot hold what is each visitor's.
+- **A cookie your api sets reaches the browser**, unless the component stands under `<Suspense>` and the headers have left: then [the log says it](errors.md#borgo_e4218).
+
+```tsx
+import { useApi, type ApiReader } from "borgo-framework";
+import { cache } from "borgo-framework/cache";
+
+const loadTask = cache((api: ApiReader, id: string) => api("GET /api/tasks/{id}", { params: { id } }));
+
+export async function Title({ id }: { id: string }) {
+  const { task } = await loadTask(useApi(), id);
+  return <h1>{task.title}</h1>;
+}
+
+export async function Crumb({ id }: { id: string }) {
+  const { task } = await loadTask(useApi(), id);
+  return <nav>Tasks / {task.title}</nav>;
+}
+```
+
+An error it throws is an `ApiError` as in a loader: let it go, and the page ends in the error page, or in the nearest `<Suspense>`. That holds for a `404` of the api too: the visitor gets a 500, not the 404 page, which only a loader can answer with. What a page cannot be drawn without, and what decides who may see it, still belongs in the `loader` and the `guard`, which run before the first byte.
+
+### In a loader or an action
+
+An action writes. It is the other half of a page whose components read:
+
+```tsx
+import { redirect, type ActionContext } from "borgo-framework";
+
+export async function action({ request, api }: ActionContext) {
+  const form = await request.formData();
+  await api("POST /api/tasks", { body: { title: String(form.get("title") ?? "") } });
+  return redirect("/");
+}
+```
+
+A loader is given the same `api`, for [what a page has to know before it is drawn](pages-and-routing.md#loaders): `await api("GET /api/tasks/{id}", { params: { id: params.id } })`.
+
+### What a call takes, and what it throws
 
 Options are `params`, `query`, `body`, `headers` and `timeout` (milliseconds; off by default, because a hard default would break streaming and long-polling callers). A redirect is not followed - it is the api's answer, and following it would carry the request's headers to wherever it points - so a `3xx` throws like any other non-2xx. A path param of `.` or `..` throws before anything is sent; `{name...}` takes a value with slashes and keeps them, and `{$}` takes none. Non-2xx responses throw `ApiError`, which carries `.status` and a size-capped `.body`:
 
@@ -672,69 +751,17 @@ Loader and action code is stripped from client bundles at build time, so server-
 
 The same analysis types [WebSocket events](realtime.md#typed-events) from `borgo.Push` and `borgo.PushEach` calls.
 
-### In a server component
-
-New in 2.0. A component of a page that exports `hydrate = false` runs on the server alone, and can ask for what it draws where it draws it. `useApi()` gives it the client the page's loader has:
-
-```tsx
-// pages/tasks/[id].tsx
-import { useApi, type LoaderContext } from "borgo-framework";
-
-export const hydrate = false;
-
-// a page is given what its loader returns, and nothing else
-export const loader = ({ params }: LoaderContext) => ({ id: params.id });
-
-async function Task({ id }: { id: string }) {
-  const api = useApi();
-  const { task } = await api("GET /api/tasks/{id}", { params: { id } });
-  return <h1>{task.title}</h1>;
-}
-
-export default function Page({ id }: { id: string }) {
-  return <Task id={id} />;
-}
-```
-
-It is that client itself, not one like it: the visitor's session, the tenant and the site, the retries, and the cookies your api set while the loader ran. On the copy of a page that [`revalidate`](performance.md#cached-pages-incremental-regeneration) keeps for everybody it asks as nobody, as a loader does there. In a [kept component](kept-components.md) it is the client that component is given, and what it reads without declaring it is found.
-
-- **Call it at the top of the component, before the first `await`**, as any hook, and keep what it returns. After an `await`, nobody can say for certain whose page goes on: a query of a library may be settled by another visitor's request. So it throws there. What it returned before is that visitor's wherever it is called. The imported `api` has no such moment, which is why it goes on throwing on the server.
-- **Never call `useApi()` in a callback.** In `batch.then(() => useApi())` the function is run by whoever settles the batch. If that is a component of another visitor's page, while it is being drawn, `useApi()` gives the client of *that* visitor, and borgo cannot tell: React sees a hook of that component. Call it first and use it in the callback: `const api = useApi()`, then `batch.then(() => api(...))`, which is right whoever runs it. `borgo build`, `borgo dev` and `borgo check` refuse a `useApi()` written in a function that is handed to a call, and one that comes after an `await`, with the file and the line. They do not see one that a function of another file calls.
-- **It reads**: `GET` and `HEAD`. A page may be drawn more than once, so anything else is refused, by the types and when it runs. Write in an action or a loader.
-- **The route is written in the code, never made of what a visitor sends**: `api("GET /api/tasks/{id}", { params: { id } })` and not `` `GET /api/tasks/${id}` ``. A param is escaped. A path that does not begin with exactly one `/`, such as `@host/x` or `//host/x`, or that has a `.` or `..` for a segment, is refused, by every `api` there is, and nothing is sent.
-- **Asked twice in a page, it is two calls.** Wrap the question in [`cache()`](client-navigation.md#server-pages-borgo_engine2) to make it one, and give it the client, as below. Every component of a page is given the same client, so it is the same question. `cache()` works where [Intarsio](intarsio.md) draws the page, and calls through elsewhere: with `react-dom`, and on the first pages after a start, while Intarsio is being loaded. `use(api(...))` in a component that is not `async` is two calls by itself: the component is drawn again when the answer is there, and asks again. Write `await api(...)` in an `async` one, or put the question in `cache()`.
-- **It is for its page, and ends with it.** Once the page has been drawn, or its visitor has left, it refuses ([`BORGO_E4217`](errors.md#borgo_e4217)). While the page is still being drawn it answers as that page's visitor to whoever calls it, as the `api` of a loader does. So do not put it in a variable of a module, where the request of another visitor could find it. If a page with `revalidate` asks with one that was left there, the log says so, and that copy is not kept for everybody. There is one case it cannot see: `called(() => theirs(...))`, where the question itself is run by the request of the visitor whose client it is. The copy then says what that visitor was told, to everybody, until it is drawn again.
-- **Not where the browser draws too**: a page that hydrates, a client component, an island. It throws there, on the server and in the browser. A server component given to a client component as its child may ask.
-- **A cookie your api sets reaches the browser**, unless the component stands under `<Suspense>` and the headers have left: then [the log says it](errors.md#borgo_e4218).
-
-```tsx
-import { useApi, type ApiReader } from "borgo-framework";
-import { cache } from "borgo-framework/cache";
-
-const loadTask = cache((api: ApiReader, id: string) => api("GET /api/tasks/{id}", { params: { id } }));
-
-export async function Title({ id }: { id: string }) {
-  const { task } = await loadTask(useApi(), id);
-  return <h1>{task.title}</h1>;
-}
-
-export async function Crumb({ id }: { id: string }) {
-  const { task } = await loadTask(useApi(), id);
-  return <nav>Tasks / {task.title}</nav>;
-}
-```
-
-An error it throws is an `ApiError` as in a loader: let it go, and the page ends in the error page, or in the nearest `<Suspense>`. What a page cannot be drawn without, and what decides who may see it, still belongs in the `loader` and the `guard`, which run before the first byte.
-
 ### From the browser
 
-A hydrated page that calls the api itself — on a click, a drop, a keystroke — imports the same client from the package, checked against the same map:
+A component that calls the api itself — on a click, a drop, a keystroke — imports the same client from the package, checked against the same map:
 
 ```tsx
+"use client";
+
 import { ApiError, api } from "borgo-framework";
 import { useState } from "react";
 
-export default function Done({ id }: { id: string }) {
+export function Remove({ id }: { id: string }) {
   const [said, setSaid] = useState("");
   const remove = async () => {
     try {
@@ -748,7 +775,9 @@ export default function Done({ id }: { id: string }) {
 }
 ```
 
-It is the page's own request: it crosses the proxy, with the session cookie the browser holds and the `X-CSRF-Token` header attached on unsafe methods, so there is no token to thread through. Rename the route in Go and this line stops compiling, like the loader's. Two differences from the client a loader is handed, both because of where it runs: a failed connection is not retried — it is the visitor's network, not an api restarting beside the render service — and a redirect the api answers with comes back as an `ApiError` of status 0, since a browser does not let a script read an unfollowed one. `apiFetch` is still there for what is not a typed route: a streamed response, a `Request` you built yourself.
+A component of a [page that hydrates whole](pages-and-routing.md#the-page-that-hydrates-whole) does the same, without the directive. For a change that the page should show, and show before the answer is there, [`useMutation`](mutations.md) is this call with that around it.
+
+It is the page's own request: it crosses the proxy, with the session cookie the browser holds and the `X-CSRF-Token` header attached on unsafe methods, so there is no token to thread through. Rename the route in Go and this line stops compiling, like the ones on the server. Two differences from the client a loader is handed, both because of where it runs: a failed connection is not retried — it is the visitor's network, not an api restarting beside the render service — and a redirect the api answers with comes back as an `ApiError` of status 0, since a browser does not let a script read an unfollowed one. `apiFetch` is still there for what is not a typed route: a streamed response, a `Request` you built yourself.
 
 On the server the imported `api` throws, naming the one to use: in a loader or an action, the `api` the context carries, and in a server component [`useApi()`](#in-a-server-component). Both reach Go without crossing the proxy.
 
@@ -947,7 +976,7 @@ func ListTaskRows(w http.ResponseWriter, r *http.Request) {
 ```ts no-check
 "GET /api/task-rows": { response: { items: Array<TaskRow>; next?: string }; errors: { 400: { error: string }; 500: undefined } };
 
-// in a loader: every page, or every item
+// in a server component, or a loader: every page, or every item
 import { pageItems, pages } from "borgo-framework";
 
 for await (const page of pages((cursor) => api("GET /api/task-rows", { query: { limit: 50, ...(cursor && { cursor }) } }))) {

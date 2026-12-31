@@ -33,7 +33,7 @@ func TestCreateAnswersWhatWasMade(t *testing.T) {
 }
 ```
 
-| | |
+| Helper | What it does |
 | --- | --- |
 | `Request(t, "METHOD /path", body)` | A request for that path. A body that is not `nil` is sent as JSON with the `Content-Type` `borgo.Bind` asks for; with `nil` there is neither, and `Bind` answers 415 as it does to a browser that sends none. |
 | `As(r, session)` | The request made by whoever `session` describes: `borgo.GetSession` in the handler reads it. It is [`borgo.WithSession`](auth-and-sessions.md#a-session-that-did-not-come-in-a-cookie): no cookie, no `SESSION_SECRET`, and `CheckSession` is not asked. |
@@ -50,6 +50,8 @@ What `Do` does not run is `api/middleware.go` and the CSRF check: those belong t
 A handler that reads a database is tested against a database: borgo has no opinion on which, and nothing to fake one with.
 
 ## TypeScript: `borgo-framework/testing`
+
+For loaders and actions. A server component that asks with [`useApi()`](typed-bridge.md#in-a-server-component) is not drawn by these helpers, and outside a page the hook throws: test the route it asks, and the page itself in a browser.
 
 ```ts no-check
 import { expect, test } from "bun:test";

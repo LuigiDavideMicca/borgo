@@ -64,7 +64,7 @@ The selection is a file of data and not a key of `client.config.ts` for two reas
 
 ## Where it works
 
-Pages that hydrate and their layouts, islands in React, the `"use client"` components of server pages under `BORGO_ENGINE=2`, and every module of the app these import. In `borgo dev` too, where an edit keeps the state of the page as always, and saving `react-compiler.json` builds again.
+Pages that hydrate and their layouts, islands in React, the `"use client"` components of server pages, and every module of the app these import. In `borgo dev` too, where an edit keeps the state of the page as always, and saving `react-compiler.json` builds again.
 
 It adds time to a build: 25 ms to the build of the page above, 38 ms to each rebuild of `borgo dev`, most of it to load the compiler.
 
