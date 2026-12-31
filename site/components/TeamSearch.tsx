@@ -1,5 +1,8 @@
 "use client";
 
+// not on the screen as the page opens: React waits until this is near
+export const hydrate = "visible";
+
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 
 type Holder = ReactElement<{ children?: ReactNode }>;

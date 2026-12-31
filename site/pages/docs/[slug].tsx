@@ -28,7 +28,8 @@ export async function loader({ params }: LoaderContext<"/docs/[slug]">) {
       group: groups.find((g) => g.pages.some((p) => p.slug === entry.slug))!.name,
       section: sections.find((s) => s.groups.some((g) => g.pages.some((p) => p.slug === entry.slug)))!.name,
       minutes: entry.minutes,
-      html: entry.html,
+      // a short word of code is not broken over two lines, a long one may be
+      html: entry.html.replace(/(?<!<pre[^>]*>)<code>([^<]{1,24})<\/code>/g, '<code class="w">$1</code>'),
       toc: entry.toc,
     },
     prev: link(at - 1),

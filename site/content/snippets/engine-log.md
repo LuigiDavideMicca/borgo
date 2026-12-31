@@ -8,6 +8,9 @@ export const Greeting = keep(
   // one copy for each visitor. Without "per" this does
   // not compile, and what it draws is never kept
   { revalidate: 60, per: ["visitor"] },
-  (_: object, { session }) => <p>Hello, {String(session?.name)}</p>,
+  (_: object, { session }) =>
+    typeof session?.name === "string"
+      ? <p>Hello, {session.name}</p>
+      : <a href="/login">Sign in</a>,
 );
 ```

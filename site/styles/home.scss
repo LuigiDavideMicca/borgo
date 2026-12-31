@@ -180,7 +180,7 @@
 
 .pick {
   display: grid;
-  grid-template: "say app" auto "code app" auto "code notes" 1fr / minmax(0, 1fr) minmax(0, 1fr);
+  grid-template: "say app" auto "code app" 1fr / minmax(0, 1fr) minmax(0, 1fr);
   column-gap: clamp(32px, 6vw, 96px);
 }
 .pick-say {
@@ -189,9 +189,14 @@
 .pick-code {
   grid-area: code;
 }
-.pick-notes {
-  grid-area: notes;
-  padding-left: clamp(0px, 3.2vw, 44px);
+.pick-app {
+  grid-area: app;
+}
+.pick-app .more {
+  margin-top: 18px;
+}
+.pick-app .app {
+  margin-top: 46px;
 }
 .pick-code pre {
   margin: 34px 0 0;
@@ -228,7 +233,7 @@
 }
 .pick-key {
   list-style: none;
-  margin: 26px 0 0;
+  margin: 6px 0 0;
   padding: 0;
   display: grid;
   gap: 6px;
@@ -248,8 +253,6 @@
 }
 
 .app {
-  grid-area: app;
-  align-self: start;
   padding: clamp(22px, 3.2vw, 44px);
   border-radius: 28px;
   background: var(--soft);
@@ -1146,11 +1149,8 @@
   .pick {
     display: block;
   }
-  .app {
-    margin-top: 32px;
-  }
-  .pick-notes {
-    padding: 0;
+  .pick-app {
+    margin-top: 28px;
   }
   .home > .follow {
     display: block;
@@ -1214,7 +1214,7 @@
     line-height: 1.55;
   }
   .home > section {
-    padding-block: 28px;
+    padding-block: 19px;
   }
   .home h2 + p {
     font-size: 17px;
@@ -1224,7 +1224,7 @@
     margin-top: 24px;
   }
   .last {
-    height: 110px;
+    height: 84px;
   }
   // the command is for a keyboard, and stands in the three steps too
   .hero .cmd {
@@ -1234,7 +1234,7 @@
     --words: 392px;
     --under: 70px;
     --tag: 1.75;
-    height: clamp(740px, 100svh, 860px);
+    height: clamp(740px, 100svh, 820px);
     padding-top: calc(var(--nav-h) + 14px);
   }
   .hero h1 {
@@ -1281,7 +1281,7 @@
     display: none;
   }
   .building {
-    height: 160px;
+    height: 140px;
   }
   .place h3 {
     margin-top: 14px;
@@ -1319,7 +1319,7 @@
   }
   .not dl {
     margin-top: 24px;
-    gap: 20px;
+    gap: 14px;
   }
   .home > .built {
     padding-block: 0;

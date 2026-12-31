@@ -22,24 +22,25 @@ export const ENGINE = {
 /** what a home page transfers until it has loaded, and how much of it is code, in kB: one run each, 1440 x 900, an empty cache */
 export const HOMES_DAY = "30 December 2026";
 export const HOMES: ReadonlyArray<readonly [name: string, total: number, code: number]> = [
-  ["borgo", 157, 78],
+  ["borgo", 86, 7],
   ["SolidStart", 310, 98],
   ["Astro", 338, 9],
   ["Nuxt", 1363, 827],
   ["Next.js", 1623, 1104],
 ];
 
+/** the same home of ours once a visitor has scrolled to its foot: React came as the first live piece was near, and the pictures as they were */
+export const HOME_SCROLLED = { total: 177, code: 80 } as const;
+
 /** an empty page with one API call, 8 visitors at once: how many fewer pages a second 2.0 serves than 1.7, in percent */
 export const EMPTY_PAGE_SLOWER = 3;
 
 /** a server page with one client component, in kB gzipped: docs/client-navigation.md, "use client" in a server page */
 export const SENT = {
-  // React and everything else, for the page's first visit
-  all: 76.3,
+  // React and all that wakes one piece: "React only when a component is near"
+  react: 66,
   // what borgo adds of its own: it finds the pieces and hands them to React
   finder: 7.1,
-  // the same page hydrated whole
-  whole: 80.0,
 } as const;
 
 /** the npm package, in MB */

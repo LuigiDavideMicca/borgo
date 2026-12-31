@@ -22,10 +22,14 @@ describe("the home page's example", () => {
     const real = read("components/Team.tsx")
       .replace(/^import.*$/gm, "")
       .replace(/^\/\/.*$/gm, "")
-      .replace(/\{team\.map\([\s\S]*?\)\)\}/, "{team.map(…)}")
-      .replace(/return \(([\s\S]*?)\n  \);/, "return $1;")
+      .replace(/\{team\?\.map\([\s\S]*?\)\)\}/, "{team?.map(…)}")
       .replace(/ (?:className|data-piece|label)="[^"]*"/g, "");
     expect(bare(shown)).toBe(bare(real));
+  });
+
+  test("the search is handed rows it can read", () => {
+    // a component that calls a hook, as useApi() is, is one closed piece to it
+    expect(read("components/Team.tsx")).toMatch(/<Search [^>]*>\s*<ul>/);
   });
 
   test("the search is a client component, the list is not", () => {

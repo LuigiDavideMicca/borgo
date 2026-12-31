@@ -1,5 +1,8 @@
 "use client";
 
+// not on the screen as the page opens: React waits until this is near
+export const hydrate = "visible";
+
 import { useEffect, useRef, useState } from "react";
 import { subscribe } from "borgo-framework";
 

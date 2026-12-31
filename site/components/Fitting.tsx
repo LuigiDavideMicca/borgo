@@ -1,5 +1,8 @@
 "use client";
 
+// not on the screen as the page opens: React waits until this is near
+export const hydrate = "visible";
+
 import { useState } from "react";
 import { useMutation, useShown } from "borgo-framework/mutation";
 

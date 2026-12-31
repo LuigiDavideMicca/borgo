@@ -33,6 +33,16 @@ export interface Status {
   up: number;
 }
 
+export interface Person {
+  id: number;
+  name: string;
+  role: string;
+}
+
+export interface Team {
+  team: Array<Person> | null;
+}
+
 export interface Cut {
   n: number;
   wood: string;
@@ -44,6 +54,7 @@ declare module "borgo-framework" {
     "POST /api/greet": { response: Welcome; request: Arrival$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 422: { error: string; fields: Record<string, string> } } };
     "GET /api/pulse": { response: unknown };
     "GET /api/status": { response: Status };
+    "GET /api/team": { response: Team };
   }
   interface WsEvents {
     "bench/cut": Cut;

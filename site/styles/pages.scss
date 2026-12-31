@@ -150,7 +150,7 @@
 
 .n-engine {
   display: grid;
-  grid-template: "h say" auto "dl dl" auto / minmax(0, 1fr) minmax(0, 1fr);
+  grid-template: "h say" auto "dl say" 1fr / minmax(0, 1fr) minmax(0, 1fr);
   column-gap: clamp(32px, 6vw, 96px);
   h2 {
     grid-area: h;
@@ -164,19 +164,21 @@
     grid-area: dl;
     margin: clamp(36px, 5vw, 64px) 0 0;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.1fr);
-    gap: 28px clamp(24px, 4vw, 64px);
-    align-items: end;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 28px clamp(20px, 3vw, 48px);
   }
   dt {
     font: 500 18px/1.3 var(--display);
   }
   dd {
     margin: 8px 0 0;
-    font: 600 clamp(48px, 6vw, 84px) / 0.95 var(--display);
+    font: 600 clamp(42px, 4.6vw, 68px) / 0.95 var(--display);
+    white-space: nowrap;
     letter-spacing: -0.045em;
   }
   dd small {
+    white-space: normal;
     display: block;
     margin-top: 12px;
     font: 400 16px/1.4 var(--sans);
@@ -184,6 +186,8 @@
     color: var(--muted);
   }
   figcaption {
+    grid-column: 1 / -1;
+    max-width: 34em;
     font-size: 16px;
     color: var(--ink-2);
   }
@@ -792,6 +796,12 @@
   .s-again {
     height: 130px;
     background: repeating-linear-gradient(115deg, #f3e6cf 0 12px, #d8c5a2 12px 24px);
+    b {
+      padding: 6px 12px;
+      border-radius: 6px;
+      background: #f3e6cf;
+      font-weight: inherit;
+    }
   }
   .s-note {
     height: 52px;

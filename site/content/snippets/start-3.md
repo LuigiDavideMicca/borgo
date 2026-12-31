@@ -4,18 +4,16 @@ title: Write a page
 
 ```tsx
 // pages/hello.tsx
+import { useApi } from "borgo-framework";
+
 export const hydrate = false;
 
-async function Name() {
-  const file = Bun.file("package.json");
-  const { name } = await file.json();
-  return <p>This is {name}.</p>;
+async function Greeting() {
+  const api = useApi();
+  const { message } =
+    await api("GET /api/hello");
+  return <h1>{message}</h1>;
 }
 
-export default () => (
-  <main>
-    <h1>Hello, village</h1>
-    <Name />
-  </main>
-);
+export default () => <Greeting />;
 ```

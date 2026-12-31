@@ -75,7 +75,7 @@ export default function Intarsio() {
             <div>
               <h3>You write components</h3>
               <p>
-                <code>Members</code> reads the database, so it belongs on the server. <code>Search</code> answers to typing, so its file begins with{" "}
+                <code>Members</code> asks the Go API for its rows, so it belongs on the server. <code>Search</code> answers to typing, so its file begins with{" "}
                 <code>"use client"</code>. One stands inside the other, as components do.
               </p>
             </div>
@@ -85,7 +85,7 @@ export default function Intarsio() {
             <div>
               <h3>The server draws the whole page</h3>
               <p>
-                Intarsio runs every component once, both kinds, and writes HTML. Two comments mark where <code>Search</code> begins and ends. The code of{" "}
+                Intarsio runs every component once, both kinds, and writes HTML. <code>Members</code> gets its rows from Go before a byte is sent. Two comments mark where <code>Search</code> begins and ends. The code of{" "}
                 <code>Members</code> goes no further than this.
               </p>
             </div>
@@ -137,7 +137,9 @@ export default function Intarsio() {
           <div>
             <h3>React's way</h3>
             <span className="s-html">The page, as HTML</span>
-            <span className="s-again">The page again, for the browser</span>
+            <span className="s-again">
+              <b>The page again, for the browser</b>
+            </span>
             <span className="s-code">Code of the client components</span>
           </div>
           <div>
@@ -270,7 +272,10 @@ export default function Intarsio() {
               A library that needs Flight does not work, and there is no <code>"use server"</code>.
             </li>
             <li>Functions, dates and class instances cannot be passed from the server to a live piece. borgo names the prop.</li>
-            <li>React itself is still sent: a page with one live piece loads about {Math.round(SENT.all)} kB of code, compressed. Hydrated whole, the same page loads {SENT.whole} kB.</li>
+            <li>
+              React itself is still sent, about {SENT.react} kB of code, compressed. A piece below the first screen can say <code>export const hydrate = "visible"</code>: React then
+              waits until the visitor is near it. This page does that, and the count at its foot grows when you reach the woods.
+            </li>
           </ul>
         </div>
         <p>

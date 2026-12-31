@@ -8,7 +8,7 @@ import { BuildingOf, HOUSES, LastHill, LIVE, Plan, Scene } from "@/components/Sc
 import { Snippet } from "@/components/Snippet";
 import { Team } from "@/components/Team";
 import { PLACES } from "@/components/walls";
-import { EMPTY_PAGE_SLOWER, ENGINE, HOMES, HOMES_DAY } from "@/lib/figures";
+import { EMPTY_PAGE_SLOWER, ENGINE, HOME_SCROLLED, HOMES, HOMES_DAY } from "@/lib/figures";
 import { version } from "@/lib/version";
 import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SPONSOR, doc, seo } from "@/lib/site";
 
@@ -157,33 +157,11 @@ export default function Home({ status, files }: Props) {
         <div className="pick-say">
           <h2 id="modes-h">You choose the pieces that move</h2>
           <p>
-            The list is made on the server, and its code stays there. The search box says <code>"use client"</code>, so the browser gets its code too, and
+            The list is made on the server, which asks Go for the names, and its code stays there. The search box says <code>"use client"</code>, so the browser gets its code too, and
             nothing else. Try it. Then choose a line of the code, and see which piece it draws.
           </p>
         </div>
-        <Team />
-        <div className="pick-code">
-          <pre>
-            <code>
-              <span className="lit" data-lights="server">
-                async function <button type="button" data-lights="server" aria-describedby="say-server">Members</button>() {"{"}
-                {"\n  "}const team = await readTeam();
-                {"\n  "}return &lt;ul&gt;{"{"}team.map(…){"}"}&lt;/ul&gt;;
-                {"\n}"}
-              </span>
-              {"\n\n"}export const Team = () =&gt; ({"\n  "}&lt;div&gt;{"\n    "}
-              <button type="button" data-lights="page" aria-describedby="say-page">&lt;h3&gt;The team&lt;/h3&gt;</button>
-              {"\n    "}
-              <button type="button" data-lights="client" aria-describedby="say-client">&lt;Search&gt;</button>
-              {"\n      "}
-              <button type="button" data-lights="server" aria-describedby="say-server">&lt;Members /&gt;</button>
-              {"\n    "}
-              <span className="lit" data-lights="client">&lt;/Search&gt;</span>
-              {"\n  "}&lt;/div&gt;{"\n"});
-            </code>
-          </pre>
-        </div>
-        <div className="pick-notes">
+        <div className="pick-app">
           <ul className="pick-key">
             <li id="say-client" data-lights="client">
               <b>Search</b> sends its code to the browser.
@@ -196,9 +174,34 @@ export default function Home({ status, files }: Props) {
             </li>
           </ul>
           <p className="more">
-            Intarsio is new in 2.0. A new app begins with it unless you say no; an app you have turns it on with one line of <code>package.json</code>.{" "}
+            Intarsio is new in 2.0. A new app is asked, and yes is one press of Enter; an app you have turns it on with one line of <code>package.json</code>.{" "}
             <a href={href("/intarsio")}>How Intarsio works</a>
           </p>
+          <Team />
+        </div>
+        <div className="pick-code">
+          <pre>
+            <code>
+              <span className="lit" data-lights="server">
+                async function <button type="button" data-lights="server" aria-describedby="say-server">Members</button>() {"{"}
+                {"\n  "}const api = useApi();
+                {"\n  "}const {"{ team }"} =
+                {"\n    "}await api("GET /api/team");
+              </span>
+              {"\n  "}return ({"\n    "}
+              <button type="button" data-lights="client" aria-describedby="say-client">&lt;Search&gt;</button>
+              {"\n      "}
+              <button type="button" data-lights="server" aria-describedby="say-server">&lt;ul&gt;{"{"}team?.map(…){"}"}&lt;/ul&gt;</button>
+              {"\n    "}
+              <span className="lit" data-lights="client">&lt;/Search&gt;</span>
+              {"\n  "});{"\n}"}
+              {"\n\n"}export const Team = () =&gt; ({"\n  "}&lt;div&gt;{"\n    "}
+              <button type="button" data-lights="page" aria-describedby="say-page">&lt;h3&gt;The team&lt;/h3&gt;</button>
+              {"\n    "}
+              <button type="button" data-lights="server" aria-describedby="say-server">&lt;Members /&gt;</button>
+              {"\n  "}&lt;/div&gt;{"\n"});
+            </code>
+          </pre>
         </div>
       </section>
 
@@ -329,7 +332,8 @@ export default function Home({ status, files }: Props) {
           </ul>
           <p>
             <span className="key">The strip along the bottom is code.</span> A first visit to each site on {HOMES_DAY}: one run, 1440 × 900, nothing in the cache, counted at load.
-            borgo's figure is this page: the line at its foot counts on in your browser, as pictures arrive.
+            borgo's
+            figure is this page: its live pieces are further down, so React waits. Scrolled to the end it is {HOME_SCROLLED.total} kB, with the pictures.
           </p>
         </div>
         <div className="slower">
@@ -344,7 +348,7 @@ export default function Home({ status, files }: Props) {
               <b>An empty page with one API call.</b> With 8 visitors at once, 2.0 serves about {EMPTY_PAGE_SLOWER}% fewer pages a second than 1.7.
             </li>
             <li>
-              <b>Code on the home page.</b> {HOMES[0]![2]} kB here, {HOMES.find((h) => h[0] === "Astro")![2]} kB at Astro. React is most of it.
+              <b>Code on the home page.</b> {HOME_SCROLLED.code} kB here once you have scrolled, {HOMES.find((h) => h[0] === "Astro")![2]} kB at Astro. React is most of it.
             </li>
           </ul>
           <p>
@@ -425,7 +429,7 @@ export default function Home({ status, files }: Props) {
             <h3>Make the app</h3>
             <Snippet id="start-1" copy />
             <p>
-              You need <Out to="https://bun.sh">Bun</Out> 1.5 and <Out to="https://go.dev">Go</Out> 1.27.5, or later.
+              You need <Out to="https://bun.sh">Bun</Out> 1.5 and <Out to="https://go.dev">Go</Out> 1.27.5, or later. It asks <code>use intarsio (Y/n)</code>: press Enter.
             </p>
           </li>
           <li>
@@ -449,8 +453,6 @@ export default function Home({ status, files }: Props) {
   );
 }
 
-// TODO API-IN-COMPONENT: once api() works in any server component, import it here
-// and drop the second argument, which today only keep() and live() give.
 // The example of the API's place: a field renamed in Go, and the page that
 // read the old name. A checkbox and :has() in style.scss, and no script.
 function Rename() {
@@ -463,8 +465,9 @@ function Rename() {
           <span className="was">Title string `json:"title"`</span>
           <span className="now">Headline string `json:"headline"`</span>
           {"\n"}
-          <span className="hljs-comment">// a kept component</span>
-          {"\n"}async ({"{ id }, { api }"}) =&gt; {"{"}
+          <span className="hljs-comment">// a component of a page</span>
+          {"\n"}async function Note({"{ id }: { id: number }"}) {"{"}
+          {"\n  "}const api = useApi();
           {"\n  "}const note = await api(
           {"\n    "}"GET /api/notes/{"{id}"}",
           {"\n    "}{"{ params: { id } }"});
