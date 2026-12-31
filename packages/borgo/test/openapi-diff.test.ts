@@ -970,10 +970,11 @@ describe("a comparison that did not finish is not an answer", () => {
   test("the work of telling schemas apart has one budget for the run", () => {
     // every property a different composition over a schema of its own: nothing to remember
     const each = (v: number): Json => doc(null, obj(Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`p${i}`, { oneOf: [obj(Object.fromEntries(Array.from({ length: 4000 }, (_, j) => [`f${i}_${j}`, str])))], maxLength: v }]))));
-    const started = process.cpuUsage();
-    const result = compareDocuments(each(1), each(2));
-    expect(worked(started)).toBeLessThan(20_000);
+    // judged by its steps, the same on every machine: seconds only say how busy this one is
+    const result = compareDocuments(each(1), each(2), { timeoutMs: 110_000 });
+    expect(result.canonSteps).toBeGreaterThanOrEqual(DIFF_LIMITS.canonTotal);
     expect(result.canonSteps).toBeLessThanOrEqual(DIFF_LIMITS.canonTotal + DIFF_LIMITS.canon);
+    expect(result.changes.at(-1)).toMatchObject({ class: "incomplete", rule: "response-too-large" });
     expect(result.complete).toBe(false);
     expect(diffReport(result.changes).ok).toBe(false);
   }, 120_000);
