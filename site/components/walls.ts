@@ -12,12 +12,12 @@ export const PLACES: Place[] = [
     title: "Pages",
     say: "A file is an address. Its components run on the server, and from one page to the next only what changed is sent.",
     first: [
-      ["Server components", doc("client-navigation", "server-pages-borgo_engine2")],
+      ["Server components", doc("client-navigation", "server-pages")],
       ["Live pieces among them", doc("client-navigation", "use-client-in-a-server-page")],
       ["Kept components, live parts", doc("kept-components")],
     ],
     more: [
-      ["From page to page by data", doc("client-navigation", "going-between-server-pages-without-a-document-borgo_navigation1")],
+      ["From page to page by data", doc("client-navigation", "going-between-server-pages-without-a-document")],
       ["Islands in Svelte, Vue and Solid", doc("adapter-islands")],
       ["Layouts and streaming", doc("pages-and-routing", "layouts")],
       ["Layouts with several holes", doc("pages-and-routing", "slots-a-layout-with-more-than-one-hole")],
