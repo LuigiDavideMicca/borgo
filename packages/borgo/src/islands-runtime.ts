@@ -42,12 +42,15 @@ export function mountIslands({ names, load }: MountIslandsOptions): AskIslands {
   let react: IslandsReact | undefined;
   let coming: Promise<void> | undefined;
   let failed = false;
+  // (asked for while a download was on its way: if that one fails there is one more, or who came near then would wait for
+  // something else to happen)
+  let again = false;
   let spoken: I18nPayload | undefined;
 
   const start = () => {
     for (const [el, row] of wanted) {
       wanted.delete(el);
-      if (left(el)) continue;
+      if (left(el, row)) continue;
       // (thrown in here it would be a rejection, and the end of the others)
       try {
         const root = react!.start(el, row, drawn.has(el));
@@ -57,13 +60,15 @@ export function mountIslands({ names, load }: MountIslandsOptions): AskIslands {
       }
     }
   };
-  // One that is out of the page: in an app that navigates by data it is found again if it comes back. In another nobody
-  // looks for it again, and it is taken over where it is: it was matched to its row while it was in the page
-  const left = (el: Element) => globalThis.__BORGO_NAVIGATION__ && !el.isConnected && met.delete(el);
+  // One that is out of the page is taken over where it is: it was matched to its row while it was in the page. In an app
+  // that navigates by data it may have gone with its page, and nobody would end it: it waits, and is taken over if it
+  // comes back, once it is on the screen
+  const left = (el: Element, row: IslandRow) => globalThis.__BORGO_NAVIGATION__ && !el.isConnected && (seen(el, "0%", () => mount(el, row)), met.delete(el));
   // a download that fails is said, once, and asked for again by the next island that wants it, or when the network is
   // back: what the server drew stays
-  const fetch = () =>
-    (coming ??= load().then(
+  const fetch = () => {
+    again = !!coming;
+    coming ??= load().then(
       (file) => {
         react = file.react;
         if (spoken) react.language(spoken);
@@ -71,17 +76,21 @@ export function mountIslands({ names, load }: MountIslandsOptions): AskIslands {
       },
       (error) => {
         coming = undefined;
-        if (failed) return;
-        failed = true;
-        addEventListener("online", () => wanted.size && void fetch());
-        reportError(new Error("borgo: the islands of this page could not be loaded: no network, or a deploy took their files (docs/deploy.md)", { cause: error }));
+        if (!failed) {
+          failed = true;
+          addEventListener("online", () => wanted.size && fetch());
+          // (a second later: Firefox and WebKit end the downloads of a page that is being left as ones that failed)
+          setTimeout(() => reportError(new Error("borgo: the islands of this page could not be loaded: no network, or a deploy took their files (docs/deploy.md)", { cause: error })), 1000);
+        }
+        if (again) fetch();
       },
-    ));
+    );
+  };
   const want = (el: Element, row: IslandRow) => {
-    if (left(el)) return;
+    if (left(el, row)) return;
     wanted.set(el, row);
     if (react) start();
-    else void fetch();
+    else fetch();
   };
   const seen = (el: Element, rootMargin: string, then: () => void) => {
     const observer = new IntersectionObserver(

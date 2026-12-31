@@ -315,6 +315,8 @@ describe("what the browser mounts", () => {
   });
 
   // what is downloaded, and when: the file with React in it is a promise of the test's
+  const afterwards: (() => void)[] = [];
+  afterEach(() => afterwards.splice(0).reverse().forEach((back) => back()));
   const waiting = (body: string) => {
     document.body.innerHTML = body;
     const seen: { margin: string; arrive: () => void }[] = [];
@@ -333,7 +335,7 @@ describe("what the browser mounts", () => {
       language: (said) => void log.push(`language ${said.lang}`),
     };
     const ask = mountIslands({ names: { Label: 1 }, load: () => (files.push(Promise.withResolvers()), files.at(-1)!.promise) });
-    (globalThis as { IntersectionObserver: unknown }).IntersectionObserver = real;
+    afterwards.push(() => ((globalThis as { IntersectionObserver: unknown }).IntersectionObserver = real));
     return { ask, log, files, seen, comes: async (n = 0) => (files[n]!.resolve({ react }), await Bun.sleep(0)) };
   };
   test("visible islands ask for nothing until one is near, and none starts before it is seen", async () => {
@@ -360,7 +362,7 @@ describe("what the browser mounts", () => {
     for (const by of ["document", "data"]) {
       if (by === "data") globalThis.__BORGO_NAVIGATION__ = true;
       try {
-        const { ask, log, comes } = waiting(ours);
+        const { ask, log, seen, comes } = waiting(ours);
         const el = document.querySelector("[data-borgo-iid]")!;
         el.remove();
         await comes();
@@ -368,9 +370,28 @@ describe("what the browser mounts", () => {
         document.body.append(el);
         ask(), ask();
         expect([by, log]).toEqual([by, ["start one"]]);
+        // ...and it is not started once more by what waited for it to come back
+        for (const one of seen) one.arrive();
+        expect([by, log]).toEqual([by, ["start one"]]);
       } finally {
         delete (globalThis as { __BORGO_NAVIGATION__?: boolean }).__BORGO_NAVIGATION__;
       }
+    }
+  });
+
+  test("one that is put back in the page of an app that navigates by data is live once it is seen, with nobody to ask", async () => {
+    globalThis.__BORGO_NAVIGATION__ = true;
+    try {
+      const { log, seen, comes } = waiting(ours);
+      const el = document.querySelector("[data-borgo-iid]")!;
+      el.remove();
+      await comes();
+      expect(log).toEqual([]);
+      document.body.append(el);
+      seen.at(-1)!.arrive();
+      expect(log).toEqual(["start one"]);
+    } finally {
+      delete (globalThis as { __BORGO_NAVIGATION__?: boolean }).__BORGO_NAVIGATION__;
     }
   });
 
@@ -396,8 +417,12 @@ describe("what the browser mounts", () => {
         files[n]!.reject(gone);
         await Bun.sleep(0);
       }
-      expect([files.length, reported.length, add.mock.calls.filter(([type]) => type === "online").length]).toEqual([2, 1, 1]);
+      expect([files.length, add.mock.calls.filter(([type]) => type === "online").length]).toEqual([2, 1]);
       add.mockRestore();
+      // (not at once: a page that is being left has its downloads ended, and nobody is to hear of it)
+      expect(reported.length).toBe(0);
+      await Bun.sleep(1_050);
+      expect(reported.length).toBe(1);
       expect(reported[0]!.message).toMatch(/^borgo: the islands of this page could not be loaded.*network.*deploy/);
       expect(reported[0]!.cause).toBe(gone);
       self.dispatchEvent(new Event("online"));
@@ -406,6 +431,23 @@ describe("what the browser mounts", () => {
       await comes(2);
       self.dispatchEvent(new Event("online"));
       expect([log, files.length]).toEqual([["start one", "start two"], 3]);
+    }));
+
+  test("one that comes near while a download is failing has it asked for once more, and nobody waits for something else to happen", () =>
+    reports(async (reported) => {
+      const { log, files, seen, comes } = waiting(far);
+      seen[1]!.arrive();
+      seen[3]!.arrive();
+      files[0]!.reject(new Error("gone"));
+      await Bun.sleep(0);
+      expect(files.length).toBe(2);
+      // (and once: a server that is down is not asked for ever)
+      files[1]!.reject(new Error("gone"));
+      await Bun.sleep(0);
+      expect(files.length).toBe(2);
+      self.dispatchEvent(new Event("online"));
+      await comes(2);
+      expect(log).toEqual(["start one", "start two"]);
     }));
 
   // (an <img name="cookie"> of the page's own, which stands in front of document.cookie, is one that throws)
