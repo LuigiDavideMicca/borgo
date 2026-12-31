@@ -317,7 +317,7 @@ The page imports it and draws it like any other component: `<CopyLink path={`/ta
 - **It needs [Intarsio](intarsio.md)**, `"borgo": { "engine": "intarsio" }` in `package.json`, which `create-borgo` writes unless you say no. Without it a `"use client"` component of a server page is markup that answers nothing.
 - **Props are what JSON can write**, and elements: no function, no `Date`.
 - **It may be given server components as `children`.** It draws them, hides them, moves them. If it has to *read* them, as a search that filters its rows does, write the rows between its tags yourself, in the component that has the data: what a component that calls a hook drew, and `useApi()` is a hook, arrives [as one closed piece](client-navigation.md#server-children-in-detail).
-- **React is most of what is sent**, about 66 kB gzipped for the first piece. One that is far down the page can [make it wait](client-navigation.md#react-only-when-a-component-is-near).
+- **React is most of what is sent**, about 66 kB for [the first piece](client-navigation.md#use-client-in-a-server-page), as it is sent. One that is far down the page can [make it wait](client-navigation.md#react-only-when-a-component-is-near).
 
 [`"use client"` in a server page](client-navigation.md#use-client-in-a-server-page) has the rest.
 
@@ -1056,7 +1056,7 @@ Choose it when
 - **a form has to be answered in place**, without a new document, and you would rather not write the call: on such a page borgo [does it for you](#form-actions);
 - **the app has not turned Intarsio on**. A page of 1.x need not be rewritten to be upgraded.
 
-Otherwise prefer a server page: what does not move costs no code, and what the loader returns is not in the page for everybody to read. For a small page the difference in weight is small, because most of it is React: 76.3 kB against 80.0 on [our test app](client-navigation.md#use-client-in-a-server-page). It grows with the page.
+Otherwise prefer a server page: what does not move costs no code, and what the loader returns is not in the page for everybody to read. For a small page the difference in weight is small, because most of it is React: 76.3 kB gzipped against 80.0 on [our test app](client-navigation.md#use-client-in-a-server-page). It grows with the page.
 
 ```tsx
 // pages/board.tsx

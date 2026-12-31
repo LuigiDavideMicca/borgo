@@ -84,7 +84,7 @@ export function ThemeToggle() {
 }
 ```
 
-React comes with it, about 66 kB. Where the toggle is the only live piece of most pages, the form alone may be the better one: it works in every browser, at the price of loading the page again.
+React comes with it, [about 66 kB](client-navigation.md#use-client-in-a-server-page) as it is sent. Where the toggle is the only live piece of most pages, the form alone may be the better one: it works in every browser, at the price of loading the page again.
 
 So it is on a page that hydrates whole, and in an [island](client-navigation.md#islands), `<Island name="ThemeToggle" />` with the component as the default export of `islands/ThemeToggle.tsx`: how an app without Intarsio does it.
 
