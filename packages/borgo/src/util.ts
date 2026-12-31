@@ -50,6 +50,7 @@ import {
   type LoaderContext,
   type Route,
   type RouteParamValues,
+  plainContext,
 } from "./router";
 
 // length compared first, then constant-time on the bytes
@@ -2177,7 +2178,7 @@ export function routeLoaders(wiring: {
       ...placeFact(site),
       ...(wiring.permissionsFor ?? nobodysPermissions)(req),
     };
-    if (!shared) return ctx;
+    if (!shared) return plainContext(ctx);
     const read = wiring.sharedRead?.(req);
     const noted = (name: "session" | "locals", told: () => void) => {
       const value = ctx[name];

@@ -1088,7 +1088,10 @@ export async function serve({
       }
     };
     const client = requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render), ...(watched ? keeping!.asFill : {}) }, req.headers.get("cookie"), heard, apiRetries, answered, {
-      page: pageAddress(req, Boolean(render)),
+      // (read where an answer set a cookie, which few do)
+      get page() {
+        return pageAddress(req, Boolean(render));
+      },
       // counted as it leaves and again when it is over: one that was given up
       // on may have been carried out
       sent: (method, url) => (askedBy(req, `${method} ${url.pathname}`), !scope || method === "GET" || method === "HEAD" ? undefined : scope.sending()),
