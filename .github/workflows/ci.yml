@@ -691,6 +691,11 @@ jobs:
         run: |
           go vet ./...
           go test -race -timeout 30m -count=1 ./...
+      # how long a job waits while a long chain is cancelled is held to a
+      # second here: the race detector slows each statement some thirty times
+      - name: the queue goes on during a long cascade, at full speed
+        working-directory: dbtest
+        run: go test -count=5 -run TestALongCascadeDoesNotHoldUpTheQueue .
 
   # package storage against a bucket, and borgo.Uploads through one: only an
   # S3 server can say whether the signatures, the listing and the addresses

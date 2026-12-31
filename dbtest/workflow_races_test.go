@@ -504,22 +504,38 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 			t.Fatal(err)
 		}
 		start(t, q)
-		db.Exec(b.q(`update borgo_jobs set state = 'ready', claim = null, locked_until = null where id = $1`), head)
+		// ready, and due in an hour: due now, the queue at times had claimed it
+		// before the Cancel below, which then has nothing to cancel
+		db.Exec(b.q(`update borgo_jobs set state = 'ready', claim = null, locked_until = null, run_at = `+b.ago(-time.Hour)+` where id = $1`), head)
 		t0 := time.Now()
 		if done, err := q.Cancel(ctx, head); !done || err != nil {
 			t.Fatal(done, err)
 		}
-		if took := time.Since(t0); took > 2*time.Second {
+		// a second down the chain and the settle it is at; under the race
+		// detector that one alone was seen to take most of another
+		atMost := 2 * time.Second
+		if raceOn {
+			atMost = 10 * time.Second
+		}
+		if took := time.Since(t0); took > atMost {
 			t.Fatalf("Cancel of the head of a chain of %d returned after %v", n, took)
 		}
-		// while the cascade goes on, a job of another kind is run as at any other time
+		// while the cascade goes on, a job of another kind is run as at any other
+		// time. On SQLite it takes its turn at the file between two settles:
+		// 237 ms was the longest of 1,600 waits measured. The race detector makes
+		// a settle some thirty times slower, and the turn as much rarer: what is
+		// held to there is that the job is run, and long before the chain is over
+		patience := time.Second
+		if raceOn {
+			patience = 10 * time.Second
+		}
 		for i := 0; i < 5 && count(db, "state = 'dead'") < n-1; i++ {
 			before := others.Load()
 			t1 := time.Now()
 			q.Enqueue(ctx, db, "other", strconv.Itoa(i), "")
 			for others.Load() == before {
-				if time.Since(t1) > time.Second {
-					t.Fatalf("a job of another kind waited more than a second during the cascade (%d dead of %d)", count(db, "state = 'dead'"), n-1)
+				if time.Since(t1) > patience {
+					t.Fatalf("a job of another kind waited more than %v during the cascade (%d dead of %d)", patience, count(db, "state = 'dead'"), n-1)
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
