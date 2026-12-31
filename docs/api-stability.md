@@ -189,7 +189,7 @@ What the sections above add up to, said once:
 - **Fixes land on the latest minor of the current major.** A bug fix or a security fix is a patch release of it. Earlier minors are not patched separately, and do not need to be: moving to the latest minor is the non-breaking upgrade the first point promises, and [upgrading](upgrading.md) lists what each one can change.
 - **The previous major is not patched once the new one is out**, except for a security fix during the time the upgrade guide gives for moving, which it states in its first lines. The way forward from 1.x is 2.0, by [its guide](upgrading.md).
 - **The four artifacts are supported at one version**, as [above](#one-version-number-four-artifacts): a mix of versions is not a configuration that fixes are made for.
-- **Versions before 0.30 are not supported**; an app on one reaches a supported version through [0.30's guide](migration-0.30.md).
+- **Versions before 1.0 are not supported.**
 
 This page makes no promise measured in time — no support window, no release schedule. The promises are about what a version number means.
 

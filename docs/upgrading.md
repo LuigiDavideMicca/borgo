@@ -2,7 +2,7 @@
 
 What this covers: every release that can change what an app or a deployment does, newest first, with what to check for each. A release that only adds things is not listed; the [changelog](../packages/borgo/CHANGELOG.md) has those. Read from the version you run up to the one you are installing.
 
-Before 1.0 a minor version could break an app, and each breaking change is listed here with its fix. From 1.0 on, [API stability](api-stability.md) says what a minor version may not do.
+[API stability](api-stability.md) says what a minor version may not do.
 
 The four artifacts — the Go module, `borgo-framework`, `create-borgo` and `borgogen` — carry one version and are upgraded together:
 
@@ -1064,11 +1064,3 @@ A project scaffolded before 1.0 keeps its own `Dockerfile`, which copies a fixed
 - [ ] `BORGO_TRUSTED_PROXIES` names your proxy if it is not on loopback or a private range
 - [ ] `BORGO_MAX_SOCKETS` / `BORGO_MAX_STREAMS` raised if you hold more than 10 000 of either
 - [ ] no part of the host needs plain HTTP, now that HSTS is sent
-
-## 0.30
-
-The topology changed: the Go binary answers the public port and the Bun process renders behind it. An app's code is untouched; a deployment has five places to check. The release has [a guide of its own](migration-0.30.md).
-
-## Before 0.30
-
-Versions before 0.30 are not supported and have no upgrade path other than through 0.30: follow [its guide](migration-0.30.md) first, then this page.

@@ -172,7 +172,7 @@ func retiredPushEnv() error {
 	if len(set) == 1 {
 		verb = "is"
 	}
-	return fmt.Errorf("borgo: %s %s retired in 0.30: borgo.Push publishes inside this process, and the relay answers /ws on the public port - there is no key to share and nothing to post to. Unset %s (docs/migration-0.30.md)",
+	return fmt.Errorf("borgo: %s %s retired in 0.30: borgo.Push publishes inside this process, and the relay answers /ws on the public port - there is no key to share and nothing to post to. Unset %s (docs/deploy.md)",
 		strings.Join(set, ", "), verb, strings.Join(set, ", "))
 }
 

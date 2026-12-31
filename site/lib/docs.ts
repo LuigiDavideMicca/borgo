@@ -16,7 +16,6 @@ const SAY: Record<string, string> = {
   performance: "Where the speed comes from, and how it was measured.",
   "api-stability": "What a version number promises.",
   upgrading: "What can change for your app, release by release.",
-  "migration-0.30": "For an app older than 0.30.",
 };
 
 // The documentation as this site lays it out: what to read first, in order;
@@ -56,7 +55,7 @@ const SECTIONS: Section[] = [
   {
     name: "Look up",
     say: "Names, settings, messages and versions.",
-    groups: [{ name: "Look up", slugs: ["api-reference", "environment", "errors", "faq-and-troubleshooting", "performance", "api-stability", "upgrading", "migration-0.30"] }],
+    groups: [{ name: "Look up", slugs: ["api-reference", "environment", "errors", "faq-and-troubleshooting", "performance", "api-stability", "upgrading"] }],
   },
 ];
 

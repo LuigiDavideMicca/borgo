@@ -988,7 +988,7 @@ A source map is the app's source. Left beside the chunks it would be served to a
 
 ## Where the push key went
 
-Through 0.2x `borgo.Push` was a request from the Go process to the front server, and `BORGO_PUSH_KEY` authenticated it across hosts, with a page of rules about cleartext. Since 0.30 the relay is in the Go process and a push is a call: there is no request, no key, and nothing for a key to protect. `BORGO_PUSH_KEY` and `BORGO_PUSH_INSECURE` refuse the boot by name if still set, so a deployment carried over with them cannot run on a rule that no longer exists. `FRONT_URL` is no longer borgo's: nothing reads it. The [migration page](migration-0.30.md#realtime-moved-into-the-go-process) has the checklist.
+Through 0.2x `borgo.Push` was a request from the Go process to the front server, and `BORGO_PUSH_KEY` authenticated it across hosts, with a page of rules about cleartext. Since 0.30 the relay is in the Go process and a push is a call: there is no request, no key, and nothing for a key to protect. `BORGO_PUSH_KEY` and `BORGO_PUSH_INSECURE` refuse the boot by name if still set, so a deployment carried over with them cannot run on a rule that no longer exists. `FRONT_URL` is no longer borgo's: nothing reads it.
 
 ## Environment reference
 
