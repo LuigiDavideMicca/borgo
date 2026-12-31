@@ -20,6 +20,7 @@ const FILES: Record<string, string> = {
   "client.config.ts": 'import { defineClient } from "borgo-framework";\nimport { vue } from "borgo-framework/adapters/vue";\nexport const client = defineClient({ adapters: [vue()] });\n',
   "islands/InVue.vue": '<script setup>\nimport { ref } from "vue";\nconst n = ref(0);\n</script>\n<template><button id="vue" @click="n++">vue {{ n }}</button></template>\n',
   "islands/Isle.tsx": 'import { useState } from "react";\nexport default function Isle() { const [n, set] = useState(0); return <button id="isle" onClick={() => set(n + 1)}>isle {n}</button>; }\n',
+  "islands/Typed.tsx": 'import { useState } from "react";\nexport default function Typed() { const [n, set] = useState(0); return <><input id="typed" onInput={() => set((n) => n + 1)} /><b id="times">{n}</b></>; }\n',
   "components/Count.tsx": client(
     "export function Count({ text }: { text: string }) { const [n, set] = useState(0); const id = useId(); return <p><button id={text} data-id={id} onClick={() => set(n + 1)}>{text} {n}</button></p>; }",
   ),
@@ -79,7 +80,7 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/fold.tsx": page(`<h1>fold</h1>${gap()}<Fold><section><p dangerouslySetInnerHTML={{ __html: "<i>raw</i>" }} /><Count text="inner" /></section><Fold id="deep"><p>text</p><Count text="deepest" /><Fold id="last"><Count text="end" /></Fold></Fold></Fold>`).replace("\nimport { Fields", '\nimport { Fold } from "../components/Fold";\nimport { Fields'),
   "pages/tree.tsx": page(`<h1>tree</h1>${gap()}<Provide><Read /><Under /><Count text="in" /></Provide>`).replace("\nimport { Fields", '\nimport { Provide, Read, Under } from "../components/Theme";\nimport { Fields'),
   "pages/bare.tsx": page(`<h1>bare</h1>${gap()}<div id="holds"><Bare /></div>`).replace("\nimport { Fields", '\nimport { Bare } from "../components/Bare";\nimport { Fields'),
-  "pages/slow.tsx": page(`<h1>slow</h1>${gap()}<Slow />`).replace("\nimport { Fields", '\nimport { Slow } from "../components/Slow";\nimport { Fields'),
+  "pages/slow.tsx": page(`<h1>slow</h1><Island name="Typed" />${gap()}<Slow />`).replace("\nimport { Fields", '\nimport { Slow } from "../components/Slow";\nimport { Fields'),
   "pages/banner.tsx": page(`<h1>banner</h1>${gap()}<div><Banner /></div>`).replace("\nimport { Fields", '\nimport { Banner } from "../components/Banner";\nimport { Fields'),
   "pages/styled.tsx": page(`<h1>styled</h1>${gap()}<div><div style={{ display: "contents" }}><Styled /></div>.</div>`).replace("\nimport { Fields", '\nimport { Styled } from "../components/Styled";\nimport { Fields'),
   "pages/many.tsx": page(`<h1>many</h1><Many />`).replace("\nimport { Fields", '\nimport { Many } from "../components/Many";\nimport { Fields'),
@@ -364,6 +365,17 @@ test.describe("a build", () => {
     } finally {
       await (there as Browser).close();
     }
+  });
+
+  test("a letter typed in an island that is live, while the page around it is taken over, is heard once", async ({ page }) => {
+    await page.route(/\/assets\/b-slow-/, async (route) => (await new Promise((done) => setTimeout(done, 700)), route.continue()));
+    await page.goto(`${bases.intarsio}/slow`);
+    await expect.poll(() => isLive(page, "typed")).toBe(true);
+    await page.locator("#typed").focus();
+    await page.keyboard.type("abcdefghijklmnopqrstuvwxyz0123456789", { delay: 30 });
+    await expect.poll(() => isLive(page, "slow")).toBe(true);
+    await page.waitForTimeout(200);
+    await expect(page.locator("#times")).toHaveText("36");
   });
 
   test("a component without a box - hidden until its effect, a <style>, one in an element that has none - is near where what holds it is", async ({ page }) => {
