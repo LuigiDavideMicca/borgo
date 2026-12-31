@@ -228,7 +228,7 @@ export function pwaInit(force = false, dir = "."): number {
 
   if (!byHand) {
     console.log(`
-  ${c.bold("one edit left")}, in a page or layout that hydrates:
+  ${c.bold("one edit left")}, in a component that begins with "use client" and the layout draws, or in a page that hydrates:
      ${c.terracotta('import { registerServiceWorker, useLaunch } from "borgo-framework";')}
      ${c.terracotta("useLaunch();")}
      ${c.terracotta("useEffect(() => registerServiceWorker(), []);")}
@@ -245,7 +245,7 @@ export function pwaInit(force = false, dir = "."): number {
   ${c.dim("1.")} in ${c.bold("index.html")}, inside <head>:
      ${c.terracotta('<link rel="manifest" href="/manifest.webmanifest" />')}
 
-  ${c.dim("2.")} in a page or layout that hydrates:
+  ${c.dim("2.")} in a component that begins with "use client" and the layout draws, or in a page that hydrates:
      ${c.terracotta('import { registerServiceWorker } from "borgo-framework";')}
      ${c.terracotta("useEffect(() => registerServiceWorker(), []);")}
 

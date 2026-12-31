@@ -14,7 +14,7 @@ import { API_RETRIES } from "./api";
 import { reactContexts } from "./react-contexts";
 import { RequestStore, drawnByReact, lost } from "./request-store";
 import { permissionsOf } from "./given-permissions";
-import { openApi, pageApis } from "./api-context";
+import { isLeftOut, openApi, pageApis } from "./api-context";
 import { withPermissions } from "./permission-context";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
@@ -982,6 +982,8 @@ export async function serve({
   // a page whose loader was answered by an api route that asked, in an app
   // that asks in go alone and is followed by nothing here
   const heardAsked = new WeakSet<Request>();
+  // the request a card's loader runs on, made for it with nothing of who asked, and the one of the card it is drawn for
+  const drawnFor = new WeakMap<Request, Request>();
   // the copy for everybody that is being drawn, in an app that has such pages
   let copies: RequestStore<Request> | null = null;
   const heldSaid = new Set<string>();
@@ -989,7 +991,7 @@ export async function serve({
   // a copy is drawn: what it answers is that visitor's, so nobody keeps the copy
   const askedBy = (own: Request, call: string) => {
     const copy = copies?.here();
-    if (!copy || copy === own) return;
+    if (!copy || copy === (drawnFor.get(own) ?? own)) return;
     heardAsked.add(copy);
     const at = new URL(copy.url).pathname;
     if (heldSaid.has(at) || heldSaid.size > 2_048) return;
@@ -1032,7 +1034,7 @@ export async function serve({
       // asked by another request than the one it is about: that one's answer may be made of it
       if (running && running !== scope) running.heard();
       if (route && route !== req) heardAsked.add(route);
-      const its = (scope ??= (heardAsked.add(req), scopeOf(req)));
+      const its = (scope ??= (heardAsked.add(drawnFor.get(req) ?? req), scopeOf(req)));
       return run ? { ...its, ask: (action, resources) => run(() => its.ask(action, resources)) } : its;
     });
   };
@@ -1081,7 +1083,7 @@ export async function serve({
       }
       if (res.headers.has(PRIVATE_RENDER_HEADER)) {
         scope?.heard();
-        heardAsked.add(req);
+        heardAsked.add(drawnFor.get(req) ?? req);
         if (req.headers.get(STRICT_RENDER_HEADER) === "1") console.error(`  ${c.red(g.err)} ${new URL(req.url).pathname}: ${method} ${new URL(res.url || api).pathname}, which it calls, asks for a permission`);
       }
     };
@@ -1364,10 +1366,11 @@ export async function serve({
           if (isHangUp(req, error)) return;
           scope?.broke(error);
           // that one is in the log already, with its reason
-          if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
+          const leftOut = isLeftOut(error, req);
+          if (!isUndecided(error) && !leftOut) (renderOptions.onError ?? console.error)(error);
           if (!failed) return;
           failed.errored = true;
-          reportServerError(error, { request: req });
+          if (!leftOut) reportServerError(error, { request: req });
         },
         ...(shared && keeping?.watches && route.module.hydrate === false ? { ending: keeping.ending } : {}),
         renderToStream: async (element, init) => {
@@ -1729,13 +1732,15 @@ export async function serve({
     if (cards.any) {
       const siteId = siteEntryFrom(req)?.id;
       const card = await answerCard(req, new URL(pathname + url.search, url), cardsFor(req), {
-        runLoader: (asked, route, params) => runLoader(asked, route, params, () => {}),
+        runLoader: (asked, route, params) => (drawnFor.set(asked, req), runLoader(asked, route, params, () => {})),
         contextFor: (asked, route, params) => cardContext(i18nFor(asked, route, params), siteFor(asked)),
         ...(tenanted ? { headers: { [TENANT_HEADER]: req.headers.get(TENANT_HEADER)! } } : siteId ? { headers: { [SITE_HEADER]: siteId } } : {}),
         root: process.cwd(),
         publicDir: "public",
         warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
       });
+      // (drawn for one visitor, since the front keeps none: no cache on the way may either)
+      if (card && render && req.headers.get(SHARED_RENDER_HEADER) !== "1") card.headers.set("Cache-Control", "private, no-store");
       if (card) return card;
     }
 
@@ -2138,7 +2143,7 @@ export async function serve({
         if (req.signal.aborted) {
           response = new Response(null, { status: 499 });
         } else {
-          if (!isUndecided(error)) {
+          if (!isUndecided(error) && !isLeftOut(error, req)) {
             console.error(error);
             reportServerError(error, { request: req });
           }

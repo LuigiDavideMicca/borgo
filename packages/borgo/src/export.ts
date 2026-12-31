@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
-import { askedInExport } from "./api-context";
+import { askedInExport, LeftOut } from "./api-context";
 import { TENANTS_FILE } from "./tenants-server";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
@@ -821,7 +821,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       const path = decode(at);
       if (!prerendered.has(path)) {
         asks.add(path);
-        throw new Error(`the page ${ASKS}`);
+        throw new LeftOut(`the page ${ASKS}`, at);
       }
       if (!(await startApi())) throw new Error("the api of the app did not start");
     });
