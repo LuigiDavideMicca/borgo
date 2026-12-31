@@ -33,7 +33,7 @@ func TestCreateAnswersWhatWasMade(t *testing.T) {
 }
 ```
 
-| | |
+| Helper | What it does |
 | --- | --- |
 | `Request(t, "METHOD /path", body)` | A request for that path. A body that is not `nil` is sent as JSON with the `Content-Type` `borgo.Bind` asks for; with `nil` there is neither, and `Bind` answers 415 as it does to a browser that sends none. |
 | `As(r, session)` | The request made by whoever `session` describes: `borgo.GetSession` in the handler reads it. It is [`borgo.WithSession`](auth-and-sessions.md#a-session-that-did-not-come-in-a-cookie): no cookie, no `SESSION_SECRET`, and `CheckSession` is not asked. |
