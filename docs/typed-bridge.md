@@ -677,9 +677,13 @@ The same analysis types [WebSocket events](realtime.md#typed-events) from `borgo
 New in 2.0. A component of a page that exports `hydrate = false` runs on the server alone, and can ask for what it draws where it draws it. `useApi()` gives it the client the page's loader has:
 
 ```tsx
-import { useApi } from "borgo-framework";
+// pages/tasks/[id].tsx
+import { useApi, type LoaderContext } from "borgo-framework";
 
 export const hydrate = false;
+
+// a page is given what its loader returns, and nothing else
+export const loader = ({ params }: LoaderContext) => ({ id: params.id });
 
 async function Task({ id }: { id: string }) {
   const api = useApi();
@@ -687,8 +691,8 @@ async function Task({ id }: { id: string }) {
   return <h1>{task.title}</h1>;
 }
 
-export default function Page({ params }: { params: { id: string } }) {
-  return <Task id={params.id} />;
+export default function Page({ id }: { id: string }) {
+  return <Task id={id} />;
 }
 ```
 
@@ -696,10 +700,27 @@ It is that client itself, not one like it: the visitor's session, the tenant and
 
 - **Call it at the top of the component, before the first `await`**, as any hook, and keep what it returns. After an `await`, nobody can say for certain whose page goes on: a query of a library may be settled by another visitor's request. So it throws there. What it returned before is that visitor's wherever it is called. The imported `api` has no such moment, which is why it goes on throwing on the server.
 - **It reads**: `GET` and `HEAD`. A page may be drawn more than once, so anything else is refused, by the types and when it runs. Write in an action or a loader.
-- **Asked twice in a page, it is two calls.** Wrap the question in [`cache()`](client-navigation.md#server-pages-borgo_engine2) to make it one, and give it the client: `const loadTask = cache((api: ApiReader, id: string) => api("GET /api/tasks/{id}", { params: { id } }))`, then `loadTask(useApi(), id)` in each component. Every component of a page is given the same client, so it is the same question. `cache()` works where [Intarsio](intarsio.md) draws the page, and calls through elsewhere.
+- **Asked twice in a page, it is two calls.** Wrap the question in [`cache()`](client-navigation.md#server-pages-borgo_engine2) to make it one, and give it the client, as below. Every component of a page is given the same client, so it is the same question. `cache()` works where [Intarsio](intarsio.md) draws the page, and calls through elsewhere: with `react-dom`, and on the first pages after a start, while Intarsio is being loaded.
 - **It is for its page, and ends with it.** Once the page has been drawn, or its visitor has left, it refuses ([`BORGO_E4217`](errors.md#borgo_e4217)). While the page is still being drawn it answers as that page's visitor to whoever calls it, as the `api` of a loader does. So do not put it in a variable of a module, where the request of another visitor could find it.
 - **Not where the browser draws too**: a page that hydrates, a client component, an island. It throws there, on the server and in the browser. A server component given to a client component as its child may ask.
 - **A cookie your api sets reaches the browser**, unless the component stands under `<Suspense>` and the headers have left: then [the log says it](errors.md#borgo_e4218).
+
+```tsx
+import { useApi, type ApiReader } from "borgo-framework";
+import { cache } from "borgo-framework/cache";
+
+const loadTask = cache((api: ApiReader, id: string) => api("GET /api/tasks/{id}", { params: { id } }));
+
+export async function Title({ id }: { id: string }) {
+  const { task } = await loadTask(useApi(), id);
+  return <h1>{task.title}</h1>;
+}
+
+export async function Crumb({ id }: { id: string }) {
+  const { task } = await loadTask(useApi(), id);
+  return <nav>Tasks / {task.title}</nav>;
+}
+```
 
 An error it throws is an `ApiError` as in a loader: let it go, and the page ends in the error page, or in the nearest `<Suspense>`. What a page cannot be drawn without, and what decides who may see it, still belongs in the `loader` and the `guard`, which run before the first byte.
 
