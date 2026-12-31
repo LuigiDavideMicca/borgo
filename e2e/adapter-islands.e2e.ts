@@ -248,7 +248,11 @@ test("in a kept component: the copy is one, and each page's are its own", async 
   // the renderer is loaded by the first server page
   await expect(async () => expect(await get()).toContain("data-borgo-key")).toPass();
   const times = async () => [...(await get()).matchAll(/data-times="(\d+)"/g)].map((m) => m[1]);
-  await times();
+  // (until then react-dom/server draws it, which keeps nothing: each of the two has a time of its own)
+  await expect(async () => {
+    const [first, second] = await times();
+    expect(first).toBe(second);
+  }).toPass();
   const [one, two] = await times();
   expect(one).toBe(two);
   expect(await times()).toEqual([one, one]);
