@@ -8,7 +8,7 @@ import { BuildingOf, HOUSES, LastHill, LIVE, Plan, Scene } from "@/components/Sc
 import { Snippet } from "@/components/Snippet";
 import { Team } from "@/components/Team";
 import { PLACES } from "@/components/walls";
-import { EMPTY_PAGE_SLOWER, ENGINE, HOME_SCROLLED, HOMES, HOMES_DAY } from "@/lib/figures";
+import { EMPTY_PAGE_SLOWER, ENGINE, homeOf, HOMES, HOMES_DAY } from "@/lib/figures";
 import { version } from "@/lib/version";
 import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SPONSOR, doc, seo } from "@/lib/site";
 
@@ -16,6 +16,11 @@ import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, P
 // finished, and code for the pieces that move alone. There are four of them,
 // three "use client" components and the form of the colours, and the village at
 // the top has one yellow house for each (LIVE, in components/Scene.tsx).
+// the second figure is beside every bar or beside none: a comparison has the
+// same columns for everybody
+const ALL_SCROLLED = HOMES.every((home) => home.scrolled);
+const OURS = homeOf("borgo").scrolled!;
+
 export const hydrate = false;
 // drawn once and shared for half a minute: the figures under "Follow a
 // request" are a few seconds old on arrival, and the component brings them up to the second
@@ -320,20 +325,23 @@ export default function Home({ status, files }: Props) {
         <div className="weights">
           <h3>What a home page weighs, in kB</h3>
           <ul className="beams">
-            {HOMES.map(([name, total, code]) => (
+            {HOMES.map(({ name, load, scrolled }) => (
               <li key={name} data-own={name === "borgo" ? "" : undefined}>
                 <span>{name}</span>
-                <b style={{ width: share(total, Math.max(...HOMES.map((h) => h[1]))) }}>
-                  <i style={{ width: share(code, total) }} />
-                  <em>{fmt(total)}</em>
+                <b style={{ width: share(load.total, Math.max(...HOMES.map((home) => home.load.total))) }}>
+                  <i style={{ width: share(load.code, load.total) }} />
+                  <em>
+                    {fmt(load.total)}
+                    {ALL_SCROLLED && <small>{fmt(scrolled!.total)}</small>}
+                  </em>
                 </b>
               </li>
             ))}
           </ul>
           <p>
-            <span className="key">The strip along the bottom is code.</span> A first visit to each site on {HOMES_DAY}: one run, 1440 × 900, nothing in the cache, counted at load.
+            <span className="key">The strip along the bottom is code.</span> A first visit to each site on {HOMES_DAY}: one run, 1440 × 900, nothing in the cache, counted at load{ALL_SCROLLED && "; the figure under it is the same visit scrolled to the end"}.
             borgo's
-            figure is this page, a day later: its live pieces are further down, so React waits. Scrolled to the end it is about {HOME_SCROLLED.total} kB, with the pictures.
+            figure is this page, a day later: its live pieces are further down, so React waits. {!ALL_SCROLLED && `Scrolled to the end it is about ${OURS.total} kB, with the pictures.`}
           </p>
         </div>
         <div className="slower">
@@ -348,7 +356,7 @@ export default function Home({ status, files }: Props) {
               <b>An empty page with one API call.</b> With 8 visitors at once, 2.0 serves about {EMPTY_PAGE_SLOWER}% fewer pages a second than 1.7.
             </li>
             <li>
-              <b>Code on the home page.</b> About {HOME_SCROLLED.code} kB here once you have scrolled, {HOMES.find((h) => h[0] === "Astro")![2]} kB at Astro. React is most of it.
+              <b>Code on the home page.</b> About {OURS.code} kB here once you have scrolled, {homeOf("Astro").load.code} kB at Astro. React is most of it.
             </li>
           </ul>
           <p>

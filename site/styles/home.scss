@@ -949,6 +949,15 @@
   left: calc(100% + 8px);
   color: var(--ink);
 }
+// the second figure of a site, when all have one, stands under the first
+.weights .beams em {
+  line-height: 1.1;
+}
+.weights .beams small {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+}
 .engine .beams li + li {
   margin-top: 14px;
 }
@@ -1231,14 +1240,31 @@
     display: none;
   }
   .home > .hero {
-    --words: 392px;
-    --under: 70px;
+    --words: 450px;
+    --under: 22px;
     --tag: 1.75;
     height: clamp(740px, 100svh, 820px);
     padding-top: calc(var(--nav-h) + 14px);
   }
   .hero h1 {
     font-size: clamp(38px, 10.6vw, 50px);
+  }
+  // both buttons on one row, on the sky: nothing drawn is under either
+  .hero .go .btn,
+  .joints {
+    height: 50px;
+    min-height: 50px;
+    padding: 0 1.15rem;
+    font-size: 1rem;
+    white-space: nowrap;
+  }
+  .joints {
+    position: relative;
+    right: auto;
+    bottom: auto;
+    display: flex;
+    width: fit-content;
+    margin: -50px 0 0 auto;
   }
   .hero-say > p {
     font-size: 17px;
