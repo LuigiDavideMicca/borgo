@@ -1808,6 +1808,7 @@ func (i *isr) renderFor(key string, meta *flightMeta, background bool, anon *htt
 	// a turn in the queue of every client that waits, those that join meanwhile
 	// too; the first to come is used, and the others are given up
 	asked := map[string]*placeAsk{}
+	wake := make(chan struct{}, 1)
 	defer func() {
 		for _, a := range asked {
 			a.drop()
@@ -1818,7 +1819,7 @@ func (i *isr) renderFor(key string, meta *flightMeta, background bool, anon *htt
 		defer i.mu.Unlock()
 		for client := range meta.clients {
 			if asked[client] == nil {
-				asked[client] = i.share.ask(client)
+				asked[client] = i.share.ask(client, wake)
 			}
 			if asked[client].has() {
 				meta.placed, meta.clients = true, nil
@@ -1841,13 +1842,18 @@ func (i *isr) renderFor(key string, meta *flightMeta, background bool, anon *htt
 		}
 		return false, true
 	}
-	for began := time.Now(); ; time.Sleep(shareLook) {
+	for began := time.Now(); ; {
 		placed, over := take(time.Since(began) >= shareWait)
 		if placed {
 			return i.render(anon) // its place goes back with asked, above
 		}
 		if over {
 			return 0, nil, "", errRendersBusy
+		}
+		// (woken by the place itself: it is taken from then on, and stands idle until the copy is drawn)
+		select {
+		case <-wake:
+		case <-time.After(shareLook):
 		}
 	}
 }

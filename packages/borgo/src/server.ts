@@ -1000,8 +1000,9 @@ export async function serve({
   };
   const asOneRequest = (answersAny: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
     // (React is followed from the first copy on: one resumed by another visitor's request would else be drawn as that one)
-    if (!copies && render && req.headers.get(SHARED_RENDER_HEADER) === "1") contexts.follow();
-    const answers = render && req.headers.get(SHARED_RENDER_HEADER) === "1" ? (req: Request) => (copies ??= new RequestStore<Request>()).run(req, answersAny, req) : answersAny;
+    const shared = render && req.headers.get(SHARED_RENDER_HEADER) === "1";
+    if (!copies && shared) contexts.follow();
+    const answers = shared ? (req: Request) => (copies ??= new RequestStore<Request>()).run(req, answersAny, req) : answersAny;
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
       askers = new RequestStore<PermissionScope>();
       contexts.follow(true);
@@ -1379,7 +1380,8 @@ export async function serve({
         renderToStream: async (element, init) => {
           // (never of an action's answer, nor of a copy somebody keeps)
           const compares = req.method === "GET" && !shared ? second : null;
-          const drawnTwice: Omit<SecondPage, "hydrated" | "ours" | "react"> = { file: `pages/${route.file}`, at: route === notFound ? "404" : route === serverError ? "500" : routes.indexOf(route), params, status, ...(extraProps ? { extra: extraProps } : {}), req, scope: () => scopes.get(req) };
+          // (a development server's, that compares: it looks the page up in the whole table)
+          const drawnTwice = (): Omit<SecondPage, "hydrated" | "ours" | "react"> => ({ file: `pages/${route.file}`, at: route === notFound ? "404" : route === serverError ? "500" : routes.indexOf(route), params, status, ...(extraProps ? { extra: extraProps } : {}), req, scope: () => scopes.get(req) });
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {
@@ -1445,7 +1447,7 @@ export async function serve({
             const { Island } = await import("./index");
             return pageStream((await compares.page(
               {
-                ...drawnTwice,
+                ...drawnTwice(),
                 hydrated: false,
                 ours: () => drawnWhole(renderPageStream, element, { ...init, ...(layers ? { layers: { ...layers, ...unsaid?.([]) } } : {}) }),
                 react: async (signal) => {
@@ -1467,7 +1469,7 @@ export async function serve({
           if (!compares) return pageStream(await draw(), pathNeedles, rendered(route.file));
           return pageStream((await compares.page(
             {
-              ...drawnTwice,
+              ...drawnTwice(),
               hydrated: true,
               ours: () => drawnWhole(renderPageStream, element, init),
               react: async (signal) => {
@@ -2100,11 +2102,8 @@ export async function serve({
         if (!(await lets)) return secure(new Response("the server is rendering as many pages as it can; retry in a moment\n", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "Retry-After": "1" } }));
         if (req.signal.aborted) return new Response(null, { status: 499 });
       }
-      const visit = client === null ? null : new Visit(visits!, client);
-      if (visit) {
-        visitOf.set(req, visit);
-        req.signal.addEventListener("abort", () => visit.leaves(), { once: true });
-      }
+      const visit = client === null ? null : new Visit(visits!, client, () => req.signal.aborted);
+      if (visit) visitOf.set(req, visit);
       let response: Response;
       // what an action wrote before the page it ends in could not be drawn
       let written: string[] = [];

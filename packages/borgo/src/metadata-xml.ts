@@ -35,7 +35,9 @@ const utf8 = new TextEncoder();
 // A path as a browser's address bar would send it: what is already a valid
 // escape is kept, every other byte outside the path's own characters is
 // escaped. /café and /caf%C3%A9 come out the same
+const ALL_SAFE = /^[A-Za-z0-9\-._~!$&'()*+,;=:@/]*$/;
 export function encodePath(path: string): string {
+  if (ALL_SAFE.test(path)) return path;
   let out = "";
   const chars = [...path];
   for (let i = 0; i < chars.length; i++) {

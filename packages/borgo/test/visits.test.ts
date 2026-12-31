@@ -9,8 +9,13 @@ describe("what those who left still have running", () => {
     expect([1, 2, 3, 4, 8, 10, 11, 12, 13, 16, 64, 512].map(shareOf)).toEqual([1, 1, 2, 3, 7, 9, 10, 11, 12, 12, 24, 136]);
   });
 
+  // (as the server has it: whether its visitor is gone is read off the request)
+  const there = (visits: Visits, client: string) => {
+    const at = { gone: false };
+    return Object.assign(new Visit(visits, client, () => at.gone), { leaves: () => void (at.gone = true) });
+  };
   const gone = (visits: Visits, client: string) => {
-    const visit = new Visit(visits, client);
+    const visit = there(visits, client);
     visit.leaves();
     return visit;
   };
@@ -18,7 +23,7 @@ describe("what those who left still have running", () => {
 
   test("a request is nothing until its visitor leaves, and then until its answer and every call are over", () => {
     const visits = new Visits(4);
-    const visit = new Visit(visits, "ada");
+    const visit = there(visits, "ada");
     visit.begun();
     expect(visits.state).toEqual(nobody);
     visit.leaves();
@@ -36,10 +41,10 @@ describe("what those who left still have running", () => {
 
   test("one that is over when they leave leaves nothing, and what an answered one left is not counted", () => {
     const visits = new Visits(2);
-    const over = new Visit(visits, "ada");
+    const over = there(visits, "ada");
     over.ended();
     over.leaves();
-    const answered = new Visit(visits, "ada");
+    const answered = there(visits, "ada");
     answered.begun();
     answered.ended();
     expect([visits.state, visits.lets("ada")]).toEqual([nobody, true]);
@@ -55,6 +60,26 @@ describe("what those who left still have running", () => {
     expect([await settledNow(next), await settledNow(after), visits.state.waiting]).toEqual(["waits", "waits", 2]);
     mine[0]!.ended();
     expect([await next, await after, visits.state.waiting]).toEqual([true, true, 0]);
+  });
+
+  test("those who are still there are no reason to wait, however many; who leaves while another waits is counted", async () => {
+    const visits = new Visits(4);
+    const mine = Array.from({ length: 9 }, () => there(visits, "ada"));
+    expect(visits.lets("ada")).toBe(true);
+    for (const one of mine.slice(0, 3)) one.leaves();
+    const next = visits.lets("ada");
+    expect(await settledNow(next)).toBe("waits");
+    // one that was there to the end makes no room...
+    mine[8]!.ended();
+    expect([await settledNow(next), visits.state]).toEqual(["waits", { left: 3, clients: 1, waiting: 1 }]);
+    // ...nor does one of theirs, when another has left meanwhile
+    mine[7]!.leaves();
+    mine[0]!.ended();
+    expect(await settledNow(next)).toBe("waits");
+    mine[1]!.ended();
+    expect(await next).toBe(true);
+    for (const one of mine.slice(2, 8)) one.ended();
+    expect(visits.state).toEqual(nobody);
   });
 
   test("it waits so long and no longer, and leaves nothing behind", async () => {

@@ -102,6 +102,19 @@ export function pickEncoding(
   preferred: readonly string[],
 ): string | null {
   if (!acceptEncoding) return null;
+  // browsers say the same few words with every request
+  if (acceptEncoding === lastAccept && preferred === lastPreferred) return lastPicked;
+  const picked = pick(acceptEncoding, preferred);
+  if (preferred === GZIP) [lastAccept, lastPreferred, lastPicked] = [acceptEncoding, preferred, picked];
+  return picked;
+}
+/** What a document is sent in: brotli is too slow for what is drawn as it is asked. */
+export const GZIP: readonly string[] = Object.freeze(["gzip"]);
+let lastAccept = "";
+let lastPreferred: readonly string[] = GZIP;
+let lastPicked: string | null = null;
+
+function pick(acceptEncoding: string, preferred: readonly string[]): string | null {
   const q = new Map<string, number>();
   for (const part of acceptEncoding.split(",")) {
     const [name, ...params] = part.trim().split(";");

@@ -68,6 +68,8 @@ account:turns.held        tenant  the key holds the scope
 account:MemoryStore.tokens tenant the token's hash is of the scope too
 totp:MemoryStore.last     tenant  the key holds the scope
 clientCap.held            shared  connections open from one address: the machine's, whatever name it asks under
+clientCap.queue           shared  as clientCap.held: who waits for a place of that address
+placeAsk.key              request lives as long as one request
 wsRefusalLog.clients      shared  lines logged for one address
 forwardedWatch.peers      shared  what each proxy forwarded, to warn the operator
 

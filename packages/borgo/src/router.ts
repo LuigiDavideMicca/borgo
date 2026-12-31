@@ -580,6 +580,8 @@ function gateOf(
   const { guard, loader } = module;
   if ((guard === undefined || guard === null) && !loader) return undefined;
   return async (ctx) => {
+    // (an app's guard has it before it is copied, and may give it a getter)
+    plain.delete(ctx);
     let said: unknown;
     if (guard !== undefined && guard !== null) {
       if (typeof guard !== "function") throw new Error(`the guard export of pages/${file}, or of a layout above it, must be a function [BORGO_E4008]`);
@@ -919,6 +921,8 @@ export type Route = {
 const UNRESERVED = /[A-Za-z0-9\-._~]/;
 const HEX = /[0-9a-fA-F]/;
 export function canonicalPath(pathname: string): string {
+  // nearly every address is in its one spelling already
+  if (!/%|\/\/|.\/$/s.test(pathname)) return pathname;
   let out = "";
   for (let i = 0; i < pathname.length; i++) {
     const c = pathname[i]!;

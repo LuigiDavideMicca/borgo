@@ -90,6 +90,8 @@ type placeAsk struct {
 	key   string
 	given chan struct{}
 	at    *list.Element // in the queue; nil once given
+	wake  chan struct{} // told as well, for whoever waits in several queues; may be nil
+	over  bool          // dropped
 }
 
 var clientConnections = func() *clientCap {
@@ -144,6 +146,10 @@ func (c *clientCap) givesBack(key string) func() {
 			next := waiting.Front().Value.(*placeAsk)
 			next.unqueue()
 			close(next.given) // the place changes hands: held stays as it is
+			select {
+			case next.wake <- struct{}{}:
+			default:
+			}
 			return
 		}
 		if c.held[key]--; c.held[key] <= 0 {
@@ -161,8 +167,8 @@ func (c *clientCap) givesBack(key string) func() {
 // once than the share some never got one: one address with 64 pages in flight
 // had a few in ten thousand answered 503, and others wait most of a second
 // where the median was four milliseconds.
-func (c *clientCap) ask(key string) *placeAsk {
-	a := &placeAsk{c: c, key: key, given: make(chan struct{})}
+func (c *clientCap) ask(key string, wake chan struct{}) *placeAsk {
+	a := &placeAsk{c: c, key: key, wake: wake, given: make(chan struct{})}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if max := c.max.Load(); max <= 0 || c.held[key] < max {
@@ -200,13 +206,15 @@ func (a *placeAsk) has() bool {
 // drop gives up the turn, or gives back the place that came with it
 func (a *placeAsk) drop() {
 	a.c.mu.Lock()
-	if a.at != nil {
+	over, waiting := a.over, a.at != nil
+	a.over = true
+	if waiting {
 		a.unqueue()
-		a.c.mu.Unlock()
-		return
 	}
 	a.c.mu.Unlock()
-	a.c.givesBack(a.key)()
+	if !over && !waiting {
+		a.c.givesBack(a.key)()
+	}
 }
 
 // takeWithin is take for a client worth waiting for: another of its requests
@@ -215,7 +223,7 @@ func (c *clientCap) takeWithin(r *http.Request, wait time.Duration) (func(), boo
 	if c.max.Load() <= 0 {
 		return func() {}, true
 	}
-	a := c.ask(ByClient(r))
+	a := c.ask(ByClient(r), nil)
 	if a.has() {
 		return c.givesBack(a.key), true
 	}

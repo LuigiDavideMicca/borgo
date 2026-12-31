@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Component, Suspense, createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { generateManifest, planSlots } from "../src/build";
-import { interceptFor, interceptedRoute, loadRoute, passLeft, makeRouteBoundary, slotProps, unread, type Intercept, type LoaderContext, type Route } from "../src/router";
+import { interceptFor, interceptedRoute, loadRoute, passLeft, plainContext, makeRouteBoundary, slotProps, unread, type Intercept, type LoaderContext, type Route } from "../src/router";
 import { goGuard } from "../src/export";
 import { leftOpen, next, resolvePageMiddleware, rewrite } from "../src/page-middleware";
 import { formatRoutes, routeTable } from "../src/routes";
@@ -404,4 +404,24 @@ describe("data nobody is shown", () => {
     process.off("unhandledRejection", hear);
     expect({ heard, ran, bounded: asked.length <= 10_000 && asked.length > 0 }).toEqual({ heard: [], ran: 0, bounded: true });
   });
+});
+
+test("what a layout's guard adds to its context as a getter is not read by copying it for the loader", async () => {
+  let reads = 0;
+  const seen: unknown[] = [];
+  const target = {
+    pattern: "/photo/:id",
+    file: "photo/[id].tsx",
+    module: { default: () => null },
+    layouts: [
+      {
+        default: () => null,
+        guard: (c: object) => void Object.defineProperty(c, "late", { get: () => ++reads, enumerable: true, configurable: true }),
+        loader: (c: { late?: number }) => (seen.push(reads, c.late), {}),
+      },
+    ],
+  } as unknown as Route;
+  const over = interceptedRoute(target, { module: { default: () => null } } as unknown as Intercept);
+  await loadRoute(over, plainContext({ params: { id: "7" }, request: new Request("http://app.test/photo/7"), guarded: {}, once: onceFor() }) as unknown as LoaderContext);
+  expect(seen).toEqual([0, 1]);
 });

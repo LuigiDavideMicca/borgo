@@ -8,7 +8,7 @@ import { c, g } from "./colors";
 import { jarAfter } from "./cookie-jar";
 import { writeGoEnv } from "./env-go";
 import { PageIslands } from "./island-server";
-import { documentStream, gzipStream, pickEncoding } from "./compress";
+import { documentStream, GZIP, gzipStream, pickEncoding } from "./compress";
 import { routeCsp, withCsp } from "./csp";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { maskedTokenScript, unmaskCsrfToken } from "./csrf-mask";
@@ -428,7 +428,8 @@ export function pageAddress(req: Request, render: boolean): URL {
 // presence regardless of value: a check that switches itself off on an
 // unusable value is one an attacker can switch off
 export function hasCookie(header: string | null, name: string): boolean {
-  for (const part of (header ?? "").split(";")) {
+  if (!header) return false;
+  for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq !== -1 && part.slice(0, eq).trim() === name) return true;
   }
@@ -1872,15 +1873,18 @@ export async function renderPage(
     csrfToken,
     () => (csrf.used = true),
   );
-  const stream = await renderToStream(tree, {
-    nonce: nonce || undefined,
-    onError(error) {
-      onError(error);
-    },
-  }).catch((error) => {
+  let stream: Awaited<ReturnType<typeof renderToStream>>;
+  try {
+    stream = await renderToStream(tree, {
+      nonce: nonce || undefined,
+      onError(error) {
+        onError(error);
+      },
+    });
+  } catch (error) {
     options.page?.over(req);
     throw error;
-  });
+  }
 
   // filled before anything rendered joins the shell: a slot in rendered
   // text must never become a nonce
@@ -1986,7 +1990,7 @@ export async function renderPage(
   for (const c of apiCookies) headers.append("Set-Cookie", c);
   options.page?.left(req);
   // gzip only, brotli is too slow for dynamic responses
-  const gzip = !dev && !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
+  const gzip = !dev && !!pickEncoding(req.headers.get("accept-encoding"), GZIP);
   if (gzip) headers.set("Content-Encoding", "gzip");
 
   // A render with nothing pending leaves as one body: the shell, react's

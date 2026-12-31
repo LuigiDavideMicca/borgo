@@ -160,3 +160,45 @@ func TestTheRenderOfACopyHasItsTurnAmongThePages(t *testing.T) {
 		t.Fatalf("kept after the last place went back: %v %v", i.share.held, i.share.queue)
 	}
 }
+
+// a copy waits in the queues of several clients at once: the place it is given
+// is taken from that moment, so it is told then, and not at its next look
+func TestAPlaceGivenWakesWhoWaitsForSeveral(t *testing.T) {
+	c := newClientCap(1)
+	first := c.ask("office", nil)
+	wake := make(chan struct{}, 1)
+	second := c.ask("office", wake)
+	select {
+	case <-wake:
+		t.Fatal("told before there was a place")
+	default:
+	}
+	first.drop()
+	select {
+	case <-wake:
+	default:
+		t.Fatal("the place was given, and nobody was told")
+	}
+	if !second.has() {
+		t.Fatal("told, and the place is not its own")
+	}
+	second.drop()
+}
+
+func TestATurnGivenUpTwiceGivesNothingBack(t *testing.T) {
+	c := newClientCap(1)
+	first := c.ask("office", nil)
+	second := c.ask("office", nil)
+	second.drop()
+	second.drop()
+	if third := c.ask("office", nil); third.has() {
+		t.Fatal("two places where the share is one")
+	} else {
+		third.drop()
+	}
+	first.drop()
+	first.drop()
+	if len(c.held) != 0 || len(c.queue) != 0 {
+		t.Fatalf("left behind: held %v, queue %d", c.held, len(c.queue))
+	}
+}

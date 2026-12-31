@@ -31,28 +31,30 @@ export function goDuration(said: string | undefined): number | null {
   return ms > 0 ? ms : null;
 }
 
+// Whether a visitor has left is read off its request, when a client has as many
+// going as its share: a listener on every request cost a small page more than
+// all the rest of this file.
+
 /** One request: its answer and its calls to the api, which count once its visitor has left. */
 export class Visit {
   private open = 1;
-  private left = false;
   readonly since = performance.now();
-  constructor(private readonly visits: Visits, readonly client: string) {}
+  /** `gone`: whether its visitor hung up before the answer was sent. */
+  constructor(private readonly visits: Visits, readonly client: string, readonly gone: () => boolean) {
+    visits.take(this);
+  }
   begun(): void {
     // (a part that streams may ask for more after everything was over: that is work again)
-    if (this.open++ === 0 && this.left) this.visits.take(this);
+    if (this.open++ === 0) this.visits.take(this);
   }
   ended(): void {
-    if (--this.open === 0 && this.left) this.visits.give(this);
-  }
-  /** Its visitor hung up before the answer was sent. */
-  leaves(): void {
-    this.left = true;
-    if (this.open) this.visits.take(this);
+    if (--this.open === 0) this.visits.give(this);
   }
 }
 
 export class Visits {
-  private readonly left = new Map<string, Set<Visit>>();
+  // what every client has going, whether it is still there or not
+  private readonly going = new Map<string, Set<Visit>>();
   // who waits for something of its own to be over
   private readonly line = new Map<string, Set<() => void>>();
   private readonly share: number;
@@ -63,23 +65,30 @@ export class Visits {
   }
 
   take(visit: Visit): void {
-    const of = this.left.get(visit.client);
+    const of = this.going.get(visit.client);
     if (of) of.add(visit);
-    else this.left.set(visit.client, new Set([visit]));
+    else this.going.set(visit.client, new Set([visit]));
   }
   give(visit: Visit): void {
-    const of = this.left.get(visit.client);
+    const of = this.going.get(visit.client);
     if (!of?.delete(visit)) return;
-    if (!of.size) this.left.delete(visit.client);
-    if (of.size < this.share) for (const go of this.line.get(visit.client) ?? []) go();
+    if (!of.size) this.going.delete(visit.client);
+    const line = this.line.get(visit.client);
+    if (line && this.room(visit.client)) for (const go of line) go();
   }
   private room(client: string): boolean {
-    const of = this.left.get(client);
+    const of = this.going.get(client);
     if (!of || of.size < this.share) return true;
-    // what is past its time has had it: looked for only by who finds no room
     const before = performance.now() - this.limit;
-    for (const visit of of) if (visit.since <= before) this.give(visit);
-    return of.size < this.share;
+    let left = 0;
+    for (const visit of of) {
+      if (!visit.gone()) continue;
+      // what is past its time has had it
+      if (visit.since <= before) of.delete(visit);
+      else left++;
+    }
+    if (!of.size) this.going.delete(client);
+    return left < this.share;
   }
 
   /** Whether a request of this client may begin: now, or once enough of what it left is over; false when that was not in time. */
@@ -101,6 +110,7 @@ export class Visits {
   /** For a test. */
   get state(): { left: number; clients: number; waiting: number } {
     const sizes = (of: Map<string, Set<unknown>>) => [...of.values()].reduce((sum, one) => sum + one.size, 0);
-    return { left: sizes(this.left), clients: this.left.size, waiting: sizes(this.line) };
+    const left = [...this.going.values()].map((of) => [...of].filter((visit) => visit.gone()).length).filter(Boolean);
+    return { left: left.reduce((sum, n) => sum + n, 0), clients: left.length, waiting: sizes(this.line) };
   }
 }
