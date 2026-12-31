@@ -17,7 +17,7 @@ import {
   classifyPages,
   onceLoaded,
   crossProps,
-  islandsShownLater,
+  ISLANDS_DOOR,
   moduleFacts,
   referenceTable,
   serverManifestSource,
@@ -25,6 +25,7 @@ import {
   type GraphIo,
   type ParseSync,
   NAVIGATION,
+  WAIT,
 } from "../src/boundaries";
 import { boundaryTail, scriptJson } from "../src/util";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
@@ -207,6 +208,62 @@ describe("the graph of a server page", () => {
     expect(source).toContain(`import("/app/node_modules/ui-kit/dialog.js").then((m) => [m.Dialog])]).then((found) => found.flat()),`);
     const entry = boundaryEntrySource(pageOf, "", (f) => f);
     expect(entry).toContain("boot([c0_0, c1_0, c1_1, c1_2, c2_0, c3_0], wrapBoundary);");
+  });
+  // `export const hydrate = "visible"` in a client component's own file
+  const near = (components: Record<string, string>, places = "") => {
+    const names = Object.keys(components);
+    const more: Record<string, string> = { "/app/pages/n.tsx": `${names.map((name) => `import { ${name} } from "../c/${name}";`).join("\n")}\nexport const hydrate = false;\nexport default () => null;${places}` };
+    for (const [name, says] of Object.entries(components)) more[`/app/c/${name}.tsx`] = `"use client";\n${says}\nexport function ${name}() { return null; }`;
+    const all = { ...files, ...more };
+    const resolve: GraphIo["resolve"] = (request, from) => {
+      if (!request.startsWith(".")) return request === "kit" ? "/app/node_modules/kit/index.js" : null;
+      const base = posix.join(dirname(from).replaceAll("\\", "/"), request);
+      return [base, `${base}.tsx`, `${base}.ts`].find((f) => f in all) ?? null;
+    };
+    return classifyPages([{ file: "n.tsx", roots: ["/app/pages/n.tsx"] }], { ...io, read: (f) => (all as Record<string, string>)[f] ?? io.read(f), resolve }, (f) => f.slice(5));
+  };
+  const VISIBLE = 'export const hydrate = "visible";';
+  test("a page waits where every client component of it says so, and one that does not is named", () => {
+    for (const says of [VISIBLE, "export const hydrate = 'visible' as const;", 'export const hydrate: "visible" = "visible";']) {
+      const all = near({ A: says, B: VISIBLE });
+      expect([says, all.pages["n.tsx"]!.waits, all.pages["n.tsx"]!.modules.map((m) => m.names), all.warnings]).toEqual([says, true, [["A"], ["B"]], []]);
+    }
+    const some = near({ A: VISIBLE, B: "", C: VISIBLE });
+    expect(some.pages["n.tsx"]!.waits).toBeUndefined();
+    expect(some.warnings).toEqual([expect.stringMatching(/^pages\/n\.tsx: its client components do not wait to be near.*c\/B\.tsx does not say export const hydrate = "visible"/)]);
+    // (a word that is nearly the one, where no other component says it)
+    expect(near({ A: 'export const hydration = "visible";' }).warnings).toEqual([expect.stringMatching(/^c\/A\.tsx begins with "use client" and exports hydration, which borgo does not read: .*export const hydrate = "visible"/)]);
+    expect(near({ A: "export const Hydrate = () => null;" }).warnings).toEqual([]);
+    // nobody asked to wait: nothing to say, and nothing in the page
+    expect([near({ A: "", B: "" }).warnings, near({ A: "" }).pages["n.tsx"]]).toEqual([[], { modules: [{ file: "/app/c/A.tsx", names: ["A"] }], borgo: false }]);
+  });
+  test("another value of it, or one that is no literal, is an error that names the file: in the app, for a package may export what it likes", () => {
+    for (const says of ["export const hydrate = false;", 'export const hydrate = "idle";', 'export let hydrate = "visible";', 'const when = "visible";\nexport const hydrate = when;', 'const hydrate = "visible";\nexport { hydrate };', "export function hydrate() {}", 'export { hydrate } from "../lib/format";', "export const hydrate = `visible`;", "export class hydrate {}"])
+      expect(() => near({ A: says }), says).toThrow(/c\/A\.tsx.*hydrate.*"visible".*\[BORGO_E4150\]/s);
+    for (const none of ["const hydrate = false;", "export type hydrate = 1;", "export const other = 1;"]) expect(near({ A: none }).pages["n.tsx"]!.waits).toBeUndefined();
+    files["/app/node_modules/kit/index.js"] = `"use client";\nexport const hydrate = () => 1;\nexport const K = () => null;`;
+    try {
+      expect(near({ A: 'import { K } from "kit";' }).pages["n.tsx"]!.waits).toBeUndefined();
+      const more: Record<string, string> = { "/app/pages/k.tsx": 'import { K } from "kit";\nexport const hydrate = false;\nexport default () => <K />;' };
+      const found = classifyPages([{ file: "k.tsx", roots: ["/app/pages/k.tsx"] }], { ...io, read: (f) => more[f] ?? io.read(f), resolve: (r, from) => (r === "kit" ? "/app/node_modules/kit/index.js" : io.resolve(r, from)) });
+      expect(found.pages["k.tsx"]).toEqual({ modules: [{ file: "/app/node_modules/kit/index.js", names: ["K"] }], borgo: false });
+    } finally {
+      delete files["/app/node_modules/kit/index.js"];
+    }
+  });
+  test("the word is the build's, and is in no table of components: a file that hands others on says it for itself", () => {
+    const more: Record<string, string> = {
+      "/app/c/A.tsx": `"use client";\n${VISIBLE}\nexport const A = () => null;`,
+      "/app/c/B.tsx": `"use client";\n${VISIBLE}\nexport const B = () => null;`,
+      "/app/c/all.tsx": '"use client";\nexport * from "./A";\nexport * from "./B";',
+      "/app/pages/n.tsx": 'import * as All from "../c/all";\nimport * as Only from "../c/A";\nexport const hydrate = false;\nexport default () => <All.A />;',
+    };
+    const all = { ...files, ...more };
+    const resolve: GraphIo["resolve"] = (r, from) => [`${posix.join(dirname(from).replaceAll("\\", "/"), r)}.tsx`].find((f) => f in all) ?? null;
+    const found = classifyPages([{ file: "n.tsx", roots: ["/app/pages/n.tsx"] }], { ...io, read: (f) => (all as Record<string, string>)[f]!, resolve }, (f) => f.slice(5));
+    expect(found.pages["n.tsx"]!.modules.map((m) => m.names)).toEqual([["A"], ["A", "B"]]);
+    expect(found.pages["n.tsx"]!.waits).toBeUndefined();
+    expect(found.warnings.join()).toContain("c/all.tsx does not say");
   });
   test("a page, a layout or a slot that is itself a client module is refused, and so is a client module whose exports cannot be read", () => {
     const withFiles = (more: Record<string, string>): GraphIo => ({ ...io, read: (f) => more[f] ?? io.read(f), resolve: (r, from) => (r === "old-kit" ? "/app/node_modules/old-kit/index.js" : io.resolve(r, from)) });
@@ -468,6 +525,23 @@ describe("what the build records and the document says", () => {
     });
     expect(() => indexBoundaries({ ...plan, entries: new Map([["x.tsx", ".borgo/b-x.tsx"]]) }, metafile)).toThrow(/no file for \.borgo\/b-x\.tsx.*BORGO_E4150/);
   });
+  test("a page that waits is marked, and the script that waits is one of its own; read back as data", () => {
+    const waiting = { ...plan, entries: new Map([...plan.entries, [WAIT, ".borgo/b-wait.tsx"]]), classified: { ...plan.classified, pages: { "index.tsx": { modules: [], borgo: false, waits: true as const }, "blog/[slug].tsx": { modules: [], borgo: false } } } };
+    const outputs = { ...metafile.outputs, "./b-wait-eeee5555.js": { entryPoint: ".borgo/b-wait.tsx", imports: [] } };
+    const index = indexBoundaries(waiting, { outputs });
+    expect([index["index.tsx"]!.waits, index["blog/[slug].tsx"]!.waits, index[WAIT]]).toEqual([true, undefined, { entry: "b-wait-eeee5555.js", preload: [] }]);
+    const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-"));
+    try {
+      writeFileSync(join(dir, "boundaries.json"), JSON.stringify({ ...index, "x.tsx": { entry: "b-x.js", preload: [], waits: "yes" } }));
+      expect(readBoundaryIndex(dir)).toEqual({ ...index, "x.tsx": { entry: "b-x.js", preload: [] } });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("the end of a document that waits names its files in the records' script, asks for none of them, and has the tag of the one that waits", () => {
+    const tail = boundaryTail({ records: ["t", [0]], entry: "https://cdn.test/assets/b-index-aaaa1111.js", preload: ["/assets/</script>.js"], wait: "/assets/b-wait-eeee5555.js", nav: ";self.x=1" }, ' nonce="n1"');
+    expect(tail).toBe('<script nonce="n1">self.__b=["t",[0]];self.__bw=["https://cdn.test/assets/b-index-aaaa1111.js","/assets/\\u003c/script>.js"];self.x=1</script><script type="module" src="/assets/b-wait-eeee5555.js" nonce="n1"></script>');
+  });
   test("the record is read as data: an address that is not a plain script name is not written into a document", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-"));
     try {
@@ -588,18 +662,13 @@ describe("an app with islands beside its boundaries", () => {
     expect(boundariesJoinPages({ ...app, islandPlugins: true })).toBe(false);
   });
 
-  test("its islands' entry ends by leaving the page's runtime a way to ask for the islands shown later, by the name the runtime asks, and hydrates each by what the entry hydrates with", async () => {
-    for (const hydrate of ["hydrateRoot", "scoped"]) {
-      const lines = islandsShownLater(hydrate);
-      const js = new Bun.Transpiler({ loader: "ts" }).transformSync(lines.join("\n"));
-      // called once as the entry runs, as the entry of an app without boundaries calls mountIslands: what it
-      // returns looks again, and hydrates no island twice
-      expect(js).toMatch(new RegExp(`self\\.__bi = mountIslands\\(\\{ createElement, hydrateRoot${hydrate === "hydrateRoot" ? "(: hydrateRoot)?" : `: ${hydrate}`}, islands \\}\\);`));
-    }
+  test("its islands' entry leaves the page's runtime a way to ask for the islands shown later, by the name the runtime asks", async () => {
+    // the answer of its one call of mountIslands: what that returns looks again, and hydrates no island twice
+    expect(new Bun.Transpiler({ loader: "ts" }).transformSync(`${ISLANDS_DOOR}mountIslands(of);`)).toMatch(/self\.__bi = mountIslands\(of\);/);
     const runtime = await Bun.file(join(dirname(import.meta.dir), "src/boundary-runtime.js")).text();
     expect(runtime).toContain("self.__bi?.()");
     // ...and nothing of it is in what every app with islands is sent
-    for (const file of ["islands-runtime.ts", "runtime.ts", "internal.ts"]) expect(await Bun.file(join(dirname(import.meta.dir), "src", file)).text()).not.toContain("__bi");
+    for (const file of ["islands-runtime.ts", "islands-react.ts", "runtime.ts", "internal.ts"]) expect(await Bun.file(join(dirname(import.meta.dir), "src", file)).text()).not.toContain("__bi");
   });
 
   test("the entry of a page asks the islands' entry only in an app that has islands: in an app without any the call is not in the entry at all", async () => {

@@ -310,7 +310,7 @@ const say = (el, name, v, ns, kept) => {
 const theirs = () => self.__borgoIslands;
 const ISLAND = "data-borgo-island";
 const markup = (el, html) => (el.innerHTML = html);
-// (the islands' entry of the page, which leaves its door there: boundaries.ts, islandsShownLater)
+// (the islands' entry of the page, which leaves its door there: boundaries.ts, ISLANDS_DOOR)
 const islands = () => (typeof self.__bi === "function" ? self.__bi : void 0);
 const element = (name, ns) => (ns === HTML ? kit.call(document, "createElement", name) : kit.call(document, "createElementNS", ns, name));
 

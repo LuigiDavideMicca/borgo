@@ -73,7 +73,7 @@ import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, borrowsTag, isrPolicyTabl
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { engineWords, rendererSwitches } from "./ssr-string/switches";
-import { PageHolder, boundariesByReactNotice, boundaryLayers, isPageHolder, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { PageHolder, boundariesByReactNotice, boundaryLayers, isPageHolder, onceLoaded, referenceTable, undrawnNotice, WAIT, type BoundaryRecord, type BoundaryRef } from "./boundaries";
 import { reactBoundaries, type ReactBoundaries } from "./boundaries-react";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
@@ -778,7 +778,7 @@ export async function serve({
   // pages have their boundaries whatever renders them - borgo's renderer, or react-dom/server under borgo dev,
   // with BORGO_SSR=react, and for a page that renderer hands back (boundaries-react.ts). A build made without the
   // variable left no index, and nothing below is reached
-  const boundaryPages = new Map<string, { entry: string; file: string; preload: string[]; values: () => Promise<unknown[]>; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
+  const boundaryPages = new Map<string, { entry: string; file: string; preload: string[]; wait?: string; values: () => Promise<unknown[]>; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
   {
     const index = readBoundaryIndex(".borgo");
     if (Object.keys(index).length) {
@@ -791,6 +791,7 @@ export async function serve({
           file: one.entry,
           values: load,
           preload: one.preload.map((name) => `${switches.assetOrigin}/assets/${name}`),
+          ...(one.waits && index[WAIT] ? { wait: `${switches.assetOrigin}/assets/${index[WAIT].entry}` } : {}),
           table: onceLoaded(() => load().then(referenceTable)),
         });
       }
@@ -869,7 +870,7 @@ export async function serve({
   const shellWith = (head: string, last: string, devMark: string, devHead = "") => {
     const withHead = withFontHead(source, devHead + fontHead + (pwaHead ?? "") + head + packaged.headHtml);
     const withFonts = last ? withHead?.replace("</head>", () => `${last}</head>`) ?? null : withHead;
-    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark + buildMark) };
+    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark + buildMark, dev ? undefined : readModulePreloads().islands) };
   };
   const first = shellOf(siteEntries[0] ?? null);
   if (first.withFonts === null) {
@@ -1338,7 +1339,7 @@ export async function serve({
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
-        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, wait: bounded.wait, said } : null) } : {}),
         onError: (error: unknown) => {
           if (isHangUp(req, error)) return;
           scope?.broke(error);

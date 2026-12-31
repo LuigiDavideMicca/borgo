@@ -238,6 +238,14 @@ Four packages beside the core, each to import or not: the root package imports n
 - **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
 - **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
 
+### React comes when an island wants it
+
+On a page with `hydrate = false`, `client="visible"` used to put off the hydration and not the download: React came with the page. Now it comes when the first island is within half a screen of the window, and with the page only where an island is `"load"`. Nothing to change in the app.
+
+What to check: a page whose islands are all `client="visible"`. A first visit that goes offline before it scrolls to one finds the server's HTML there and no more, until the network is back; an app with a [service worker](pwa.md) that has installed has the files already. The same goes for a page that was open when the site was deployed again in a new container: React's file of its build is gone, and what it had not reached stays HTML until it is loaded again. Where that matters, [keep the files of the build before](deploy.md#files-of-the-build-before) beside the new ones. A test that waited for React's file on such a page scrolls to the island first. `client="idle"` on an island of React's, which the types refused and which was taken for `"load"`, is what it says.
+
+The `"use client"` components of a server page can wait in the same way, and do so only if [each of them says it](client-navigation.md#react-only-when-a-component-is-near). A `"use client"` file of the app that already exports something named `hydrate` for a purpose of its own stops a build with `BORGO_ENGINE=2`: give it another name.
+
 ### The marker of an island
 
 On a page with `hydrate = false`, `<Island>` no longer writes its props and `client` in the DOM. They stand once, in a table at the end of the page, and the island is mounted from there: in 1.x a `<div data-borgo-island="…" data-borgo-props="…">` that came with a user's sanitised HTML mounted that island too. `data-borgo-props` is gone everywhere, `data-borgo-client` from the marker on such a page, and `data-borgo-island` stays, as the name alone. A page that names its islands with `<Island>` needs no edit.

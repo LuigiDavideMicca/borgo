@@ -26,15 +26,18 @@ registerIslands(islands, h);
 
 let arrive: () => void = () => {};
 let hydrateRoot: typeof import("react-dom/client").hydrateRoot;
-let mountIslands: typeof import("../src/runtime").mountIslands;
+// the islands of the document that is there, as the two files a build writes take them over
+let take: (hydrate?: typeof import("react-dom/client").hydrateRoot) => void;
 const mounted: Array<ReturnType<typeof import("react-dom/client").hydrateRoot>> = [];
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: "https://app.test/" });
   Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
+  const watching: (() => void)[] = [];
+  arrive = () => watching.splice(0).forEach((one) => one());
   (globalThis as { IntersectionObserver: unknown }).IntersectionObserver = class {
     constructor(seen: (entries: Array<{ isIntersecting: boolean }>) => void) {
-      arrive = () => seen([{ isIntersecting: true }]);
+      watching.push(() => seen([{ isIntersecting: true }]));
     }
     observe() {}
     disconnect() {}
@@ -45,7 +48,8 @@ beforeAll(async () => {
     mounted.push(root);
     return root;
   }) as typeof real;
-  ({ mountIslands } = await import("../src/runtime"));
+  const { islandsReact, mountIslands } = await import("../src/runtime");
+  take = (hydrate = hydrateRoot) => void mountIslands({ names: islands, load: async () => ({ react: islandsReact({ createElement: h, hydrateRoot: hydrate, islands }) }) });
 });
 
 afterAll(async () => {
@@ -66,7 +70,7 @@ describe("islands", () => {
     document.body.innerHTML = nested;
     let roots = 0;
     await React.act(async () => {
-      mountIslands({ createElement: h, hydrateRoot: ((...args: Parameters<typeof hydrateRoot>) => (roots++, hydrateRoot(...args))) as typeof hydrateRoot, islands });
+      take(((...args: Parameters<typeof hydrateRoot>) => (roots++, hydrateRoot(...args))) as typeof hydrateRoot);
     });
     await React.act(async () => (document.getElementById("inner") as HTMLButtonElement).click());
     expect(clicks).toBe(1);
@@ -83,7 +87,7 @@ describe("islands", () => {
     console.error = (...args: unknown[]) => void said.push(args.join(" "));
     try {
       await React.act(async () => {
-        mountIslands({ createElement: h, hydrateRoot: ((el: Element, tree: React.ReactNode) => hydrateRoot(el, tree, options)) as typeof hydrateRoot, islands });
+        take(((el: Element, tree: React.ReactNode) => hydrateRoot(el, tree, options)) as typeof hydrateRoot);
       });
       await React.act(async () => setTheme("dark"));
       await React.act(async () => arrive());

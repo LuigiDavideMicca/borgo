@@ -37,8 +37,8 @@ export function unsaid(word: string): (text: string) => string {
 // JSON as the text of a <script>: nothing in it ends the element (util.ts, scriptJson, whose text is not made yet)
 const inScript = (json: string) => json.replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 
-// a row, as JSON: `props` is the text of them already
-export const rowJson = (id: string, name: string, client: string, props: string): string => `${JSON.stringify(id)}:[${JSON.stringify(name)},${JSON.stringify(client)},${props}]`;
+// a row, as JSON: `props` is the text of them already. (`client` is what a page wrote: what is no text is no word of ours)
+export const rowJson = (id: string, name: string, client: unknown, props: string): string => `${JSON.stringify(id)}:[${JSON.stringify(name)},${JSON.stringify(typeof client === "string" ? client : "load")},${props}]`;
 
 // The ids of the islands of one document, or of one answer to a navigation: where an island stands (React's useId, or
 // "" where none is asked for) and the number of the drawing there. The place is not enough: the skeleton of a part and
@@ -73,15 +73,20 @@ export class PageIslands extends IslandIds {
   private sent = new Set<string>();
   private rest = "";
   private own: ReturnType<typeof unsaid>;
+  // the islands of other frameworks, by name (adapter-server.ts): theirs are rows of the table too
+  others: object = {};
   // `kept`: the page is a copy, and this is a part of it that is drawn for one visitor (live-server.ts). The copy has its
   // key and its rows, and the part is drawn with a key of its own, which `settled` replaces: everybody can read the
-  // copy's, and a text in the part that says it must not pass for the marker of an island that was thrown away
+  // copy's, and a text in the part that says it must not pass for the marker of an island that was thrown away.
+  // `token`: that of the markers of the copy's client components (boundaries.ts, boundaryToken), taken out in the same way
   constructor(
     private mint: () => string,
     private kept: KeptIslands | null = null,
+    token?: string,
   ) {
     super();
-    this.own = kept ? unsaid(kept.key) : (text) => text;
+    const words = [kept?.key, token].flatMap((word) => (word ? [unsaid(word)] : []));
+    this.own = (text) => words.reduce((said, out) => out(said), text);
     for (const [id, row] of kept?.rows ?? []) {
       this.rows.set(id, row);
       this.sent.add(id);
@@ -120,9 +125,8 @@ export class PageIslands extends IslandIds {
     this.rest = "";
     this.see(Buffer.from(html));
     this.rest = "";
-    if (!this.kept) return html;
     const own = this.own(html);
-    return this.made ? own.replaceAll(this.made, this.kept.key) : own;
+    return this.made && this.kept ? own.replaceAll(this.made, this.kept.key) : own;
   }
   // the rows of what was sent
   told(): IslandText[] {
@@ -133,14 +137,19 @@ export class PageIslands extends IslandIds {
     const rows = this.told();
     return rows.length ? { key: this.key, rows } : null;
   }
-  // the table, and what the tag of an entry that reads it carries; nothing on a page without an island
-  tail(redact: (text: string) => string): { table: string; tag: string } {
+  // the table, and what the tag of an entry that reads it carries; nothing on a page without an island. `eager`: one of
+  // React's is to live as the page is there, so what it needs is asked for with the page
+  tail(redact: (text: string) => string): { table: string; tag: string; eager: boolean } {
     const rows = this.told().map(([, row]) => row);
-    if (!rows.length) return { table: "", tag: "" };
+    if (!rows.length) return { table: "", tag: "", eager: false };
     const key = this.kept?.key ?? this.key;
     return {
       table: `<script type="application/json" data-borgo-islands="${key}">${redact(inScript(`{${rows.join(",")}}`))}</script>`,
       tag: ` data-borgo-loader="${key}"`,
+      eager: rows.some((row) => {
+        const [name, client] = Object.values(JSON.parse(`{${row}}`) as Record<string, [string, unknown]>)[0]!;
+        return client !== "visible" && client !== "idle" && !Object.hasOwn(this.others, name);
+      }),
     };
   }
 }

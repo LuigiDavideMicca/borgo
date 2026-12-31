@@ -283,13 +283,14 @@ export const boundaryTail = (
   // `said`: what a development server said of the page while it wrote it (nesting.ts), for the browser's half
   // to show; a production server says nothing
   // `nav`: what a tab that goes from page to page by data starts with (navScript), a statement of the same script
-  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; said?: readonly string[]; nav?: string },
+  // `wait`: the script of a page that waits (boundary-wait.ts). It asks for the others, which the document only names
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string; said?: readonly string[]; nav?: string },
   nonceAttr: string,
   redactText: (text: string) => string = (text) => text,
 ): string =>
-  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}${bound.nav ?? ""}</script>` +
-  bound.preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
-  `<script type="module" src="${escapeHtml(bound.entry)}"${nonceAttr}></script>`;
+  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}${bound.wait ? `;self.__bw=${scriptJson([bound.entry, ...bound.preload])}` : ""}${bound.nav ?? ""}</script>` +
+  (bound.wait ? [] : bound.preload).map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
+  `<script type="module" src="${escapeHtml(bound.wait ?? bound.entry)}"${nonceAttr}></script>`;
 
 // THE RECORDS, AS A SCRIPT HOLDS THEM. A browser does not read a script whose literal nests too deep - Chromium
 // stops at 988 levels, and then no client component of the page works - and how deep the records nest is the
@@ -1222,7 +1223,8 @@ export type ShellParts = {
   endProps: [string, string];
   // the tail of a hydrate=false page: no props, no client script - or the
   // islands entry, which hydrates only those
-  zeroJsEnd: { plain: string; islands: string };
+  // (`eager`: with the links to what that entry downloads for an island that is to live at once)
+  zeroJsEnd: { plain: string; islands: string; eager: string };
   // the client's script tag when it stands before the page, in <head>: a page
   // that ships no javascript is written without it
   clientInStart?: string;
@@ -1420,7 +1422,7 @@ export function withAssetOrigin(shell: string, origin: string): string {
 // `devMark`: what a dev page sets window.__BORGO_DEV__ to, as script text:
 // 1, or the dev session's token, which the page's own dev client sends back
 // to /__borgo/dev (server.ts; dev-errors.ts says why it is the page that has it)
-export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = "", devMark = "1"): ShellParts {
+export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = "", devMark = "1", islandModules: { entry: readonly string[]; react: readonly string[] } = { entry: [], react: [] }): ShellParts {
   const origin = dev ? "" : assetOrigin;
   let shell = withAssetOrigin(resolveAssetUrls(source, names), origin);
   const assets = `${origin}/assets/`;
@@ -1454,8 +1456,9 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   );
   const islandsSrc = names["islands-client.js"] ?? "islands-client.js";
   const clientInStart = start.match(clientScriptRe)?.[0];
-  const zeroJsTail = (islands: boolean) => {
-    const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"${ISLANDS_SLOT}></script>` : "";
+  const zeroJsTail = (islands: readonly string[] | null) => {
+    const links = (islands ?? []).map((name) => `<link rel="modulepreload" href="${assets}${name}"${NONCE_SLOT}>`).join("");
+    const entry = islands ? `${links}<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"${ISLANDS_SLOT}></script>` : "";
     const inline = dev ? DEV_INLINE_CLIENT.replace("window.__BORGO_DEV__=1;", () => `window.__BORGO_DEV__=${devMark};`).replace("<script>", `<script${NONCE_SLOT}>`) : "";
     if (!clientInStart) return end.replace(PROPS_SLOT, inline).replace(clientScriptRe, entry);
     // nothing to take the place of here: the islands' entry goes where the
@@ -1470,7 +1473,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
     head: splitAtHead(start),
     headNoTitle: splitAtHead(start.replace(/<title>.*?<\/title>/s, "")),
     endProps: splitAtProps(end),
-    zeroJsEnd: { plain: zeroJsTail(false), islands: zeroJsTail(true) },
+    zeroJsEnd: { plain: zeroJsTail(null), islands: zeroJsTail(islandModules.entry), eager: zeroJsTail([...islandModules.entry, ...islandModules.react]) },
     ...(clientInStart ? { clientInStart } : {}),
     // the shell's own language rides with its title: the document a page
     // with a lang of its own was rendered into no longer says what it was
@@ -1531,7 +1534,7 @@ export type RenderPageOptions = {
   // BORGO_ENGINE=2, a page that says hydrate = false: the "use client" boundaries the renderer wrote into the
   // body, asked for once the body is rendered - what the page's script carries, and the entry that hydrates them
   // (server.ts). Absent, or null for a page that drew none: the document ends as it always did
-  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[] } | null;
+  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string } | null;
   // what is written in front of the last scripts of a server page, told what stands before them (keep-server.ts, ending)
   ending?: (end: PageEnd) => string;
   shell: ShellParts;
@@ -1726,7 +1729,7 @@ export function renderLive(
   let formed = false;
   let cookied = Boolean(cookieToken);
   const { site, language, around: dressed } = pageAround(req, route, params, options);
-  const told = new PageIslands(randomToken, page.islands);
+  const told = new PageIslands(randomToken, page.islands, page.token);
   const adapters = options.adapterIslands?.(told);
   if (adapters) adapters.resume(page.adapters);
   const islands = { rendered: 0 };
@@ -1738,12 +1741,12 @@ export function renderLive(
   const ending = (): string => {
     const reacts = islands.rendered > (adapters?.count ?? 0);
     const policy = routeCsp(route).key ? `;window.__BORGO_CSP__=${scriptJson(routeCsp(route).key)}` : "";
-    const { table, tag } = told.tail(redactText);
+    const { table, tag, eager } = told.tail(redactText);
     return (
       (reacts && !page.reacts && !page.bound ? serverScripts(req, options, { bound: null, reacts, shell, policy, language, site, nonceAttr, redactText }) : "") +
       table +
       (adapters?.tail(nonceAttr, tag) ?? "") +
-      (reacts || page.reacts ? shell.zeroJsEnd.islands.replace(ISLANDS_SLOT, tag) : shell.zeroJsEnd.plain).replaceAll(NONCE_SLOT, nonceAttr)
+      (reacts || page.reacts ? shell.zeroJsEnd[eager ? "eager" : "islands"].replace(ISLANDS_SLOT, tag) : shell.zeroJsEnd.plain).replaceAll(NONCE_SLOT, nonceAttr)
     );
   };
   return partsAnswer(ask.parts, async (part, n, say) => {
@@ -1915,13 +1918,13 @@ export async function renderPage(
       const scripts = serverScripts(req, options, { bound, reacts, shell, policy, language, site, nonceAttr, redactText });
       // (the children that wait are in it, with the markers of their islands)
       told!.see(encoder.encode(scripts));
-      const { table, tag } = told!.tail(redactText);
+      const { table, tag, eager } = told!.tail(redactText);
       return (
         scripts +
-        (options.ending?.({ bound: bound !== null, reacts, adapters: adapters?.state() ?? null, islands: told!.state() }) ?? "") +
+        (options.ending?.({ bound: bound !== null, token: bound?.records[0] as string | undefined, reacts, adapters: adapters?.state() ?? null, islands: told!.state() }) ?? "") +
         table +
         (adapters?.tail(nonceAttr, tag) ?? "") +
-        fill(reacts ? shell.zeroJsEnd.islands.replace(ISLANDS_SLOT, tag) : shell.zeroJsEnd.plain)
+        fill(reacts ? shell.zeroJsEnd[eager ? "eager" : "islands"].replace(ISLANDS_SLOT, tag) : shell.zeroJsEnd.plain)
       );
     }
     // the origin only to a page whose head is written again in the browser:

@@ -722,7 +722,7 @@ describe("generateManifest", () => {
   // lines are literal strings in build.ts: nothing typechecks them, so a wrong
   // specifier here would surface as a broken build in every app rather than as
   // a red test. the registries moved off the root entry at 0.21.
-  test.each([".borgo/client.tsx", ".borgo/islands-client.tsx"])(
+  test.each([".borgo/client.tsx", ".borgo/islands-react.tsx"])(
     "%s takes the registries from borgo-framework/internal, not the root entry",
     async (file) => {
       const entry = await Bun.file(join(dir, file)).text();
@@ -755,6 +755,9 @@ describe("generateManifest", () => {
     expect(entry).toContain('import { mount } from "borgo-framework/runtime";');
     const islandsEntry = await Bun.file(join(dir, ".borgo/islands-client.tsx")).text();
     expect(islandsEntry).toContain('import { mountIslands } from "borgo-framework/runtime";');
+    // what brings React is asked for by it, and never imported
+    expect(islandsEntry).toContain('import("./islands-react")');
+    expect(islandsEntry).not.toMatch(/from "(react|\.)/);
   });
 
   test("dynamic segments sort after static ones", async () => {

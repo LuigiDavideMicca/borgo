@@ -560,19 +560,19 @@ describe("a page with an island and a boundary", () => {
   const islands = { Counter };
   let Island: typeof import("../src/index").Island;
   let registerIslands: typeof import("../src/internal").registerIslands;
-  let mountIslands: typeof import("../src/runtime").mountIslands;
+  let runtime: typeof import("../src/runtime");
   let hydrateRoot: typeof import("react-dom/client").hydrateRoot;
-  // what the islands' entry of such an app ends with, as the build writes it (islandsShownLater)
-  let entryEnd: (scope: Record<string, unknown>) => void;
+  // what the islands' entry of such an app does, as the build writes it (ISLANDS_DOOR), and the file it downloads
+  const entryEnd = (hydrate: typeof hydrateRoot) => {
+    const react = runtime.islandsReact({ createElement: h, hydrateRoot: hydrate, islands, scoped: true });
+    (self as never as { __bi: unknown }).__bi = runtime.mountIslands({ names: islands, load: async () => ({ react }) });
+  };
   beforeAll(async () => {
     ({ Island } = await import("../src/index"));
     ({ registerIslands } = await import("../src/internal"));
     registerCsrf({ createElement: h, createContext: React.createContext, useContext: React.useContext, useSyncExternalStore: React.useSyncExternalStore });
-    ({ mountIslands } = await import("../src/runtime"));
+    runtime = await import("../src/runtime");
     ({ hydrateRoot } = await import("react-dom/client"));
-    const { islandsShownLater } = await import("../src/boundaries");
-    const js = new Bun.Transpiler({ loader: "ts" }).transformSync(islandsShownLater("scoped").join("\n"));
-    entryEnd = (scope) => void new Function(...Object.keys(scope), js)(...Object.values(scope));
   });
   async function islandsByEngine(page: () => unknown): Promise<Served> {
     registerIslands(islands, scopedH);
@@ -610,7 +610,7 @@ describe("a page with an island and a boundary", () => {
     const scoped = ((el: Element, tree: React.ReactNode) => (roots.push(el), hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" }))) as typeof hydrateRoot;
     await React.act(async () => {
       boot(table);
-      entryEnd({ createElement: h, hydrateRoot, mountIslands, islands, scoped, self: globalThis });
+      entryEnd(scoped);
     });
     await settle();
     return roots;
@@ -717,7 +717,7 @@ describe("a page with an island and a boundary", () => {
     await press(".unlock");
     const roots: Element[] = [];
     const scoped = ((el: Element, tree: React.ReactNode) => (roots.push(el), hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" }))) as typeof hydrateRoot;
-    await React.act(async () => entryEnd({ createElement: h, hydrateRoot, mountIslands, islands, scoped, self: globalThis }));
+    await React.act(async () => entryEnd(scoped));
     await press(".counter button");
     expect(counts()).toEqual({ hidden: "1" });
     expect(roots.length).toBe(1);

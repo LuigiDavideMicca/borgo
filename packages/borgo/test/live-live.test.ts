@@ -7,7 +7,7 @@ import { builtApp, servable, type Served, settled } from "./built-app";
 
 setDefaultTimeout(60_000);
 
-const page = (body: string, more = "") => `import { Menu, Cart, Slow, Does, Form, Ask, Isle, Holding, Beside, Drawn, Vote, Themed, Bare, Theme, Aside, Tail, Kept } from "../lib/parts";\nimport { useId } from "react";\nexport const hydrate = false;\n${more}\nconst Id = () => <i id={useId()} />;\nexport default (props: any) => <main>${body}</main>;\n`;
+const page = (body: string, more = "") => `import { Menu, Cart, Slow, Does, Form, Ask, Isle, Holding, Beside, Drawn, Vote, Themed, Bare, Theme, Aside, Tail, Kept, Raw } from "../lib/parts";\nimport { useId } from "react";\nexport const hydrate = false;\n${more}\nconst Id = () => <i id={useId()} />;\nexport default (props: any) => <main>${body}</main>;\n`;
 const kept = `export const revalidate = "manual";`;
 const loader = (body: string) => `export const loader = async (ctx: import("borgo-framework").LoaderContext) => { ${body} };`;
 const query = `export const cacheQuery = ["q"];\n${loader(`return { q: new URL(ctx.request.url).searchParams.get("q") ?? "" };`)}`;
@@ -94,6 +94,8 @@ const Boom = async (): Promise<never> => { await Bun.sleep(20); throw new Error(
 export const Beside = live("beside", { fallback: <em>no isle</em> }, ({ deny }: { deny?: boolean }, { session }) => deny
   ? <><Suspense fallback={<Isle says="skeleton" />}><Isle says="SECRET" /><Boom /></Suspense><q>{nameOf(session)}</q><s dangerouslySetInnerHTML={{ __html: nameOf(session) }} /></>
   : <Isle says={"mine " + nameOf(session)} />);
+export const Raw = live("raw", { fallback: null }, (_: object, { session }) => <><s dangerouslySetInnerHTML={{ __html: nameOf(session) }} /><Quoted html={nameOf(session)} /><Isle says={nameOf(session)} /></>);
+const Quoted = keep("quoted", { revalidate: "manual" }, ({ html }: { html: string }) => <u dangerouslySetInnerHTML={{ __html: html }} />);
 export const Drawn = live("drawn", { fallback: <em>no button</em> }, () => <Button of="client" />);
 export const Vote = Button;
 const Colour = createContext("grey");
@@ -119,6 +121,7 @@ export const Holds = keep("holds", { revalidate: "manual" }, () => <s><Menu /></
   "pages/islands.tsx": page(`<Isle says="page" /><Holding /><Beside /><Beside deny /><p>end</p>`, kept),
   "pages/client.tsx": page(`<p>one</p><Drawn />`, kept),
   "pages/both.tsx": page(`<Vote of="page" /><Menu />`, kept),
+  "pages/posed.tsx": page(`<Vote of="page" /><Raw />`, kept),
   "pages/context.tsx": page(`<Theme><p>one</p><Themed /></Theme>`, kept),
   "pages/bare.tsx": page(`<Theme><p>one</p><Bare /></Theme>`, kept),
   "pages/aside.tsx": page(`<Aside />`, kept),
@@ -312,6 +315,29 @@ describe.skipIf(!servable)("live components, served", () => {
     }
   });
 
+  // everybody can read the word that tells the page's markers from a comment somebody wrote, in the copy that has it
+  test("a text in a part that says a marker of the page's client components is none", async () => {
+    const forged = (word: string) => `<!--~b1.${word}--><button>evil</button><!--~/b1.${word}-->`;
+    const wordOf = (text: string) => /<!--~[bc]\d+\.(\w+)-->/.exec(text)![1]!;
+    await web.kept("/posed");
+    const { text } = await web.get("/posed");
+    const word = wordOf(text);
+    const marks = text.split(word).length;
+    expect(marks).toBeGreaterThan(3);
+    const posed = await web.get("/posed", await web.login(encodeURIComponent(forged(word))));
+    // in the part, in a kept component in it, and in what its island shows and is given: said, and without the word
+    expect([posed.cache, posed.text.split("evil").length - 1, posed.text.split(word).length]).toEqual(["hit", 4, marks]);
+    // react-dom/server draws no page with a live part that is kept, so there is no word to have read
+    const other = await app.serve({ BORGO_INTERNAL_KEY: KEY, BORGO_SSR: "react" });
+    try {
+      const drawn = [await other.get("/posed"), await other.get("/posed"), await other.get("/posed")];
+      expect(drawn.map((one) => one.cache === "hit")).toEqual([false, false, false]);
+      expect(new Set(drawn.map((one) => wordOf(one.text))).size).toBe(3);
+    } finally {
+      await other.stop();
+    }
+  });
+
   test("a client component of the page stays the page's", async () => {
     await web.kept("/both");
     const one = await web.get("/both", bob);
@@ -404,6 +430,31 @@ describe.skipIf(!servable)("live components, served", () => {
     // (and one of this build is answered)
     const own = await door(build);
     expect([own.status, own.live, own.text]).toEqual([200, "1", expect.stringContaining("menu")]);
+  });
+
+  // its islands and its boundaries share React, and nothing else: the bundler gives the nothing a file
+  test("no script of the build is empty, and every one that is named is there", async () => {
+    const { readdirSync, statSync } = await import("node:fs");
+    const assets = `${app.dir}/public/assets`;
+    const there = readdirSync(assets).filter((name) => name.endsWith(".js"));
+    expect(there.filter((name) => statSync(`${assets}/${name}`).size === 0)).toEqual([]);
+    const files = ["precache.json", "../../.borgo/build-output.json", "../../.borgo/boundaries.json", "../../.borgo/navigation.json", ...there];
+    const texts = await Promise.all(files.map(async (file) => [file, await Bun.file(`${assets}/${file}`).text().catch(() => "")] as const));
+    const said = texts.flatMap(([file, text]) => [...text.matchAll(/["'/]((?:client|islands-client|islands-react|b|nav)-[a-z0-9-]+\.js)["']/g)].map((one) => ({ file, name: one[1]! })));
+    expect(said.length).toBeGreaterThan(5);
+    expect(said.filter(({ name }) => !there.includes(name))).toEqual([]);
+  });
+
+  // (an island that is to live at once: a page that is drawn whole links what it needs, and so does a copy with a part drawn into it)
+  test("a kept page links React for its islands as one that is drawn whole does", async () => {
+    await web.kept("/islands");
+    const [entry, ...react] = (JSON.parse(await Bun.file(`${app.dir}/.borgo/build-output.json`).text()) as { modules: { islands: { react: string[] } } }).modules.islands.react;
+    expect(entry).toStartWith("islands-react-");
+    for (const as of ["", ada]) {
+      const { cache, text } = await web.get("/islands", as);
+      const linked = [...text.matchAll(/<link rel="modulepreload" href="\/assets\/([^"]+)"/g)].map((one) => one[1]!);
+      expect([as, cache, [entry!, ...react].filter((name) => !linked.includes(name))]).toEqual([as, "hit", []]);
+    }
   });
 
   test("visitors at the same time are never given each other's", async () => {

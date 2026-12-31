@@ -14,6 +14,7 @@ import type { BunPlugin } from "bun";
 import { checkClientConfig, isSharedFile, packageOf, type ClientConfig } from "./client-config";
 import { c, g } from "./colors";
 import { learnUses } from "./client-uses";
+import { dropEmptyScripts } from "./empty-outputs";
 import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
 
@@ -25,7 +26,7 @@ const ENTRY_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs"]);
 const ENTRY_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 // borgo's own entries are found by these prefixes - by the runtime (its own
 // build), the dev shell and the exporter - so an entry may not start with one
-const OWN_PREFIXES = ["client", "islands-client", "refresh"];
+const OWN_PREFIXES = ["client", "islands-client", "islands-react", "refresh"];
 
 export type ClientEntrySource = { name: string; file: string };
 
@@ -274,7 +275,7 @@ export async function buildSharedModules(
         }
       : null;
   const entrypoints = [...new Set(resolved.values())];
-  const result = await Bun.build({
+  const result = await dropEmptyScripts(await Bun.build({
     entrypoints,
     outdir: options.outDir,
     target: "browser",
@@ -289,7 +290,7 @@ export async function buildSharedModules(
     metafile: true,
     ...(options.dev ? { sourcemap: "inline" as const } : options.sourceMaps ? { sourcemap: "external" as const } : {}),
     throw: false,
-  } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+  } as Parameters<typeof Bun.build>[0] & { metafile: boolean }));
   const outputs = result.outputs.map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
   // a file the last build that worked wrote too, unchanged, is still served
   const served = new Set(options.previous ?? []);
@@ -439,7 +440,7 @@ export type ClientBuildOptions = {
 // holds it to what those entry points actually reach
 export const BROWSER_MODULES = new Set([
   "adapter-islands", "api", "asset-origin", "card", "changed", "client", "client-api", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "dev-report", "env", "feeds",
-  "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "images-remote", "index", "internal", "island-table", "islands-runtime",
+  "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "images-remote", "index", "internal", "island-table", "islands-react", "islands-runtime",
   "isr", "llms", "localize-head", "messages", "mount", "mutation", "packages", "page-middleware", "page-state", "pwa-app", "redirects", "refresh-runtime",
   "robots", "route-boundary", "router", "runtime", "shared-socket", "sitemap", "sites", "tab", "theme", "translator", "undecided", "view-transition",
 ]);
@@ -625,7 +626,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
       }
     : null;
   const guard = serverCodeGuard(undefined, undefined, options.failing?.who);
-  const bundle = () => Bun.build({
+  const bundle = async () => dropEmptyScripts(await Bun.build({
     entrypoints: entries.map((entry) => entry.file),
     outdir: options.outDir,
     target: "browser",
@@ -649,7 +650,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     // only on request, and it is taken out of what is served
     ...(options.dev ? { sourcemap: "inline" as const } : options.sourceMaps ? { sourcemap: "external" as const } : {}),
     throw: false,
-  } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+  } as Parameters<typeof Bun.build>[0] & { metafile: boolean }));
   let result = await bundle();
   if (result.success && learnUses(define, (result as unknown as BuiltMeta).metafile)) {
     const kept = new Set(options.previous ?? []);

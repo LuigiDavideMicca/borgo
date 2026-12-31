@@ -38,7 +38,7 @@ export default function Home() {
 
 A layout may export `scripts` too, for every page under it. A document loads the entries its layouts ask for, outermost first, then its page's, each once. A page that names an entry `client/` does not hold refuses the boot, naming the page and the entries there are — a misspelt name is a widget that would never mount, with nothing said.
 
-Names are letters, digits, `-` and `_`, starting with a letter or a digit; the build refuses any other, two files with one name (`widgets.ts` and `widgets.tsx`), and a name that starts with `client`, `islands-client` or `refresh`, the prefixes borgo finds its own scripts by.
+Names are letters, digits, `-` and `_`, starting with a letter or a digit; the build refuses any other, two files with one name (`widgets.ts` and `widgets.tsx`), and a name that starts with `client`, `islands-client`, `islands-react` (since 2.0) or `refresh`, the prefixes borgo finds its own scripts by.
 
 ## What the document gets
 
