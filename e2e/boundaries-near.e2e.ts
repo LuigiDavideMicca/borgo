@@ -53,11 +53,17 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   return <div id="untouched">
     <input id="range" type="range" onInput={on} /><input id="color" type="color" onInput={on} /><input id="most" type="range" max="10" defaultValue="99" onInput={on} />
     <input id="mail" type="email" defaultValue=" a@b.test " onInput={on} /><textarea id="lines" defaultValue={"\\n a\\n b"} onInput={on} /><select id="none" onInput={on} onChange={on} /><select id="off" onChange={on}><option disabled>x</option><option>y</option></select>
-    <input id="moved" type="range" onInput={on} /><s>{heard.join()}</s>
+    <input id="mails" type="email" multiple defaultValue=" a@b.test , c@d.test " onInput={on} /><input id="moved" type="range" onInput={on} /><s>{heard.join()}</s>
   </div>;
 }`),
   // server children that nobody has seen yet, with a client component among them
   "components/Fold.tsx": client('export function Fold({ children, id = "fold" }: { children?: ReactNode; id?: string }) { const [open, set] = useState(false); return <div style={{ display: "contents" }}><button id={id} onClick={() => set(true)}>open</button>{open && children}</div>; }'),
+  // a page that takes a while to be taken over, and is drawn again as soon as it is
+  "components/Slow.tsx": client('import { useLayoutEffect } from "react";\nconst busy = (ms: number) => { for (const end = performance.now() + ms; typeof window !== "undefined" && performance.now() < end; ); };\nconst One = () => (busy(30), <i />);\nexport function Slow() { const [text, set] = useState(""); const [n, again] = useState(0); useLayoutEffect(() => again(1), []); return <><input id="slow" data-n={n} value={text} onChange={(e) => set(e.target.value)} />{Array.from({ length: 12 }, (_, k) => <One key={k} />)}<u>{text}</u></>; }'),
+  // without a box: nothing the window could be near to
+  "components/Banner.tsx": client('export function Banner() { const [on, set] = useState(false); useEffect(() => set(true), []); return <div id="banner" style={{ display: on ? "block" : "none" }}>banner</div>; }'),
+  "components/Styled.tsx": client('export function Styled() { useEffect(() => void (document.title = "styled is here"), []); return <style>{"h1{color:navy}"}</style>; }'),
+  "components/Many.tsx": client('export function Many() { const [all, set] = useState(["a"]); const [n, again] = useState(0); return <><select id="many" multiple value={all} onChange={(e) => set([...e.target.selectedOptions].map((one) => one.value))}><option>a</option><option>b</option><option>c</option></select><button id="more" onClick={() => again(n + 1)}>more {n}</button><u>{all.join()}</u></>; }'),
   "components/Bare.tsx": client('export function Bare() { useEffect(() => void (document.title = "bare is here"), []); return null; }'),
   "components/Wrong.tsx": client('export function Wrong() { useEffect(() => console.error("wrong once it is live"), []); return <b>wrong</b>; }'),
   "lib/kept.tsx": 'import { keep } from "borgo-framework/keep";\nimport { Count } from "../components/Count";\nexport const Card = keep("card", { revalidate: 3600 }, () => <div className="card"><Count text="card" /></div>);\n',
@@ -73,6 +79,10 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/fold.tsx": page(`<h1>fold</h1>${gap()}<Fold><section><p dangerouslySetInnerHTML={{ __html: "<i>raw</i>" }} /><Count text="inner" /></section><Fold id="deep"><p>text</p><Count text="deepest" /><Fold id="last"><Count text="end" /></Fold></Fold></Fold>`).replace("\nimport { Fields", '\nimport { Fold } from "../components/Fold";\nimport { Fields'),
   "pages/tree.tsx": page(`<h1>tree</h1>${gap()}<Provide><Read /><Under /><Count text="in" /></Provide>`).replace("\nimport { Fields", '\nimport { Provide, Read, Under } from "../components/Theme";\nimport { Fields'),
   "pages/bare.tsx": page(`<h1>bare</h1>${gap()}<div id="holds"><Bare /></div>`).replace("\nimport { Fields", '\nimport { Bare } from "../components/Bare";\nimport { Fields'),
+  "pages/slow.tsx": page(`<h1>slow</h1>${gap()}<Slow />`).replace("\nimport { Fields", '\nimport { Slow } from "../components/Slow";\nimport { Fields'),
+  "pages/banner.tsx": page(`<h1>banner</h1>${gap()}<div><Banner /></div>`).replace("\nimport { Fields", '\nimport { Banner } from "../components/Banner";\nimport { Fields'),
+  "pages/styled.tsx": page(`<h1>styled</h1>${gap()}<div><div style={{ display: "contents" }}><Styled /></div>.</div>`).replace("\nimport { Fields", '\nimport { Styled } from "../components/Styled";\nimport { Fields'),
+  "pages/many.tsx": page(`<h1>many</h1><Many />`).replace("\nimport { Fields", '\nimport { Many } from "../components/Many";\nimport { Fields'),
   "pages/wrong.tsx": page(`<h1>wrong</h1>${gap()}<Wrong />`).replace("\nimport { Fields", '\nimport { Wrong } from "../components/Wrong";\nimport { Fields'),
   "pages/isles.tsx": page(`<h1>isles</h1><Island name="InVue" client="visible" />${gap()}<Island name="Isle" client="visible" />${gap()}<Count text="one" />`),
   "pages/kept.tsx": page(`<h1>kept</h1><img name="createTreeWalker" alt="" /><img name="querySelectorAll" alt="" /><img name="head" alt="" />${gap()}<Card /><Count text="one" />`, 'export const revalidate = "manual";').replace("\nimport { Fields", '\nimport { Card } from "../lib/kept";\nimport { Fields'),
@@ -198,7 +208,7 @@ test.describe("a build", () => {
       await settle(page);
       expect(seen.react()).toBe(false);
       expect([seen.files.length, seen.files[0]!.name.startsWith("b-wait-")]).toEqual([1, true]);
-      expect(seen.sum()).toBeLessThanOrEqual(1_800);
+      expect(seen.sum()).toBeLessThanOrEqual(2_000);
       // near is not seen
       await page.evaluate(() => scrollTo(0, innerHeight * 2.7));
       await expect.poll(() => isLive(page, "one")).toBe(true);
@@ -297,6 +307,76 @@ test.describe("a build", () => {
     } finally {
       await (there as Browser).close();
     }
+  });
+
+  for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) test(`${name}: every letter typed while React arrives and takes the page over is there, and heard; and every choice of a list of many`, async () => {
+    const there = await engine.launch().catch((error: unknown) => String(error).split("\n")[0]!);
+    if (typeof there === "string") return test.skip(true, `${name} is not installed here: ${there}`);
+    test.setTimeout(90_000);
+    try {
+      const letters = "abcdefghijklmnopqrstuvwxyz0123456789";
+      for (const wait of [0, 100, 200, 300, 400]) {
+        const page = await there.newPage();
+        await page.route(/\/assets\/b-(?!wait)/, async (route) => (await new Promise((done) => setTimeout(done, 250 + wait)), route.continue()));
+        await page.goto(`${bases.intarsio}/slow`);
+        await page.locator("#slow").focus();
+        await page.keyboard.type(letters, { delay: 30 });
+        await expect.poll(() => isLive(page, "slow")).toBe(true);
+        await expect(page.locator("u")).toHaveText(letters);
+        expect(await page.locator("#slow").inputValue()).toBe(letters);
+        await page.close();
+      }
+      const page = await there.newPage();
+      const free = await hold(page);
+      await page.goto(`${bases.intarsio}/many`);
+      await page.locator("#many").selectOption(["a", "c"]);
+      free();
+      await expect(page.locator("u")).toHaveText("a,c");
+      await page.locator("#more").click();
+      await expect(page.locator("#more")).toHaveText("more 1");
+      expect(await page.locator("#many").evaluate((el) => [...(el as HTMLSelectElement).selectedOptions].map((one) => one.value))).toEqual(["a", "c"]);
+    } finally {
+      await (there as Browser).close();
+    }
+  });
+
+  for (const [name, engine] of Object.entries({ firefox, webkit, chromium })) test(`${name}: nothing is reported when the visitor leaves while React is on its way`, async () => {
+    const there = await engine.launch().catch((error: unknown) => String(error).split("\n")[0]!);
+    if (typeof there === "string") return test.skip(true, `${name} is not installed here: ${there}`);
+    try {
+      const wrong: string[] = [];
+      for (const path of ["/far", "/isles"]) for (let i = 0; i < 3; i++) {
+        const page = await there.newPage();
+        page.on("pageerror", (error) => wrong.push(error.message));
+        let asked = 0;
+        // (the next document takes a moment, as one does: the page is there until its first byte)
+        await page.route(/\/plain$/, async (route) => (await new Promise((done) => setTimeout(done, 300)), route.continue().catch(() => {})));
+        await page.goto(`${bases.intarsio}${path}`);
+        await settle(page);
+        await page.route(/\/assets\/.*\.js$/, async (route) => (asked++, await new Promise((done) => setTimeout(done, 5_000)), route.continue().catch(() => {})));
+        await page.locator(path === "/far" ? "#one" : "#isle").scrollIntoViewIfNeeded();
+        await expect.poll(() => asked).toBeGreaterThan(0);
+        await page.evaluate(() => void location.assign("/plain"));
+        await expect(page.locator("h1")).toHaveText("plain");
+        await page.close();
+      }
+      expect(wrong).toEqual([]);
+    } finally {
+      await (there as Browser).close();
+    }
+  });
+
+  test("a component without a box - hidden until its effect, a <style>, one in an element that has none - is near where what holds it is", async ({ page }) => {
+    const seen = await asks(page);
+    for (const [path, here] of [["/banner", () => expect(page.locator("#banner")).toBeVisible()], ["/styled", () => expect(page).toHaveTitle("styled is here")]] as const) {
+      await page.goto(bases.intarsio + path);
+      await settle(page);
+      expect([path, seen.react()]).toEqual([path, false]);
+      await page.evaluate(() => scrollTo(0, innerHeight * 3.7));
+      await here();
+      seen.files.length = 0;
+    }
+    expect(seen.wrong).toEqual([]);
   });
 
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) test(`${name}: a field that nobody touched is not told of, whatever the browser makes of its value`, async () => {
@@ -463,6 +543,8 @@ test.describe("a build", () => {
       press: () => page.mouse.down(),
       key: () => page.keyboard.press("Shift"),
       focus: () => page.locator("#to-near").focus(),
+      // (what a screen reader sends, or a script: nothing was pressed)
+      click: () => page.locator("h1").evaluate((el) => (el as HTMLElement).click()),
       touch: () => page.locator("h1").dispatchEvent("touchstart"),
     };
     for (const [how, wake] of Object.entries(wakes)) {
@@ -513,7 +595,10 @@ test.describe("a build", () => {
     await expect.poll(() => asked).toBe(2);
     fail();
     await page.waitForTimeout(500);
-    expect([asked, wrong.length]).toEqual([2, 1]);
+    // (said a second later: it may be that the visitor is leaving)
+    expect([asked, wrong.length]).toEqual([2, 0]);
+    await expect.poll(() => wrong.length).toBe(1);
+    expect(asked).toBe(2);
     await page.locator("#two").hover();
     await page.mouse.down();
     await expect.poll(() => asked).toBe(3);

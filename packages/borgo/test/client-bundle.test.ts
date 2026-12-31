@@ -197,7 +197,9 @@ describe.if(sameBun)("the weight of borgo's own code in the client entries", () 
   // the rule of 2.0: the same source ships no more JavaScript than under 1.7.0.
   // The two entries as that tag generated them (they registered the runtime
   // images of an app without any), bundled the same way from its sources
-  // (a page of islands was one file there, with React in it. `paid`: what an entry may weigh over it, and why)
+  // (a page of islands was one file there, with React in it. `paid`: what an entry may weigh over it, and why.
+  // islandsLive, 23 B since 31/12: a download of React that fails while another island comes near is asked for once more -
+  // that island stayed dead - and is not reported to a visitor who is leaving the page)
   test(`an app that uses nothing newer ships no more of it than under ${budget.reference.version}`, () => {
     for (const [entry, was] of Object.entries(budget.reference.entries)) {
       const paid = budget.reference.paid[entry] ?? { bytes: 0, gzip: 0 };

@@ -299,7 +299,10 @@ export function classifyPages(pages: readonly { file: string; roots: readonly st
     }
     // (what a package exports under that name is its own; in the app it is a word that is misspelt)
     for (const { file } of modules) {
-      if (factsOf(file).hydrate !== null || /[\\/]node_modules[\\/]/.test(file)) continue;
+      if (/[\\/]node_modules[\\/]/.test(file)) continue;
+      const nearly = factsOf(file).hydrate === undefined && namesOf(file).find((name) => /^hydrat/.test(name));
+      if (nearly) warnings.add(`${where(file)} begins with "use client" and exports ${nearly}, which borgo does not read: a component that waits to be near says export const hydrate = "visible"`);
+      if (factsOf(file).hydrate !== null) continue;
       throw new BoundaryBuildError(`${where(file)} begins with "use client" and exports hydrate as something else than the one thing it may say: write export const hydrate = "visible", as a statement of its own and with the value written out, or take the export away - the build reads it without running the file`);
     }
     const awake = modules.filter(({ file }) => factsOf(file).hydrate !== "visible").map(({ file }) => where(file));

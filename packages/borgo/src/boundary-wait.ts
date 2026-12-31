@@ -1,6 +1,6 @@
 // What a server page loads whose client components all say `export const hydrate = "visible"` (BORGO_ENGINE=2): the
 // markers they stand between are read, and the page's entry - the components, and React - is asked for when the first of
-// them is within half a screen of the window, or at the first pointer, touch, key or focus on the page. Then the whole page
+// them is within half a screen of the window, or at the first pointer, touch, key, focus or click on the page. Then the whole page
 // starts, one tree as ever: nothing here draws anything. `.borgo/b-wait.tsx` is this file, the same for every such page.
 //
 // THE TIME IN BETWEEN is new: the entry used to read a document that had just been parsed. Whatever puts HTML in the page
@@ -25,15 +25,20 @@ export function waitForNear(): void {
   const NODES = 129; // elements and comments
 
   const near: Element[] = [];
-  // the elements of a client component, as the server drew it; or what it stands in, where it drew none
+  // the elements of a client component, as the server drew it; or what it stands in, where it drew none that has a box:
+  // nothing is ever near the window without one, and a component that shows itself once it is live would never be
+  const boxed = (el: Element) => el.getClientRects().length > 0;
   const add = (marker: Comment) => {
     const at = walk(marker.parentNode!, NODES);
     at.currentNode = marker;
     const before = near.length;
+    let holds = marker.parentNode as Element;
     for (let n = at.nextSibling(); n && !/^~\//.test((n as Comment).data); n = at.nextSibling())
-      // (one that has no box of its own is where what it holds is)
-      if (n instanceof Element) near.push(...(getComputedStyle(n).display === "contents" ? all(n, "*") : [n]));
-    if (near.length === before) near.push(marker.parentNode as Element);
+      // (display: contents: where what it holds is)
+      if (n instanceof Element) near.push(...(boxed(n) ? [n] : all(n, "*").filter(boxed)));
+    if (near.length > before) return;
+    while (!boxed(holds) && holds.parentElement) holds = holds.parentElement;
+    near.push(holds);
   };
   const read = (root: Node) => {
     const at = walk(root, 128);
@@ -65,31 +70,42 @@ export function waitForNear(): void {
   // (_valueTracker: what React last knew of a field. A box that is ticked is not told: the event is a click, and a click is
   // everybody's around it)
   const typed = new Map<Field, string>();
+  const FIELDS = "input,textarea,select";
   const chosen = (el: Field) => el instanceof HTMLSelectElement || el.type === "file";
+  // (of a list: each of its options, chosen or not)
+  const says = (el: Field) => (el instanceof HTMLSelectElement ? Array.from(el.options, (one) => +one.selected).join("") : el.value);
   // what it shows when nobody has touched it, which is not always what is written: a range has a middle, an address is
   // trimmed, a list stands at the first that may be chosen. A field with the same attributes says it
   const untouched = (el: Field) => {
     if (el instanceof HTMLTextAreaElement) return el.defaultValue;
-    if (el instanceof HTMLSelectElement) return (el.cloneNode(true) as Field).value;
+    if (el instanceof HTMLSelectElement) return says(el.cloneNode(true) as Field);
     const own = make("input");
-    for (const name of ["type", "min", "max", "step", "value"]) if (el.hasAttribute(name)) own.setAttribute(name, el.getAttribute(name)!);
+    // (`multiple` first: of a type that is set, Chromium reads the value as one address)
+    for (const name of ["multiple", "type", "min", "max", "step", "value"]) if (el.hasAttribute(name)) own.setAttribute(name, el.getAttribute(name)!);
     return own.value;
   };
+  // (a field of an island, whose React is there)
+  const theirs = new Set<EventTarget | null>();
+  const keep = (el: Field) => theirs.has(el) || /^(?:checkbox|radio)$/.test(el.type) || typed.set(el, says(el));
+  // What is typed while React takes the page over nobody hears either, until all of it is there
+  const more = ({ target }: Event) => (target as Element).matches?.(FIELDS) && keep(target as Field);
   const note = () => {
-    for (const el of all<Field>(document, "input,textarea,select")) {
-      if ("_valueTracker" in el || /^(?:checkbox|radio)$/.test(el.type)) continue;
-      if (el.value !== untouched(el)) typed.set(el, el.value);
-    }
+    for (const el of all<Field>(document, FIELDS))
+      if ("_valueTracker" in el) theirs.add(el);
+      else if (says(el) !== untouched(el)) keep(el);
+    addEventListener("input", more, true);
   };
   const tell = () => {
+    removeEventListener("input", more, true);
     for (const [el, value] of typed) {
       const known = (el as { _valueTracker?: { setValue: (value: string) => void } })._valueTracker;
       if (!known && !Object.keys(el).some((key) => key.startsWith("__reactProps"))) continue;
       typed.delete(el);
-      if (el.value !== value && el.type !== "file") {
+      if (says(el) !== value && el.type !== "file") {
         // (typed on since, which React has heard; or drawn again already, with the component's own)
-        if (!chosen(el) && el.value !== untouched(el)) continue;
-        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
+        if (el instanceof HTMLSelectElement) Array.from(el.options, (one, n) => (one.selected = value[n] === "1"));
+        else if (el.value !== untouched(el)) continue;
+        else Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
       }
       known?.setValue(`\0${value}`);
       el.dispatchEvent(new Event(chosen(el) ? "change" : "input", { bubbles: true }));
@@ -113,7 +129,9 @@ export function waitForNear(): void {
         watch.disconnect();
         if (globalThis.__BORGO_NAVIGATION__) removeEventListener("popstate", pop);
         note();
-        here.live(() => void setTimeout(tell));
+        // (as soon as React has drawn it, and drawn again what asked for it there: a letter typed in between would be the
+        // first of a field that is empty again)
+        here.live(() => queueMicrotask(tell));
       },
       (error) => {
         // said once, and asked for again as the next is near or something is touched, or when the network is back
@@ -121,7 +139,8 @@ export function waitForNear(): void {
         if (!failed) {
           failed = true;
           addEventListener("online", go);
-          reportError(new Error("borgo: the client components of this page could not be loaded: no network, or a deploy took their files (docs/deploy.md)", { cause: error }));
+          // (a second later: Firefox and WebKit end the downloads of a page that is being left as ones that failed)
+          setTimeout(() => reportError(new Error("borgo: the client components of this page could not be loaded: no network, or a deploy took their files (docs/deploy.md)", { cause: error })), 1000);
         }
         if (again) go();
       },
@@ -129,5 +148,5 @@ export function waitForNear(): void {
   };
   const watch = new IntersectionObserver((seen) => seen.some((one) => one.isIntersecting) && go(), { rootMargin: "50%" });
   near.forEach((el) => watch.observe(el));
-  for (const type of ["pointerdown", "touchstart", "keydown", "focusin"]) addEventListener(type, go, { capture: true, passive: true });
+  for (const type of ["pointerdown", "touchstart", "keydown", "focusin", "click"]) addEventListener(type, go, { capture: true, passive: true });
 }

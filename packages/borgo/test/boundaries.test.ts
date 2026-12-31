@@ -231,6 +231,9 @@ describe("the graph of a server page", () => {
     const some = near({ A: VISIBLE, B: "", C: VISIBLE });
     expect(some.pages["n.tsx"]!.waits).toBeUndefined();
     expect(some.warnings).toEqual([expect.stringMatching(/^pages\/n\.tsx: its client components do not wait to be near.*c\/B\.tsx does not say export const hydrate = "visible"/)]);
+    // (a word that is nearly the one, where no other component says it)
+    expect(near({ A: 'export const hydration = "visible";' }).warnings).toEqual([expect.stringMatching(/^c\/A\.tsx begins with "use client" and exports hydration, which borgo does not read: .*export const hydrate = "visible"/)]);
+    expect(near({ A: "export const Hydrate = () => null;" }).warnings).toEqual([]);
     // nobody asked to wait: nothing to say, and nothing in the page
     expect([near({ A: "", B: "" }).warnings, near({ A: "" }).pages["n.tsx"]]).toEqual([[], { modules: [{ file: "/app/c/A.tsx", names: ["A"] }], borgo: false }]);
   });
