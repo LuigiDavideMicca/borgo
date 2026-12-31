@@ -487,7 +487,7 @@ What the loader returns is the layout's props, beside `children`. The page under
 
 - **No waterfall.** The loaders of a route — every layout's and the page's — start together. A level of layout does not add a round trip, and a layout cannot hand its result to the page's loader: each asks for what it needs, and [`once`](#asking-once-per-request) keeps two that ask for the same thing from fetching it twice.
 - **A layout can guard.** A loader that returns a `Response` — `redirect("/login")` — answers for every page under it, and for their form actions: the layouts' loaders are heard before an action runs, so a request a layout refuses has changed nothing. The outermost layout speaks first and is not kept waiting by the ones under it. It decides what is answered, not what is requested meanwhile: the page's loader has started beside it, so data that must not even be requested has to be refused by `middleware.ts` or by the API, which is where authorization lives anyway.
-- **It stays mounted.** Between two pages under the same layout the layout is re-rendered with fresh data and not unmounted: its state, its scroll position and its subscriptions survive the navigation. (Between server pages, where the app has [`"navigation": true`](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1); without it each is a document.) The loader runs again on every navigation, with the page's.
+- **It stays mounted.** Between two pages under the same layout the layout is re-rendered with fresh data and not unmounted: its state, its scroll position and its subscriptions survive the navigation. (Between server pages, where the app has [`"navigation": true`](client-navigation.md#going-between-server-pages-without-a-document); without it each is a document.) The loader runs again on every navigation, with the page's.
 - **Errors are the route's.** A layout loader that throws fails the request as a page's does, and `_500.tsx` answers. The frame around `_500.tsx` may be the thing that failed, so there the rule is different: if a layout's loader throws or redirects while the error page is being rendered, the error page is rendered without its layouts rather than not at all.
 - **Static export** freezes data into files, a layout's as much as a page's: a page under a layout with a loader is exported only when the page says `export const prerender = true`.
 - **Shared copies.** A page with `revalidate` is rendered once for everyone, layouts included: what a layout's loader reads from `session` there is what a page's loader would, which is nothing.
@@ -602,7 +602,7 @@ export default function PhotoModal({ id, title }: { id: number; title: string })
 
 #### A server page over a server page
 
-With [`"borgo": { "engine": "intarsio", "navigation": true }`](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1) in `package.json` an interceptor may name a page that says `hydrate = false`. It is then a server component, like the page, and is shown over the server pages under the layout; from a hydrated page such a link opens the page itself. What is above holds, but for this:
+With [`"borgo": { "engine": "intarsio", "navigation": true }`](client-navigation.md#going-between-server-pages-without-a-document) in `package.json` an interceptor may name a page that says `hydrate = false`. It is then a server component, like the page, and is shown over the server pages under the layout; from a hydrated page such a link opens the page itself. What is above holds, but for this:
 
 - **Escape closes it**, and so does a link to the page under it: both are the step back, or the steps, that opened it. `preventDefault()` on the key keeps it open.
 - **The keyboard goes in**, to an `autofocus` or the first heading, and back to where it was when it is closed. A modal still needs what makes it one: a `<dialog>` opened with `showModal()` in a client component, or `role="dialog"`.
@@ -626,7 +626,7 @@ export const loadTasks = cache((api: ApiReader) => api("GET /api/tasks"));
 const { tasks } = await loadTasks(useApi());
 ```
 
-It lasts for one page and is no cache between requests. It is a saving and not a promise: where `react-dom/server` draws the page, the question is asked each time ([what `cache()` is](client-navigation.md#server-pages-borgo_engine2)).
+It lasts for one page and is no cache between requests. It is a saving and not a promise: where `react-dom/server` draws the page, the question is asked each time ([what `cache()` is](client-navigation.md#server-pages)).
 
 **Loaders have `once`.** The loaders of a route run side by side and cannot hand each other anything either, so `once(key, load)` is on every loader's context. The first loader to ask under a key starts the work; whoever asks under the same key, while it runs or after, is given the same promise:
 

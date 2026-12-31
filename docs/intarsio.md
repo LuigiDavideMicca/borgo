@@ -1,6 +1,6 @@
 # Intarsio
 
-Intarsio is borgo's own engine for pages. It writes the HTML of a page in place of `react-dom/server`, faster, and it draws [server pages](client-navigation.md#server-pages-borgo_engine2): components that run on the server and are never sent to the browser, with `"use client"` components where you want them. It is new in 2.0 and off until you ask for it. An app that does not ask is drawn by `react-dom/server`, as in 1.x, and loads nothing of Intarsio.
+Intarsio is borgo's own engine for pages. It writes the HTML of a page in place of `react-dom/server`, faster, and it draws [server pages](client-navigation.md#server-pages): components that run on the server and are never sent to the browser, with `"use client"` components where you want them. It is new in 2.0 and off until you ask for it. An app that does not ask is drawn by `react-dom/server`, as in 1.x, and loads nothing of Intarsio.
 
 React stays React: your components, hooks and islands are the same, and in the browser it is React that takes the page over.
 
@@ -23,7 +23,7 @@ borgo build --intarsio
 
 `borgo export` and `borgo check` take the flag too. `borgo start` needs nothing: [it follows its build](#a-start-follows-its-build).
 
-`"engine": "react"` is the default, written out. `"navigation": true`, beside `"engine": "intarsio"`, also turns on [going between server pages without a document](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1). There are no other keys, and a word borgo does not know stops the command and says what to write ([BORGO_E2005](errors.md#borgo_e2005)).
+`"engine": "react"` is the default, written out. `"navigation": true`, beside `"engine": "intarsio"`, also turns on [going between server pages without a document](client-navigation.md#going-between-server-pages-without-a-document). There are no other keys, and a word borgo does not know stops the command and says what to write ([BORGO_E2005](errors.md#borgo_e2005)).
 
 The environment variables work as well. The first of these that says something is heard:
 

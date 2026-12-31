@@ -90,7 +90,7 @@ export async function action({ request, api, denied }: ActionContext) {
 
 A page with `revalidate`, or a kept component, that settles a batch other pages wait in runs their callbacks, and is not kept that time. That is of a batch that keeps a list of functions and calls them. One that gives each page a promise runs nothing of theirs: what follows an `await` goes on in its own request.
 
-A [server component](client-navigation.md#server-pages-borgo_engine2) takes them with a hook:
+A [server component](client-navigation.md#server-pages) takes them with a hook:
 
 ```tsx no-check
 import { usePermissions } from "borgo-framework/permissions";

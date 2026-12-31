@@ -1,6 +1,6 @@
 # Content in Markdown
 
-What this covers: the pages of an app that are written rather than computed - a blog, the docs, a changelog - kept as Markdown files beside the code. A `content.ts` at the app root names the folders, each a collection; the build reads every file once, checks its frontmatter against a schema the app chooses, renders it to HTML, colours its code, makes its images into sizes, checks every link it makes inside the site, and writes the result where loaders read it through `content`. Nothing is parsed at request time. New in 1.4: the job of the hand-written `scripts/content.ts` a site carried until now, and of `gray-matter` with `marked` or MDX in Next.js.
+What this covers: the pages of an app that are written rather than computed - a blog, the docs, a changelog - kept as Markdown files beside the code. A `content.ts` at the app root names the folders, each a collection; the build reads every file once, checks its frontmatter against a schema the app chooses, renders it to HTML, colours its code, makes its images into sizes, checks every link it makes inside the site, and writes the result where the pages read it on the server, through `content`. Nothing is parsed at request time. New in 1.4: the job of the hand-written `scripts/content.ts` a site carried until now, and of `gray-matter` with `marked` or MDX in Next.js.
 
 ## A collection
 
@@ -26,7 +26,7 @@ export const content = defineContent({
 });
 ```
 
-And in the same file, the line that types the entries' data for every loader that reads them - `CollectionsOf` is the type imported above:
+And in the same file, the line that types the entries' data wherever they are read - `CollectionsOf` is the type imported above:
 
 ```ts continues
 declare module "borgo-framework" {
@@ -79,39 +79,70 @@ The first paragraph is the excerpt when the frontmatter has no description.
 
 `defineContent` refuses a setting it does not know, a name that is not lower case letters, digits and `-`, a folder that overlaps another collection's or holds its `file`, a `dir` and a `file` together, a `url` with a param other than `slug`, and a schema that is not a Standard Schema, where `content.ts` is written. The schema library is the app's own dependency - `bun add -d zod` - and nothing of it reaches a browser: `content.ts` is run by the build, and the `declare module` block is a type.
 
-## Reading it in a loader
+## Reading it in a page
+
+A component of a [server page](pages-and-routing.md#server-pages) reads the entries where it draws them. The list of a blog:
+
+```tsx
+// pages/blog/index.tsx
+import { content } from "borgo-framework";
+
+export const hydrate = false;
+export const head = { title: "Blog" };
+
+export default function Blog() {
+  return (
+    <main>
+      <h1>Blog</h1>
+      <ul>
+        {content.getCollection("blog").map((post) => (
+          <li key={post.slug}>
+            <a href={post.url}>{post.title}</a> <time>{post.data.date}</time>
+            <p>{post.excerpt}</p>
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+```
+
+One entry has an address of its own, which may name nothing, and a title. Both have to be known before the page is drawn, so there [a loader](pages-and-routing.md#loaders) finds it:
 
 ```tsx
 // pages/blog/[slug].tsx
-import { content, notFound, type LoaderContext } from "borgo-framework";
+import { content, notFound, type Head, type LoaderContext } from "borgo-framework";
 
 export const hydrate = false;
 
-export async function loader({ params }: LoaderContext<"/blog/[slug]">) {
+export function loader({ params }: LoaderContext<"/blog/[slug]">) {
   const post = content.getEntry("blog", params.slug);
-  if (!post) return notFound();
-  return { title: post.title, date: post.data.date, html: post.html, toc: post.toc };
+  return post ? { post } : notFound();
 }
 
-type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
+type Props = Exclude<ReturnType<typeof loader>, Response>;
 
-export default function Post({ title, date, html, toc }: Props) {
+export const head = ({ post }: Props): Head => ({ title: post.title, meta: [{ name: "description", content: post.excerpt }] });
+
+export default function Post({ post }: Props) {
   return (
     <main>
-      <h1>{title}</h1>
-      <time>{date}</time>
+      <h1>{post.title}</h1>
+      <time>{post.data.date}</time>
       <nav>
-        {toc.map((t) => (
+        {post.toc.map((t) => (
           <a key={t.id} href={`#${t.id}`}>
             {t.text}
           </a>
         ))}
       </nav>
-      <article dangerouslySetInnerHTML={{ __html: html }} />
+      <article dangerouslySetInnerHTML={{ __html: post.html }} />
     </main>
   );
 }
 ```
+
+The whole entry stays on the server: the browser gets what is drawn of it. That is so on a page with `hydrate = false`. On [a page that hydrates whole](pages-and-routing.md#the-page-that-hydrates-whole), and in the props of a `"use client"` component, hand over the fields that are shown and not the entry: those props travel to the browser, `markdown` and all.
 
 | Call | What it returns |
 | --- | --- |
@@ -141,7 +172,7 @@ An entry is:
 | `markdown` | The body as written, without the frontmatter, its lines ending in `\n` whatever the checkout wrote - a Windows checkout's `\r\n` never reaches an entry: for an `llms.txt`, or a page that shows the source. It holds what the HTML drops - comments, raw HTML shown as text - so it stays on the server unless the page means to publish the source. |
 | `alternates` | Language -> address of the same entry in every language it is written in, itself included. `{}` without `languages`. A page of an entry not written in every language writes its head's `hreflang` links from these ([the alternates](i18n.md#the-alternates)): borgo's own name every language of the route, the missing one's 404 included. |
 
-`content` reads `.borgo/content.json`, which the build writes, the first time a loader asks, and keeps it for the life of the process: a lookup is a search of an array in memory, and nothing touches a Markdown file or a disk after that. It is read on the server only - a loader, an action, `sitemap.ts`, `feeds.ts`, a card's `render` - and a call from the browser throws. Hand the page the fields it shows, not the whole entry: the props of a hydrated page travel to the browser.
+`content` reads `.borgo/content.json`, which the build writes, the first time it is asked, and keeps it for the life of the process: a lookup is a search of an array in memory, and nothing touches a Markdown file or a disk after that. It is read on the server only - a component of a server page, a loader, an action, `sitemap.ts`, `feeds.ts`, a card's `render` - and a call from the browser throws, so not in a component of a page that hydrates.
 
 ## The Markdown
 
@@ -311,10 +342,15 @@ declare module "borgo-framework" {
 ```
 
 ```tsx no-check
-// pages/benchmarks.tsx
-export async function loader() {
+// pages/benchmarks.tsx, a server page
+export default function Benchmarks() {
   const [latest] = content.getCollection("runs");
-  return { fastest: latest?.data.fastest, people: content.getCollection("people").map((p) => p.data.name) };
+  return (
+    <main>
+      <p>The fastest: {latest?.data.fastest}</p>
+      <ul>{content.getCollection("people").map((p) => <li key={p.id}>{p.data.name}</li>)}</ul>
+    </main>
+  );
 }
 ```
 
@@ -359,8 +395,9 @@ export const content = defineContent({
 
 ```tsx no-check
 // pages/docs/[slug].tsx
-export async function loader({ params, site }: LoaderContext<"/docs/[slug]">) {
-  return { doc: content.getEntry(`docs-${site!.id}`, params.slug) ?? notFound() };
+export function loader({ params, site }: LoaderContext<"/docs/[slug]">) {
+  const doc = content.getEntry(`docs-${site!.id}`, params.slug);
+  return doc ? { doc } : notFound();
 }
 ```
 
@@ -386,7 +423,9 @@ The `url` is then written without the language, as [`i18n.href`](i18n.md) names 
 // pages/[lang]/blog/[slug].tsx
 import { content, notFound, type LoaderContext } from "borgo-framework";
 
-export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug]">) {
+export const hydrate = false;
+
+export function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug]">) {
   const post = content.getEntry("blog", params.slug, { lang });
   return post ? { title: post.title, html: post.html } : notFound();
 }
@@ -406,21 +445,42 @@ A link between translations is a link between files, `[in Italian](../it/hello.m
 { "url": "/blog/hello", "slug": "hello", "title": "Hello", "heading": "A heading", "id": "a-heading", "text": "The first 140 characters of the section…" }
 ```
 
-A loader hands its address to an island, which fetches it when the reader opens the search and not before:
+The page hands its address to a `"use client"` component, which fetches it when the reader goes to the search and not before:
 
 ```tsx
-import { content, Island } from "borgo-framework";
+// components/search.tsx
+"use client";
 
-export async function loader() {
-  return { search: content.searchIndex("blog") };
-}
+import { useState } from "react";
 
-export default function Blog({ search }: { search: string }) {
-  return <Island name="Search" props={{ index: search }} />;
+type Row = { url: string; title: string; heading?: string; id?: string; text: string };
+
+export function Search({ index }: { index: string }) {
+  const [rows, setRows] = useState<Row[]>();
+  const [asked, setAsked] = useState("");
+  const load = async () => rows ?? setRows(await (await fetch(index)).json());
+  const found = asked && rows ? rows.filter((r) => `${r.title} ${r.heading ?? ""} ${r.text}`.toLowerCase().includes(asked.toLowerCase())) : [];
+  return (
+    <search>
+      <input type="search" aria-label="Search the blog" value={asked} onFocus={load} onChange={(e) => setAsked(e.target.value)} />
+      <ul>
+        {found.slice(0, 8).map((r) => (
+          <li key={r.url + (r.id ?? "")}>
+            <a href={r.id ? `${r.url}#${r.id}` : r.url}>{r.heading ?? r.title}</a>
+          </li>
+        ))}
+      </ul>
+    </search>
+  );
 }
 ```
 
-The scoring is the app's: the index is the data, and an island searches it as it likes.
+```tsx no-check
+// pages/blog/index.tsx, above the list
+<Search index={content.searchIndex("blog")} />
+```
+
+The scoring is the app's: the index is the data, and a component searches it as it likes. In an app without Intarsio the component is an [island](client-navigation.md#islands), `<Island name="Search" props={{ index: content.searchIndex("blog") }} />`.
 
 ## The sitemap and a feed
 
@@ -488,7 +548,7 @@ Neither runs at request time, and nothing of either reaches a browser.
 
 - **Raw HTML is off.** A collection opts in, and even then only tags and attributes that carry no behaviour are kept; see [raw HTML](#raw-html).
 - **Addresses are checked.** A link or an image with a scheme that can run code - `javascript:`, `data:`, `vbscript:` - stops the build, spelled in any case, with entities or with blanks inside it, and in raw HTML its attribute is dropped.
-- **What is text is text.** `title`, `excerpt`, the `text` of `toc` and every field of a search row are plain text, entities decoded: put them in the page as text - `{entry.title}` in JSX, `textContent` in an island - never as HTML. Only `html` is markup, and only `html` the build sanitised.
+- **What is text is text.** `title`, `excerpt`, the `text` of `toc` and every field of a search row are plain text, entities decoded: put them in the page as text - `{entry.title}` in JSX, `textContent` in a client component - never as HTML. Only `html` is markup, and only `html` the build sanitised.
 - **No new request path.** The content is rendered at build; a request reads an entry from memory. The [Content-Security-Policy](security.md#content-security-policy) is unchanged: the HTML carries no script and no event handler, the images are served from `/assets` and the anchors are plain links.
 - **The frontmatter is checked by the app's schema**, and what it returns is what pages see; the build writes nothing it has not checked into `content.json`.
 
@@ -496,7 +556,7 @@ Neither runs at request time, and nothing of either reaches a browser.
 
 - **Markdown, not MDX.** A component inside the prose is a page's job: render the entry's `html` and put the component beside it. MDX's JSX in a file is code, compiled with the app, and that is a different feature.
 - **One folder per collection, one collection per folder**; or one [file](#one-file-and-one-file-as-many-entries) per collection.
-- **A data entry is its data.** A [data collection](#data-json-yaml-and-toml) renders nothing and has no address: a page of its own reads it in a loader. CSV is not read.
+- **A data entry is its data.** A [data collection](#data-json-yaml-and-toml) renders nothing and has no address: a page of its own reads it. CSV is not read.
 - **Ids come from the headings**, by one of the two rules of `headingIds`; there is no `{#custom-id}`.
 - **Link checking covers the site's own addresses.** An address on another host is not fetched.
 - **The whole content is in the render service's memory.** Thousands of long articles are megabytes; a site with far more content than that wants a database and a page of its own.

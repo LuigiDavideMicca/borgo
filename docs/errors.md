@@ -234,7 +234,7 @@ A folder of `pages/` named `(@name)` is a slot of the layout beside it, and this
 
 ## BORGO_E4006
 
-An interceptor - `(.)name` or `(..)name` in a slot - is not written where, or for what, one can stand: the marker is not the first thing in the slot, `(...)` is used, `(..)` goes above `pages/`, no page has the address it intercepts, two files intercept one page in one slot, the page it intercepts says `hydrate = false` and the app is not built with [`BORGO_ENGINE=2` and `BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1) - or is, and every page under the layout hydrates - or it is in a folder `@name` - a slot written without its parentheses, which is a segment of an address: rename the folder to `(@name)`. The message names the file and the case. [Pages and routing](pages-and-routing.md).
+An interceptor - `(.)name` or `(..)name` in a slot - is not written where, or for what, one can stand: the marker is not the first thing in the slot, `(...)` is used, `(..)` goes above `pages/`, no page has the address it intercepts, two files intercept one page in one slot, the page it intercepts says `hydrate = false` and the app is not built with [`BORGO_ENGINE=2` and `BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-without-a-document) - or is, and every page under the layout hydrates - or it is in a folder `@name` - a slot written without its parentheses, which is a segment of an address: rename the folder to `(@name)`. The message names the file and the case. [Pages and routing](pages-and-routing.md).
 
 ## BORGO_E4007
 
@@ -342,7 +342,7 @@ With `BORGO_ENGINE=2`, a client component of a server page — a module that beg
 
 ## BORGO_E4157
 
-A module that reaches a browser bundle imports `borgo-framework/permissions`: a page that hydrates calls `can()` in its component, a `"use client"` module or an island imports it, a file of `client/` does. The check belongs to the server, and a browser's user can edit whatever a browser runs. The build names the file. Ask in the page's `guard` or `loader` — both are taken out of the browser's bundle, and the import goes with them — and hand the component the answer; or ask in a server component of a [server page](client-navigation.md#server-pages-borgo_engine2). [Permissions](permissions.md).
+A module that reaches a browser bundle imports `borgo-framework/permissions`: a page that hydrates calls `can()` in its component, a `"use client"` module or an island imports it, a file of `client/` does. The check belongs to the server, and a browser's user can edit whatever a browser runs. The build names the file. Ask in the page's `guard` or `loader` — both are taken out of the browser's bundle, and the import goes with them — and hand the component the answer; or ask in a server component of a [server page](client-navigation.md#server-pages). [Permissions](permissions.md).
 
 ## BORGO_E4158
 
@@ -439,7 +439,7 @@ A call of `keep()` that cannot be. Its name is not letters, digits, `_`, `.`, `/
 
 ## BORGO_E4212
 
-A module that reaches a browser bundle imports `borgo-framework/keep`: a page that hydrates, a layout such a page shares, a `"use client"` module, an island or a file of `client/`. A component is kept on the server, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of `BORGO_ENGINE=2`. The build names the file. Draw the kept component in a page that exports `hydrate = false`, outside of its client components.
+A module that reaches a browser bundle imports `borgo-framework/keep`: a page that hydrates, a layout such a page shares, a `"use client"` module, an island or a file of `client/`. A component is kept on the server, for the [server pages](client-navigation.md#server-pages) of `BORGO_ENGINE=2`. The build names the file. Draw the kept component in a page that exports `hydrate = false`, outside of its client components.
 
 ## BORGO_E4213
 
@@ -457,7 +457,7 @@ A component made with `live()` answered with a `Response`, a redirect most of th
 A page that exports `revalidate` and shows a component made with `live()` is drawn for each request and not kept. Nobody is shown anything wrong; the page costs a whole render each time. The message says why:
 
 - **The rest of the page read its visitor**: the session, a cookie, the country, or a route of the api that read the session. That part is everybody's. Read it in a live component.
-- **The live component needs its page**: it holds a client component or an `<OnlyIfDrawn>`, or it reads a React context that something on the page may provide. The first visitor who meets it is shown the fallback, or by a [navigation by data](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1) has the document loaded, and for the next minute the page is drawn whole for each request. Then it is kept again, since it may have been one visitor's branch that needed it. Use an `<Island>` for what runs in the browser, and pass the value of a context as a prop.
+- **The live component needs its page**: it holds a client component or an `<OnlyIfDrawn>`, or it reads a React context that something on the page may provide. The first visitor who meets it is shown the fallback, or by a [navigation by data](client-navigation.md#going-between-server-pages-without-a-document) has the document loaded, and for the next minute the page is drawn whole for each request. Then it is kept again, since it may have been one visitor's branch that needed it. Use an `<Island>` for what runs in the browser, and pass the value of a context as a prop.
 - **Its fallback could not be replaced**: it stands inside a client component, the `<head>`, an `<svg>`, a `<select>`, or the fallback holds an island.
 - **Its props cannot be kept with the page**: they are what a kept component's may be - text, numbers, booleans, null, arrays and plain objects.
 - **`borgo export`** refuses the page, since a file has nobody to ask, and publishes nothing. Take the component out of that page, or give the page `revalidate`: it is then left out of the export, and served by `borgo start`.

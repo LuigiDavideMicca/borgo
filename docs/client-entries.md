@@ -197,7 +197,7 @@ An entry runs once per document, against the document the server rendered. So, u
 
 ### An entry that stays: onPage
 
-New in 2.0. An entry that exports `onPage` is called with each page it is on, and says by it that it outlives the page. With [navigation by data](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1), pages whose entries all have an `onPage` are gone between without a document; one entry without it, and the page is a document as before.
+New in 2.0. An entry that exports `onPage` is called with each page it is on, and says by it that it outlives the page. With [navigation by data](client-navigation.md#going-between-server-pages-without-a-document), pages whose entries all have an `onPage` are gone between without a document; one entry without it, and the page is a document as before.
 
 ```ts no-check
 // client/site.ts
