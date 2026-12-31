@@ -2096,13 +2096,16 @@ export async function serve({
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
       const client = clientOf(req);
-      const lets = client === null || visits!.lets(client);
-      if (lets !== true) {
+      let visit = client === null ? null : visits!.enter(client, () => req.signal.aborted);
+      if (visit instanceof Promise) {
+        visit = await visit;
         // as the front says it, where it has no place (rendersBusy, limits.go)
-        if (!(await lets)) return secure(new Response("the server is rendering as many pages as it can; retry in a moment\n", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "Retry-After": "1" } }));
-        if (req.signal.aborted) return new Response(null, { status: 499 });
+        if (!visit) return secure(new Response("the server is rendering as many pages as it can; retry in a moment\n", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "Retry-After": "1" } }));
+        if (req.signal.aborted) {
+          visit.ended();
+          return new Response(null, { status: 499 });
+        }
       }
-      const visit = client === null ? null : new Visit(visits!, client, () => req.signal.aborted);
       if (visit) visitOf.set(req, visit);
       let response: Response;
       // what an action wrote before the page it ends in could not be drawn
@@ -2168,7 +2171,7 @@ export async function serve({
           for (const line of written) response.headers.append("Set-Cookie", line);
         }
       } finally {
-        visit?.ended();
+        visit?.answered();
       }
       // the mark is this process's own word to itself: whatever still carries
       // it here - the error page's loader saying notFound(), an answer passed
