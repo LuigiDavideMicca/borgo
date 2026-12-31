@@ -2,6 +2,9 @@
 // decision 53): every way a form can say its record, in every place a form can stand, by every road from one to the next.
 // BORGO_E2E_OVER=<folder>: the app of navigation-over.e2e.ts, already built
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, type Page } from "@playwright/test";
 import { FORMS, PLACES } from "../packages/borgo/test/fixtures/navigation-forms";
@@ -10,10 +13,21 @@ const program = fileURLToPath(new URL("../packages/borgo/test/navigation-client/
 const given = process.env.BORGO_E2E_OVER;
 let server: ChildProcess | undefined;
 let app: { base: string };
+const holds = mkdtempSync(join(tmpdir(), "borgo-e2e-hold-"));
+const hold = join(holds, "late");
+// the late parts wait for what is done here
+const meanwhile = async (what: () => Promise<void>) => {
+  writeFileSync(hold, "");
+  try {
+    await what();
+  } finally {
+    rmSync(hold, { force: true });
+  }
+};
 
 base.beforeAll(async () => {
   base.setTimeout(240_000);
-  server = spawn("bun", [program, ...(given ? [given] : [])], { env: { ...process.env, BORGO_SERVED_APP: "over", NODE_ENV: "production", BORGO_HOST: "127.0.0.1" }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  server = spawn("bun", [program, ...(given ? [given] : [])], { env: { ...process.env, BORGO_SERVED_APP: "over", NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_E2E_HOLD: hold }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   app = await new Promise((resolve, reject) => {
     let out = "";
     server!.stdout!.on("data", (d: Buffer) => {
@@ -25,6 +39,7 @@ base.beforeAll(async () => {
 });
 base.afterAll(async () => {
   base.setTimeout(60_000);
+  rmSync(holds, { recursive: true, force: true });
   if (!server || server.exitCode !== null) return;
   const gone = new Promise((done) => server!.once("exit", done));
   server.stdin!.end();
@@ -137,10 +152,12 @@ for (const place of PLACES)
 test("what is typed before a late part of the form comes stays, on the first visit and at another record", async ({ tab }) => {
   await tab.comes();
   for (const id of ["1", "2"]) {
-    await tab.goes(`/forms/slow?id=${id}`);
-    await expect(tab.page.locator("[data-id]")).toHaveText(id);
-    await tab.page.locator('[data-form="late"] [name=note]').fill("early " + id);
-    expect(await tab.page.locator("[data-late]").count()).toBe(0);
+    await meanwhile(async () => {
+      await tab.goes(`/forms/slow?id=${id}`);
+      await expect(tab.page.locator("[data-id]")).toHaveText(id);
+      await tab.page.locator('[data-form="late"] [name=note]').fill("early " + id);
+      expect(await tab.page.locator("[data-late]").count()).toBe(0);
+    });
     await tab.is(id);
     await expect(tab.page.locator('[data-form="late"] [name=note]')).toHaveValue("early " + id);
   }
@@ -164,9 +181,11 @@ test("a part that waits with a form without an action in it shows that it waits:
   await tab.comes("/forms/bare?id=1");
   await tab.is("1");
   await tab.fill();
-  await tab.goes("/forms/bare?id=2");
-  await expect(tab.page.locator("main i")).toHaveText("waits");
-  await expect(tab.page.locator("[data-form]")).toHaveCount(0);
+  await meanwhile(async () => {
+    await tab.goes("/forms/bare?id=2");
+    await expect(tab.page.locator("main i")).toHaveText("waits");
+    await expect(tab.page.locator("[data-form]")).toHaveCount(0);
+  });
   await tab.is("2");
   expect(await tab.holds()).toEqual({ bare: [""], same: [""] });
   expect(tab.documents).toBe(0);
@@ -176,8 +195,10 @@ test("a part that waits with nothing in it that posts goes on showing what it ha
   await tab.comes("/forms/asks?id=1");
   await tab.is("1");
   await tab.fill();
-  await tab.goes("/forms/asks?id=2");
-  await expect(tab.page.locator("[data-id]")).toHaveText("1");
+  await meanwhile(async () => {
+    await tab.goes("/forms/asks?id=2");
+    await expect(tab.page.locator("[data-id]")).toHaveText("1");
+  });
   await tab.is("2");
   expect(await tab.holds()).toEqual({ get: ["nts"], keep: ["nts"] });
   expect(tab.documents).toBe(0);
@@ -188,9 +209,11 @@ test("a late form is of the next record when that comes, whatever was read in be
   await tab.is("1");
   await tab.fill();
   // (the part of 2 is given up for a reading of the same address, which brings it)
-  await tab.goes("/forms/slowly?id=2");
-  await expect(tab.page.locator("main i")).toHaveText("waits");
-  await tab.page.evaluate(() => document.querySelector<HTMLElement>("[data-go]")!.click());
+  await meanwhile(async () => {
+    await tab.goes("/forms/slowly?id=2");
+    await expect(tab.page.locator("main i")).toHaveText("waits");
+    await tab.page.evaluate(() => document.querySelector<HTMLElement>("[data-go]")!.click());
+  });
   await tab.is("2");
   expect(await tab.holds()).toMatchObject({ hidden: [""], text: [""], same: [""], get: [""] });
   expect(tab.documents).toBe(0);

@@ -504,6 +504,7 @@ test("the first island of a tab may come in a late part: its entry is asked for 
     const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-iid": label }, ["h", "button", { id: label }, label + " 0"]];
     const a = byLine({ islands: "i.js", files: { ...files, "i.js": "/file/islands.js" } });
     await a.feed(first()); await a.feed(["n", T, ["w", 1, "wait"]]); await settle(here);
+    for (let i = 0; i < 400 && here().textContent !== "wait"; i++) await new Promise((r) => setTimeout(r, 5));
     const before = here().textContent;
     await a.feed(["i", T, "", [], { c: ["Clock", "load", { label: "c" }] }]); await a.feed(["w", T, 1, island("c")]); await a.feed(["z", T, 4]); await a.end(); await settle(here);
     for (let i = 0; i < 400 && !self.log.includes("up c"); i++) await new Promise((r) => setTimeout(r, 5));

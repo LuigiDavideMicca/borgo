@@ -139,7 +139,13 @@ import { Go } from "${up}components/Counter";
 // (what a page finds in no document: known by a name)
 const apart = (name: string) => `<form method="post" action="/api/x" data-apart="${name}"><input type="hidden" name="id" value={id} /><textarea name="note" /><input type="file" name="file" /><input type="password" name="pass" /><p>about it</p></form><form data-apart="${name} asks"><input type="hidden" name="id" value={id} /><textarea name="note" /></form>`;
 const loader = 'export const loader = ({ request }: any) => ({ id: new URL(request.url).searchParams.get("id") ?? "0" });\n';
-const after = "const after = (ms: number) => new Promise((done) => setTimeout(done, ms));\n";
+// (a late part comes after its time, and not while the file a test names is there: what is done meanwhile takes as long as it takes)
+const after = `const after = async (ms: number) => {
+  await new Promise((done) => setTimeout(done, ms));
+  const hold = process.env.BORGO_E2E_HOLD;
+  for (let i = 0; hold && i < 1000 && (await Bun.file(hold).exists()); i++) await new Promise((done) => setTimeout(done, 20));
+};
+`;
 const late = `${after}async function Late({ id, ms = 250 }: { id: string; ms?: number }) {
   await after(ms);
   return <p><input type="hidden" name="id" data-late="" value={id} /></p>;
@@ -198,7 +204,7 @@ export const navigationForms: Record<string, string> = {
   "pages/forms/twice.tsx": page("twice", `<Twice>${all}</Twice>`),
   "pages/forms/whole.tsx": page("whole", "<Suspense fallback={<i>waits</i>}><Whole id={id} /></Suspense>"),
   // (long enough to do something meanwhile, however slow the machine)
-  "pages/forms/slow.tsx": page("slow", `<b data-id="">{id}</b>${forms.late!.replace("<Late ", "<Late ms={2000} ")}`),
+  "pages/forms/slow.tsx": page("slow", `<b data-id="">{id}</b>${forms.late!.replace("<Late ", "<Late ms={50} ")}`),
   "pages/forms/slowly.tsx": page("slowly", "<Suspense fallback={<i>waits</i>}><Whole ms={2000} id={id} /></Suspense>"),
   "pages/forms/asks.tsx": page("asks", '<form method="post"><input name="far" /></form><Suspense fallback={<i>waits</i>}><Asks id={id} /></Suspense>'),
   // (a part with nothing in it but a control, which a component draws, of a form that stands outside)

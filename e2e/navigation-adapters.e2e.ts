@@ -132,12 +132,18 @@ class Tab {
   async is(h1: string) {
     await expect(this.page.locator("h1")).toHaveText(h1);
   }
-  // an island is there once a click counts
+  // an island is there once a click counts. Whether it did is read in the page, in the task after it: an island that is up has
+  // answered by then, however busy the machine, and one that is not lost the click - so none is ever counted twice
   async counts(text: string, from = 0) {
     const button = this.page.locator("[data-borgo-island] button").filter({ hasText: new RegExp(`^${text} \\d+$`) });
     await expect(async () => {
-      await button.click({ timeout: 1000 });
-      await expect(button).not.toHaveText(`${text} ${from}`, { timeout: 200 });
+      const said = await button.evaluate(async (el: HTMLElement) => {
+        el.scrollIntoView({ block: "center" });
+        el.click();
+        await new Promise((done) => setTimeout(done));
+        return el.textContent;
+      }, undefined, { timeout: 1000 });
+      expect(said).not.toBe(`${text} ${from}`);
     }).toPass({ timeout: 10_000 });
     await expect(button).toHaveText(`${text} ${from + 1}`);
   }
