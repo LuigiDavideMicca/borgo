@@ -200,7 +200,7 @@ So once `RevalidateTag("tasks")` has returned, no later request is given the old
 
 ### Limits
 
-| | |
+| Limit | Value |
 | --- | --- |
 | Memory | 32 MiB in each render process, `BORGO_KEEP_BYTES`; a page with live parts counts in `BORGO_CACHE_BYTES` as now |
 | Entries | 4,096; one entry at most 1 MiB; key at most 2 KiB |

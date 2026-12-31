@@ -59,7 +59,7 @@ export default function Poll({ title }: { title: string }) {
 
 `client` says when the browser takes it over:
 
-| | |
+| `client` | When the island starts |
 | --- | --- |
 | `"load"` | as soon as its file is there. The default |
 | `"visible"` | when it scrolls into view: its file is not asked for before |

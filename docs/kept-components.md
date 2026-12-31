@@ -145,7 +145,7 @@ With [`"navigation": true`](client-navigation.md#going-between-server-pages-with
 
 ## Limits
 
-| | |
+| Limit | Value |
 | --- | --- |
 | Memory of kept components | 32 MiB in each render process, `BORGO_KEEP_BYTES` |
 | Memory of kept pages, with their live parts | `BORGO_CACHE_BYTES`, as any [cached page](pages-and-routing.md#cached-pages) |

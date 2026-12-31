@@ -90,7 +90,7 @@ Several mutations of the same data share one `useShown`: call it where the data 
 
 ## What `useMutation` returns
 
-| | |
+| Field | What it is |
 | --- | --- |
 | `run(options)` | Sends the call: the options [`api()`](typed-bridge.md) takes for the route, and a `signal`. It never rejects. It resolves with `{ ok: true, data }` or `{ ok: false, error, aborted }`. |
 | `pending` | A call is on its way, or the page is being read again after one. |
