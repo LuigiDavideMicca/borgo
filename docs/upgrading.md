@@ -169,6 +169,8 @@ A new app from `create-borgo` starts with these ranges. An app scaffolded earlie
 
 **A server component can ask your api.** [`useApi()`](typed-bridge.md#in-a-server-component), called at the top of a component of a page that exports `hydrate = false`, gives it the client its page's loader has. What to do: nothing; an app that does not call it ships the same bytes, and the imported `api()` goes on throwing on the server, now with a message that names it.
 
+**`api()` takes a path of your api and nothing else.** A key whose path does not begin with exactly one `/` is refused before anything is sent, in a loader, a component and the browser. `api("GET @host/x")` was sent to that host until now, from a loader with the visitor's cookie. What to do: nothing, if your routes are written as they are declared; if you build a key from what a visitor sends, pass it in `params`.
+
 **A guard, a loader and an action are handed `can`, `canEach` and `denied`**, for an app that says who may do what in Go ([permissions](permissions.md)). What to do: nothing in an app; a test that writes a `LoaderContext` or an `ActionContext` by hand no longer type-checks without the three, and `loaderContext()` of [`borgo-framework/testing`](testing.md#typescript-borgo-frameworktesting) gives them.
 
 ### CLI and tooling

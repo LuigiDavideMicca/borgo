@@ -981,7 +981,22 @@ export async function serve({
   // a page whose loader was answered by an api route that asked, in an app
   // that asks in go alone and is followed by nothing here
   const heardAsked = new WeakSet<Request>();
-  const asOneRequest = (answers: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
+  // the copy for everybody that is being drawn, in an app that has such pages
+  let copies: RequestStore<Request> | null = null;
+  const heldSaid = new Set<string>();
+  // The client of another page's request, kept in a module, is asked while such
+  // a copy is drawn: what it answers is that visitor's, so nobody keeps the copy
+  const askedBy = (own: Request, call: string) => {
+    const copy = copies?.here();
+    if (!copy || copy === own) return;
+    heardAsked.add(copy);
+    const at = new URL(copy.url).pathname;
+    if (heldSaid.has(at) || heldSaid.size > 2_048) return;
+    heldSaid.add(at);
+    console.error(`borgo: ${at} asked ${call} with the client of another page, which answers as that one's visitor, so its copy is not kept: call useApi() in the component that asks, or take api from the context of the loader [BORGO_E4217]`);
+  };
+  const asOneRequest = (answersAny: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
+    const answers = render && req.headers.get(SHARED_RENDER_HEADER) === "1" ? (req: Request) => (copies ??= new RequestStore<Request>()).run(req, answersAny, req) : answersAny;
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
       askers = new RequestStore<PermissionScope>();
       contexts.follow(true);
@@ -1005,8 +1020,8 @@ export async function serve({
   // permission and imports none has no scope: one is made by the first
   // question, and Go says that nobody decides
   const permissionsFor = (req: Request) => {
-    let scope = scopes.get(req) ?? asker();
-    if (scope) scopes.set(req, scope);
+    // (the request's own or none: who runs here may be another visitor, whose yes would be the answer)
+    let scope = scopes.get(req);
     return permissionsOf((asked) => {
       const running = asker();
       const route = routing?.here();
@@ -1045,7 +1060,8 @@ export async function serve({
   // the browser's cookies go to go, so handlers see the session during ssr
   // and actions; set-cookie headers coming back are forwarded to the browser
   const clientFor = (req: Request, onSetCookie?: (cookies: string[]) => void, told?: (call: string, res: Response) => void) => {
-    const scope = asker();
+    // the request's own: the client may be made by its first question, which another visitor's page may run
+    const scope = scopes.get(req);
     // the copy everybody is served, in an app with live components: go says what its handlers read
     const watched = keeping?.watches && Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
     const heard = scope
@@ -1070,7 +1086,7 @@ export async function serve({
       page: pageAddress(req, Boolean(render)),
       // counted as it leaves and again when it is over: one that was given up
       // on may have been carried out
-      ...(scope ? { sent: (method: string) => (method === "GET" || method === "HEAD" ? () => {} : scope.sending()) } : {}),
+      sent: (method, url) => (askedBy(req, `${method} ${url.pathname}`), !scope || method === "GET" || method === "HEAD" ? undefined : scope.sending()),
     });
     const visit = visitOf.get(req);
     if (!visit) return client;
@@ -1102,6 +1118,8 @@ export async function serve({
   const partOf = (own: Request, req: Request) => {
     const visit = visitOf.get(req);
     if (visit) visitOf.set(own, visit);
+    const scope = scopes.get(req);
+    if (scope) scopes.set(own, scope);
   };
   const loaders = routeLoaders({
     apiUrl,
@@ -1318,7 +1336,7 @@ export async function serve({
     // the n-th is <!--~b<n>.<token>-->, from 1
     // only such a page has a component that can ask: the import is refused in
     // what hydrates (BORGO_E4157)
-    const scope = asker();
+    const scope = scopes.get(req);
     if (route.module.hydrate === false) scope?.late();
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
     let owner = keeping?.page(route);
@@ -1480,7 +1498,7 @@ export async function serve({
         redact: (route) => (text) => redactLocalPathText(text, pathNeedles, () => noteLeak(`pages/${route.file}`, "rendered into its answer to a navigation")),
         onError: (req, error) => {
           if (isHangUp(req, error)) return;
-          asker()?.broke(error);
+          scopes.get(req)?.broke(error);
           if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
         },
         ...(tenanted ? { stampFor: (req: Request) => tenantOf(req).stamp } : {}),
@@ -1801,7 +1819,7 @@ export async function serve({
     const parts = partsAsked.get(req);
     if (parts) return answerParts(req, matched.route, matched.params, parts);
     if (nav) {
-      asker()?.late();
+      scopes.get(req)?.late();
       const over = await interceptor();
       return over ? nav.over(req, url, over.route, matched.params, over, matched.route) : nav.page(req, url, matched.route, matched.params, 200);
     }
@@ -1832,7 +1850,7 @@ export async function serve({
   // has nothing left to say it with, as in answerNotFound
   async function navigationNotFound(nav: NonNullable<typeof navigation>, req: Request, url: URL, cookies: string[]): Promise<Response> {
     if (!notFound) return withCookies(nav.load(req, "error", 404), cookies);
-    asker()?.late();
+    scopes.get(req)?.late();
     const page = await nav.page(req, url, notFound, {}, 404, cookies);
     return page.headers.has(NOT_FOUND_HEADER) ? withCookies(nav.load(req, "error", 404), cookies) : page;
   }
@@ -1896,7 +1914,7 @@ export async function serve({
     const refused = await loaders.askGuards(req, route, params, (more) => cookies.push(...more));
     if (refused) return withCookies(ask.page.lines && navigation ? navigation.respond(req, refused) : refused, cookies);
     // (what is asked of the visitor from here on is asked after the headers, by parts that have a fallback)
-    asker()?.late(true);
+    scopes.get(req)?.late(true);
     const table = await boundaryPages.get(route.file)?.table();
     keeping.page(route, table);
     // (with what usePermissions() reads, as around a page)
@@ -2084,7 +2102,7 @@ export async function serve({
         response = inspector ? await inspector.watch(url, () => handle(req, url)) : await handle(req, url);
         // a component's question that nobody answered, under a Suspense whose
         // fallback the renderer put in its place: nothing has left yet
-        const broken = asker()?.broken();
+        const broken = scopes.get(req)?.broken();
         if (broken && response.status < 500) {
           written = response.headers.getSetCookie();
           void response.body?.cancel().catch(() => {});
@@ -2162,7 +2180,7 @@ export async function serve({
         response.headers.set("Content-Security-Policy", security.cspFor(overlayNonce));
       }
       // last: nothing after this says a cache may keep it
-      asker()?.seal(response);
+      scopes.get(req)?.seal(response);
       if (heardAsked.has(req)) sealPrivate(response);
       return secure(response);
     })))),

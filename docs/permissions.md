@@ -102,7 +102,7 @@ async function Task({ id }: { id: string }) {
 }
 ```
 
-It reads who the page is drawn for from React's tree, so it answers in a component of a page with `hydrate = false` and nowhere else: called after an `await`, in a page that hydrates, or in a render you start yourself, it throws. A document of your own - an e-mail, a PDF - is given `can` as a prop, and that one answers for the page's visitor inside it too, in an effect as well. In a component that is [kept](api-reference.md#borgo-frameworkkeep) the hook answers what its `can:` declares, as the one it is given.
+It reads who the page is drawn for from React's tree, so it answers in a component of a page with `hydrate = false` and nowhere else: called after an `await`, in a page that hydrates, or in a render you start yourself, it throws. It is never called in a callback: `batch.then(() => usePermissions())` is run by whoever settles the batch, and in another visitor's page it answers with the `can` of that visitor. Take `can` at the top of the component, and use it in the callback. A document of your own - an e-mail, a PDF - is given `can` as a prop, and that one answers for the page's visitor inside it too, in an effect as well. In a component that is [kept](api-reference.md#borgo-frameworkkeep) the hook answers what its `can:` declares, as the one it is given.
 
 A route in TypeScript asks as `borgo.Can(r, …)` does in a Go handler: about whoever `permit=` would have asked, before and beside it.
 

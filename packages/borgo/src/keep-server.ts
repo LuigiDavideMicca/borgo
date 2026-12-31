@@ -465,7 +465,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (facts.siteId) headers[SITE_HEADER] = facts.siteId;
       if (kept.per.has("language") && facts.language) headers[LANGUAGE_HEADER] = facts.language;
       const given: Record<string, unknown> = {
-        api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant)),
+        api: allowed(this.at, requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant))),
         once: onceFor(),
         ...placeFact(facts.site),
         ...this.mine,
@@ -534,12 +534,20 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
 
   // --- drawing it ------------------------------------------------------------
 
+  // borgo export: what a component is handed asks as useApi() does, of a page that said it may be asked for
+  const allowed = (at: Asking, api: ApiClient): ApiClient =>
+    ((route: string, ...options: unknown[]) => {
+      const ask = () => (api as unknown as (route: string, ...options: unknown[]) => Promise<unknown>)(route, ...options);
+      const ready = wiring.pageApi?.(at.req).ready?.();
+      return ready ? ready.then(ask) : ask();
+    }) as unknown as ApiClient;
+
   // all that the visitor of a page has, for a component that is not kept
   const theirs = (at: Asking, heard?: (call: string, res: Response) => void) => {
     const { req } = at;
     const facts = factsOf(at);
     return {
-      api: wiring.apiFor(req, undefined, heard),
+      api: allowed(at, wiring.apiFor(req, undefined, heard)),
       once: onceFor(),
       session: sessionFrom(req, render),
       locals: localsFrom(req, render),

@@ -471,11 +471,13 @@ A page that exports `revalidate`, and shows no component made with `live()`, rea
 [`useApi()`](typed-bridge.md#in-a-server-component) gives a server component the client of its page's visitor. Where it cannot be said whose page it is, or where the browser would run the same code, it throws instead of answering. The message says which of these it is:
 
 - **"where no component is being drawn"**: it was called after an `await`, in a callback, or in a function that no component calls. Call it on the first line of the component and keep what it returns: `const api = useApi()`.
+- **"is called in a function that is handed to ..."** and **"is called after an await"**: the same, found by `borgo build`, `borgo dev` and `borgo check` in the source, with the file, the line and the column. The first may answer as another visitor, so it is not left for the page to find out. Move the call to the top of the component, and use `api` in the function.
 - **"outside of a server page"**: the page does not export `hydrate = false`. The browser draws such a page too, and has no visitor's session to hand out. Ask in the page's `loader`, and use what it returns.
 - **"in a client component or an island"**: the same reason, inside a server page. Ask in the server component above it and pass the answer as a prop, or call the imported `api()` from an event or an effect.
 - **"in a render the app started itself"**: an e-mail, a PDF or a fragment drawn from inside a page. Ask before that render, and pass it the answer.
 - **"is no GET"**: a page may be drawn more than once, for one visit, so a component only reads. Write in an [action](pages-and-routing.md#form-actions), in the loader, or in the browser. Until it is moved, nothing is sent.
 - **"when the page it was given for was over"**: the client was kept in a variable of a module, or handed to something that outlives the page. It carries the session of that page's visitor. Call `useApi()` in each component that asks.
+- **"with the client of another page"**, a line of the log: the same mistake, made while the other page is still being drawn, by a page that `revalidate` keeps for everybody. What the client answers is one visitor's, so that copy is not kept.
 
 ## BORGO_E4218
 

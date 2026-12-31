@@ -73,7 +73,8 @@ const readerOf = (page: PageApi): ApiReader =>
   (page.reader ??= ((route: string, ...options: unknown[]) => {
     const refused = (why: string) => kept(Promise.reject(new Error(`useApi(): ${why} ${CODE}`)));
     if (page.over()) return refused(`${JSON.stringify(route)} was asked when the page it was given for was over, or its visitor had left: it answers as that visitor, so it is not to be kept in a module or used by another request. Call useApi() in each component that asks`);
-    if (/^(?!GET |HEAD )\S+ /.test(route)) return refused(`${JSON.stringify(route)} is no GET, and a page may be drawn more than once: a component only reads. Do it in an action, in the loader, or in the browser`);
+    // (by the first letters and not by the word: a tab or a byte order mark before POST is no part of one)
+    if (route.includes(" ") && !/^(GET|HEAD) /.test(route)) return refused(`${JSON.stringify(route)} is no GET, and a page may be drawn more than once: a component only reads. Do it in an action, in the loader, or in the browser`);
     const waiting = (page.waiting ??= new Set());
     waiting.add(route);
     const ask = () => (page.client() as unknown as (route: string, ...options: unknown[]) => Promise<unknown>)(route, ...options);

@@ -283,6 +283,9 @@ export function makeApiClient(
         : segment(name, String(value));
     });
 
+    // "@host/x" and ":80/x" after the address of the api are another address, which would be sent the
+    // session and the key of this boot; the url standard reads /\ as //, and drops a tab
+    if (!/^\/(?![\s/\\])/.test(path)) throw new Error(`api ${JSON.stringify(route)}: the path begins with one / and is of this app's api`);
     const url = new URL(base + path);
     for (const [key, value] of Object.entries(opts.query ?? {})) {
       // an optional filter that came out undefined must be absent, not the
