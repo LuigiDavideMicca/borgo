@@ -3,10 +3,8 @@
 // them is within half a screen of the window, or at the first pointer, touch, key, focus or click on the page. Then the whole page
 // starts, one tree as ever: nothing here draws anything. `.borgo/b-wait.tsx` is this file, the same for every such page.
 //
-// THE TIME IN BETWEEN is new: the entry used to read a document that had just been parsed. Whatever puts HTML in the page
-// since - a chat, an island - can write a comment as a marker is written, and in a page the front keeps everybody can
-// read the word that tells the server's from a visitor's. So the markers are read now, and are given another word,
-// which is in no document (boundary-runtime.js, scan: a comment without it is the app's own)
+// Whatever puts HTML in the page in between - a chat, an island - can write a comment as a marker is written, but not
+// with the word this document has: it is its visitor's alone, or was changed as the document ended (util.ts, NEW_WORD)
 
 type Entry = { live: (then: () => void) => void };
 type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -14,9 +12,6 @@ type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 export function waitForNear(): void {
   const page = self as unknown as { __b: [word: string, ...records: unknown[]]; __bw: string[] };
   const [entry, ...preload] = page.__bw as [string, ...string[]];
-  const was = page.__b[0];
-  const word = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(36)).join("");
-  page.__b[0] = word;
 
   // (asked of the prototypes: a form and the document answer with a control or a picture of that name)
   const walk = (root: Node, what: number) => Document.prototype.createTreeWalker.call(document, root, what);
@@ -40,23 +35,9 @@ export function waitForNear(): void {
     while (!boxed(holds) && holds.parentElement) holds = holds.parentElement;
     near.push(holds);
   };
-  const read = (root: Node) => {
-    const at = walk(root, 128);
-    for (let c; (c = at.nextNode() as Comment | null); ) {
-      const { data } = c;
-      const kind = /^~(\/?[bcselrfmp])\d+\.(.+)$/.exec(data);
-      if (kind?.[2] !== was) continue;
-      c.data = data.slice(0, -was.length) + word;
-      if (/^[bc]/.test(kind[1]!) && root === document) add(c);
-      // (what no client component has drawn yet waits in a template, which says whose it is itself)
-      const t = c.nextSibling;
-      const says = /^[lf]/.test(kind[1]!) && t instanceof HTMLTemplateElement && t.getAttribute("data-b");
-      if (!says || !says.startsWith(data)) continue;
-      t.setAttribute("data-b", c.data + says.slice(data.length));
-      read(t.content);
-    }
-  };
-  read(document);
+  // (what no client component has drawn yet waits in a template, and is near nothing)
+  const markers = walk(document, 128);
+  for (let c; (c = markers.nextNode() as Comment | null); ) if (/^~[bc]\d+\.(.+)$/.exec(c.data)?.[1] === page.__b[0]) add(c);
 
   // a step through history to an entry that an earlier life of this document pushed: its page is another one, and what
   // draws pages by data is not here yet (boundary-runtime.js, travel)

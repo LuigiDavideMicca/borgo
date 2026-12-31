@@ -1,17 +1,36 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { revalidate } from "borgo-framework";
 
-// draws nothing: when a note is added or removed anywhere, api/notes.go
-// publishes it, and this asks for the page again
+// has the visitor begun to write? Asking for the page again would throw it away
+const writing = () =>
+  [...document.querySelectorAll("input, textarea")].some((field) => {
+    const { value, defaultValue } = field as HTMLInputElement;
+    return value !== defaultValue;
+  });
+
+// when a note is added or removed anywhere, api/notes.go publishes it, and this
+// asks for the page again; while somebody is writing, it says so and waits
 export function LiveNotes() {
+  const [waiting, setWaiting] = useState(false);
   useEffect(() => {
     const source = new EventSource("/api/events");
-    const again = () => void revalidate();
-    source.addEventListener("note-created", again);
-    source.addEventListener("note-deleted", again);
+    const changed = () => (writing() ? setWaiting(true) : void revalidate());
+    source.addEventListener("note-created", changed);
+    source.addEventListener("note-deleted", changed);
     return () => source.close();
   }, []);
-  return null;
+  return (
+    <p role="status">
+      {waiting && (
+        <>
+          The notes have changed.{" "}
+          <button type="button" onClick={() => void revalidate()}>
+            Show them
+          </button>
+        </>
+      )}
+    </p>
+  );
 }

@@ -276,6 +276,19 @@ export function createSecurity(
   };
 }
 
+// IN A PAGE THAT IS KEPT, by the front or as a file, everybody can read the word that tells the server's markers from a
+// comment somebody wrote (boundaries.ts, boundaryToken). So the last thing its document does as it is parsed is to give
+// every marker another word, drawn there and in no document: before a deferred script, a module or an answer the app asks
+// for can put HTML in the page, and before the page's entry, which may come much later. A statement of the script that
+// has the records, so it runs under whatever policy lets those in, and it sets no HTML (Trusted Types ask nothing).
+// (asked of the prototypes: the document answers with a picture of that name. What waits is in the content of a
+// <template>, which says itself whose it is. The word comes last: were it to throw, the page is as it was)
+const NEW_WORD =
+  `;((b,o)=>{const w=crypto.getRandomValues(new Uint32Array(3)).join(""),r=n=>{const t=Document.prototype.createTreeWalker.call(document,n,128);` +
+  `for(let c;c=t.nextNode();){const d=c.data,e=c.nextSibling;if(d[0]==="~"&&d.endsWith(o)){c.data=d.slice(0,1-o.length)+w;` +
+  `const s=e instanceof HTMLTemplateElement&&e.getAttribute("data-b")||"";if(s.startsWith(d))e.setAttribute("data-b",c.data+s.slice(d.length)),r(e.content)}}};` +
+  `r(document);b[0]=w})(self.__b,"."+self.__b[0])`;
+
 // What a server page's "use client" boundaries add to the end of its document (BORGO_ENGINE=2): their props, in
 // a script written and escaped as the page's own props are (scriptJson, then the redaction of local paths), then
 // the chunks the page's entry imports, then the entry. `entry` and `preload` are addresses of the build's files
@@ -284,11 +297,12 @@ export const boundaryTail = (
   // to show; a production server says nothing
   // `nav`: what a tab that goes from page to page by data starts with (navScript), a statement of the same script
   // `wait`: the script of a page that waits (boundary-wait.ts). It asks for the others, which the document only names
-  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string; said?: readonly string[]; nav?: string },
+  // `kept`: the document is for more than who asked for it (NEW_WORD)
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string; said?: readonly string[]; nav?: string; kept?: boolean },
   nonceAttr: string,
   redactText: (text: string) => string = (text) => text,
 ): string =>
-  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}${bound.wait ? `;self.__bw=${scriptJson([bound.entry, ...bound.preload])}` : ""}${bound.nav ?? ""}</script>` +
+  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}${bound.wait ? `;self.__bw=${scriptJson([bound.entry, ...bound.preload])}` : ""}${bound.nav ?? ""}${bound.kept ? NEW_WORD : ""}</script>` +
   (bound.wait ? [] : bound.preload).map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
   `<script type="module" src="${escapeHtml(bound.wait ?? bound.entry)}"${nonceAttr}></script>`;
 
@@ -1534,7 +1548,7 @@ export type RenderPageOptions = {
   // BORGO_ENGINE=2, a page that says hydrate = false: the "use client" boundaries the renderer wrote into the
   // body, asked for once the body is rendered - what the page's script carries, and the entry that hydrates them
   // (server.ts). Absent, or null for a page that drew none: the document ends as it always did
-  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string } | null;
+  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string; kept?: boolean } | null;
   // what is written in front of the last scripts of a server page, told what stands before them (keep-server.ts, ending)
   ending?: (end: PageEnd) => string;
   shell: ShellParts;

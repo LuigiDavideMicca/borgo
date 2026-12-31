@@ -24,20 +24,20 @@ export async function action({ request, api }: ActionContext) {
     await api("POST /api/login", { body: { username, password } });
   } catch (error) {
     if (error instanceof ApiError && (error.status === 401 || error.status === 400)) {
-      return { error: "wrong username or password" };
+      return { error: "wrong username or password", username };
     }
     throw error;
   }
   return redirect("/account");
 }
 
-export default function Login({ actionData }: { actionData?: { error?: string } }) {
+export default function Login({ actionData }: { actionData?: { error?: string; username?: string } }) {
   return (
     <main>
       <h1>Log in</h1>
       <form method="post">
         <CsrfField />
-        <input name="username" aria-label="Username" placeholder="Username" autoComplete="username" />
+        <input name="username" aria-label="Username" placeholder="Username" autoComplete="username" defaultValue={actionData?.username} />
         <input name="password" type="password" aria-label="Password" placeholder="Password" autoComplete="current-password" />
         <button type="submit">Log in</button>
       </form>
