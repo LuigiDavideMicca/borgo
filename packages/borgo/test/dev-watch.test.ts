@@ -247,6 +247,49 @@ describe("createContentDedup", () => {
     });
   });
 
+  // a save empties the file and then writes it, and linux tells of the two in
+  // one event, which may be read in between: two saves both read empty were
+  // one, and the second was never drawn
+  test("two saves both heard of while the file was empty are two changes", () => {
+    withFile((file, write) => {
+      const dedup = createContentDedup(readFileSync);
+      write("");
+      expect(dedup.isUnchanged(file)).toBe(false);
+      write("one");
+      dedup.taken(file);
+      write("");
+      expect(dedup.isUnchanged(file)).toBe(false);
+      write("two");
+      dedup.taken(file);
+      // the straggler of a write already taken is still none
+      expect(dedup.isUnchanged(file)).toBe(true);
+    });
+  });
+
+  test("a save back to what an event read, and the rebuild did not, is a change", () => {
+    withFile((file, write) => {
+      const dedup = createContentDedup(readFileSync);
+      write("a");
+      expect(dedup.isUnchanged(file)).toBe(false);
+      write("b"); // no event of its own
+      dedup.taken(file);
+      write("a");
+      expect(dedup.isUnchanged(file)).toBe(false);
+    });
+  });
+
+  test("taken() keeps nothing of a file that is gone", () => {
+    withFile((file, write) => {
+      const dedup = createContentDedup(readFileSync);
+      write("a");
+      expect(dedup.isUnchanged(file)).toBe(false);
+      rmSync(file);
+      dedup.taken(file);
+      write("a");
+      expect(dedup.isUnchanged(file)).toBe(false);
+    });
+  });
+
   test("files are tracked independently", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-dedup-"));
     try {
