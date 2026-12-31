@@ -387,12 +387,15 @@ With transitions on and no CSS of the app's own, the browser's default runs: a c
 - for a visitor who asked for less motion, `prefers-reduced-motion: reduce`;
 - to or from a page that exports `viewTransition = false`, under a layout that said `true`:
 
-```tsx
+```tsx no-check
 // pages/editor.tsx: a page whose canvas animates itself
+import { Board } from "@/components/Board"; // a client component
+
+export const hydrate = false;
 export const viewTransition = false;
 
 export default function Editor() {
-  return <canvas id="board" />;
+  return <Board />;
 }
 ```
 

@@ -51,6 +51,8 @@ A handler that reads a database is tested against a database: borgo has no opini
 
 ## TypeScript: `borgo-framework/testing`
 
+For loaders and actions. A server component that asks with [`useApi()`](typed-bridge.md#in-a-server-component) is not drawn by these helpers, and outside a page the hook throws: test the route it asks, and the page itself in a browser.
+
 ```ts no-check
 import { expect, test } from "bun:test";
 import { actionContext, loaderContext, refused } from "borgo-framework/testing";

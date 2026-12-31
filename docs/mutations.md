@@ -110,6 +110,7 @@ Several mutations of the same data share one `useShown`: call it where the data 
 `error` is an `ApiError` when the server answered, with its `status`, and any other `Error` when it did not. `ApiError.is` narrows it to what the route says for one status:
 
 ```tsx
+"use client";
 import { ApiError } from "borgo-framework";
 import { useMutation } from "borgo-framework/mutation";
 

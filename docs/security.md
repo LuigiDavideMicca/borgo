@@ -42,7 +42,7 @@ form-action 'self'; img-src 'self' data: blob:; font-src 'self' data:;
 style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self' 'nonce-…'
 ```
 
-The interesting part is `script-src`. Server-rendered pages carry their loader props in an inline `<script>`, which a strict policy would block — so borgo mints a random nonce per response, puts it on that script tag, and names it in the header. React's own streaming boundary scripts inherit the same nonce. The result is a policy with no `'unsafe-inline'` for scripts in production, without you configuring anything.
+The interesting part is `script-src`. A page carries what its client components are passed, or its loader's props when it hydrates whole, in an inline `<script>`, which a strict policy would block — so borgo mints a random nonce per response, puts it on that script tag, and names it in the header. React's own streaming boundary scripts inherit the same nonce. The result is a policy with no `'unsafe-inline'` for scripts in production, without you configuring anything.
 
 In development the policy uses `'unsafe-inline'` instead of a nonce, because the dev client and the error overlay inject scripts outside the render.
 
@@ -96,7 +96,7 @@ BORGO_CSP="default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancesto
 
 ### A page's own sources
 
-A page that embeds another site - a booking widget, a map, a video - needs sources no other page of the app needs. Widening `BORGO_CSP` for that one page widens it for every page; a page exports what it adds instead, and only its own documents get it:
+A page that embeds another site - a booking widget, a map, a video - needs sources no other page of the app needs. Widening `BORGO_CSP` for that one page widens it for every page; a page exports what it adds instead, and only its own documents get it. Both pages below are [server pages](pages-and-routing.md#server-pages), and the export is the same on one that hydrates:
 
 ```tsx
 // pages/contact.tsx
@@ -107,6 +107,8 @@ export const csp = defineCsp({
   "script-src": ["https://app.cal.com"],
   "connect-src": ["https://app.cal.com"],
 });
+
+export const hydrate = false;
 
 export default function Contact() {
   return <iframe title="Book a call" src="https://app.cal.com/acme/intro" />;
@@ -136,6 +138,8 @@ export const csp = defineCsp({
   "font-src": ["https://cal.com"],
 });
 
+export const hydrate = false; // the embed's own script is a client entry, or a tag of index.html
+
 export default function Contact() {
   return <div id="cal" />;
 }
@@ -163,8 +167,12 @@ Both checks run **before** your code does. The `/api` one reads no body at all: 
 
 ### Form actions
 
+Every form that posts to a page holds the token in a field, whether the browser sends it, as here on a server page, or a client component does:
+
 ```tsx
 import { CsrfField } from "borgo-framework";
+
+export const hydrate = false;
 
 export default function NewPost() {
   return (
@@ -183,7 +191,7 @@ A cross-site form cannot read the cookie, so it cannot produce the field.
 
 A header rather than a body field, and that is not a lesser mechanism — on this path it is the stronger one. An `/api` body is JSON and has no hidden input to carry an echo; meanwhile the one request shape a browser will send cross-origin with no preflight is a *simple* form `POST`, and a form cannot set a custom header **at all**. A cross-site `fetch` that sets one is preflighted, and borgo approves no CORS, so the preflight is where it stops.
 
-Calls you write by hand from a hydrated page go through `apiFetch`, which is `fetch` with the token attached on unsafe methods:
+Calls you write by hand in the browser, in a client component or on a page that hydrates, go through `apiFetch`, which is `fetch` with the token attached on unsafe methods:
 
 ```ts
 import { apiFetch } from "borgo-framework";
@@ -199,7 +207,7 @@ async function logout() {
 
 Everything else about it is `fetch`: same arguments, same return, safe methods passed straight through. The check is on under `borgo dev` as it is in production (since 2.0; in 1.x a bare `fetch` worked through all of development and met the check on the first deploy). A plain `fetch("/api/x", { method: "POST" })` from a page in a browser holding the cookie answers `403` — that is the check doing its job, and swapping the call for `apiFetch` is the fix. Under `borgo dev` the `403` says so itself: after `invalid csrf token` it names the request and which of the two it is, a form posted with no `<CsrfField />` or a call not sent through `apiFetch`. In production the answer is those three words alone. If you would rather roll it yourself, `csrfCookieValue(document.cookie)` reads the token and `CSRF_HEADER` is the header name.
 
-**Loaders and actions need none of this.** Their `api` client and `apiUrl` address the api's internal listener — loopback, behind the key minted for this boot — and the header check guards the public port, not that listener, so a server-side `api("POST /api/login", …)` is not checked here and cannot start failing because of it. The form action that called it already passed the field check on the way in.
+**Server components, loaders and actions need none of this.** Their `api` client and `apiUrl` address the api's internal listener — loopback, behind the key minted for this boot — and the header check guards the public port, not that listener, so a server-side `api("POST /api/login", …)` is not checked here and cannot start failing because of it. The form action that called it already passed the field check on the way in.
 
 **What you get for free when you write your own `POST /api/…`:** a Go handler mounted at an `/api` route is covered the moment a browser calls it, with no annotation and no per-route wiring — the check sits on the public port, not on the handler. The obligation that remains is the browser side: use `apiFetch`.
 
