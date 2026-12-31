@@ -58,9 +58,9 @@ pages/(app)/about.tsx and pages/(marketing)/about.tsx are both the page of /abou
 ```tsx
 import type { LoaderContext } from "borgo-framework";
 
+// pages/docs/[...slug].tsx: /docs/guide/install gives ["guide", "install"]
 export const hydrate = false;
 
-// pages/docs/[...slug].tsx: /docs/guide/install gives ["guide", "install"]
 export async function loader({ params }: LoaderContext<"/docs/[...slug]">) {
   return { path: params.slug.join("/") };
 }
