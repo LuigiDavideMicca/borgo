@@ -384,6 +384,34 @@ renameSync(join(target, "gomod"), join(target, "go.mod"));
 // the site's example environment, a dotfile npm would leave out too
 if (existsSync(join(target, "env.example"))) renameSync(join(target, "env.example"), join(target, ".env.example"));
 
+// a template holds its pages written for react-dom/server, and in _intarsio
+// the ones an app drawn by Intarsio has in their place: data asked for in the
+// component that draws it, "use client" where a click has to be answered.
+// What those no longer use goes
+const drawnByIntarsio = join(target, "_intarsio");
+const unusedWithIntarsio: Record<TemplateName, string[]> = {
+  base: ["islands"],
+  minimal: [],
+  full: ["lib/emptied.tsx"],
+  site: ["islands"],
+};
+if (intarsio) {
+  for (const path of unusedWithIntarsio[template]) rmSync(join(target, path), { recursive: true });
+  cpSync(drawnByIntarsio, target, { recursive: true });
+}
+rmSync(drawnByIntarsio, { recursive: true });
+
+// what a readme says of the one and of the other, between comments: the app
+// keeps the half that is true of it
+const readme = join(target, "README.md");
+writeFileSync(
+  readme,
+  readFileSync(readme, "utf8").replace(
+    /<!-- if intarsio -->\r?\n([\s\S]*?)<!-- if react -->\r?\n([\s\S]*?)<!-- end -->\r?\n/g,
+    (_, ours: string, react: string) => (intarsio ? ours : react),
+  ),
+);
+
 const stamp = (dir: string) => {
   for (const entry of readdirSync(dir)) {
     const path = join(dir, entry);
@@ -804,8 +832,8 @@ const layouts: Record<TemplateName, string> = {
     api/        ${dim("go api routes, mounted via //borgo:route directives")}
     main.go     ${dim("go entrypoint: import api, borgo.Serve()")}
     index.html  ${dim("html shell")} ${dot} ${style} ${dim("global styles")}`,
-  base: `    pages/      ${dim("react pages: loader, form action, hydrate=false, sse")}
-    islands/    ${dim("components that hydrate alone inside zero-js pages")}
+  base: `    pages/      ${dim(intarsio ? "server pages: data in components, form action, sse" : "react pages: loader, form action, hydrate=false, sse")}
+    ${intarsio ? `components/ ${dim('the ones that begin with "use client" answer in the browser')}` : `islands/    ${dim("components that hydrate alone inside zero-js pages")}`}
     api/        ${dim("go api routes, mounted via //borgo:route directives")}
     main.go     ${dim("go entrypoint: import api, borgo.Serve()")}
     index.html  ${dim("html shell")} ${dot} ${style} ${dim("global styles")}`,

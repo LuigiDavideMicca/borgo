@@ -17,8 +17,9 @@ A Go binary answers the public port: it serves the files, the API routes, sessio
 A Bun process behind it, on loopback, renders the pages: React, server-rendered, from \`pages/\`.
 The API is written in Go, in \`api/*.go\`, or in TypeScript, in \`api/*.ts\`: one table of routes, one set of checks, one typed client.
 \`borgogen\` reads the Go handlers and writes their types to \`.borgo/api-types.d.ts\`, so a call from a page is typed end to end.
-A page gets its data in a \`loader\` and takes a form post in an \`action\`; both run on the server and call the Go API.
-Pages ship JavaScript only when they need it: \`hydrate = false\` ships none, and a component in \`islands/\` hydrates on its own.
+Which engine draws the pages is in \`package.json\`: \`"borgo": { "engine": "intarsio" }\` is borgo's own, \`"react"\` or nothing is \`react-dom/server\`. Look before you write a page.
+A server page, \`hydrate = false\`, gets its data in the components that draw it, with \`useApi()\`, or in a \`loader\`; a page that hydrates gets it in a \`loader\` alone. A form post goes to an \`action\`.
+Pages ship JavaScript only when they need it: \`hydrate = false\` ships none but that of its \`"use client"\` components (Intarsio) and of its islands.
 Everything is self-hosted: \`borgo build\` makes \`dist/\` and \`public/assets/\`, \`borgo start\` serves them. No Node, no platform.
 
 ## Read the docs of the installed version first
@@ -32,6 +33,7 @@ Read the page for what you are about to write before writing it. Do not answer f
 - \`pages/\` - one file per address: \`pages/tasks/[id].tsx\` is \`/tasks/:id\`. \`_layout.tsx\` wraps its folder, \`_404.tsx\` and \`_500.tsx\` are the error pages, any other file starting with \`_\` is not routed.
 - \`api/*.go\` - the Go handlers. \`main.go\` imports \`api\` and calls \`borgo.Serve()\`.
 - \`api/*.ts\` - routes written in TypeScript with \`route()\` from \`borgo-framework/server\`. Go is the default: use these where the user asks for them, or where the app has them already.
+- \`components/\` - where a file begins with \`"use client"\`, its components answer in the browser, inside a page with \`hydrate = false\`. With Intarsio alone: read \`intarsio.md\`.
 - \`islands/\` - components that hydrate alone inside a page that ships no JavaScript: \`<Island name="Counter" />\`.
 - \`middleware.ts\` - a guard for pages, with a \`matcher\`; \`api/middleware.go\` - a guard in the Go front, for pages and API alike.
 - \`env.ts\` - the app's environment, declared and typed. \`.borgo/\` - generated: never edit it by hand.
@@ -39,7 +41,8 @@ Read the page for what you are about to write before writing it. Do not answer f
 ## What is different here
 
 - **An API route is a Go function with a comment above it.** Write the handler in \`api/\`, with the comment \`//borgo:route GET /api/tasks/{id}\` on the line above it, and answer with \`borgo.JSON(w, status, value)\`: the Go type of \`value\` becomes the TypeScript type of the response. Read a JSON body with \`borgo.Bind\`. A route in TypeScript is an exported \`route("GET /api/tasks/{id}", { handler })\` in a file of \`api/\`, read from its source, so its method and path are written out; read \`typed-bridge.md\` first. There is no \`app/api/.../route.ts\` whose folder is the address, no handler exported from a page, no server function.
-- **Data comes from a \`loader\`, not from the component.** \`export async function loader({ params, api, session }: LoaderContext)\` returns the page's props, on the server, before the page renders.
+- **In a server page a component asks for its own data.** \`const api = useApi()\` on its first line, before any \`await\`, then \`await api("GET /api/tasks")\`, in an \`async\` component of a page that exports \`hydrate = false\`. It reads only. The imported \`api\` is the browser's and throws on the server.
+- **A \`loader\` is for what is needed before the first byte**: the address (\`params\` are given to the loader, not to the page), a redirect, a 404, and all the data of a page that hydrates. \`export async function loader({ params, api, session }: LoaderContext)\` returns the page's props.
 - **A form posts to an \`action\`.** \`<form method="post">\` with \`<CsrfField />\` inside it, and \`export async function action({ request, api }: ActionContext)\` in the same page. A form without \`<CsrfField />\` is refused with \`403\`.
 - **Call the API with \`api()\`, the typed bridge.** \`await api("GET /api/tasks/{id}", { params: { id } })\`: the key is the method and the pattern exactly as the Go comment has them, and the result is typed. In a loader or an action use the \`api\` of the context; in the browser import \`api\` from \`borgo-framework\`. For a request that is not a typed route use \`apiFetch\`, never a bare \`fetch\` with \`POST\`, \`PUT\`, \`PATCH\` or \`DELETE\`: it carries the CSRF token.
 - **After a change in \`api/\`, the types are generated again**: \`borgo dev\` does it on save, \`bun run typecheck\` does it before checking. A type error in a \`.tsx\` file may have its cause in a \`.go\` file.

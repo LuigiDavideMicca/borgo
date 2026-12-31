@@ -302,6 +302,34 @@ describe("intarsio", () => {
       expect(out).toMatch(/engine +intarsio/);
     });
 
+    // a page of the one with the engine of the other does not build, or ships
+    // the whole page where it meant a button
+    for (const flag of ["--intarsio", "--no-intarsio"]) {
+      test(`${template} ${flag}: the pages and the readme are those of that answer, and nothing of the other is left`, () => {
+        expect(run(["app", "--template", template, flag, NG]).code).toBe(0);
+        const files = [...new Bun.Glob("**/*").scanSync({ cwd: join(cwd, "app"), dot: true })].map((f) => f.replaceAll("\\", "/"));
+        const text = (f: string) => readFileSync(join(cwd, "app", f), "utf8");
+        const code = files.filter((f) => f.endsWith(".tsx"));
+        expect(files.filter((f) => f.startsWith("_intarsio"))).toEqual([]);
+        expect(text("README.md")).not.toMatch(/<!-- (if|end)/);
+        expect(text("README.md")).toContain(`"engine": "${flag === "--intarsio" ? "intarsio" : "react"}"`);
+        if (flag === "--intarsio") {
+          expect(files.filter((f) => f.startsWith("islands/") || f === "lib/emptied.tsx")).toEqual([]);
+          for (const page of code.filter((f) => f.startsWith("pages/") && !f.endsWith("_layout.tsx"))) {
+            expect(`${page} ${text(page).includes("export const hydrate = false")}`).toBe(`${page} true`);
+          }
+        } else {
+          expect(code.filter((f) => /"use client"|useApi/.test(text(f)))).toEqual([]);
+        }
+        // what a page imports of the app is there
+        for (const f of code) {
+          for (const [, from] of text(f).matchAll(/from "@\/((?:components|lib)\/[^"]+)"/g)) {
+            expect(`${f}: ${from} ${files.some((x) => x === `${from}.tsx` || x === `${from}.ts`)}`).toBe(`${f}: ${from} true`);
+          }
+        }
+      });
+    }
+
     test(`${template}: --no-intarsio leaves the pages to react, and says so in package.json`, () => {
       const { code, out } = run(["app", "--template", template, "--no-intarsio", NG]);
       expect(code).toBe(0);

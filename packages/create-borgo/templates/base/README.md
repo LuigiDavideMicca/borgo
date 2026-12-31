@@ -2,7 +2,11 @@
 
 A [borgo](https://github.com/LuigiDavideMicca/borgo) app: file-based React pages server-rendered by Bun, API routes written in Go.
 
+<!-- if intarsio -->
+This is the `base` template — a small tour of the framework: a page whose component asks the Go API, with a form action on it (`/hello/world`), a page of finished HTML with one live component in it (`/about`), and live server-sent events from a goroutine (`/live`). Scaffold with `--template minimal` for a bare skeleton or `--template full` for auth + CRUD.
+<!-- if react -->
 This is the `base` template — a small tour of the framework: a loader-backed page with a form action on it (`/hello/world`), a zero-JS page with an island (`/about`), and live server-sent events from a goroutine (`/live`). Scaffold with `--template minimal` for a bare skeleton or `--template full` for auth + CRUD.
+<!-- end -->
 
 ## Prerequisites
 
@@ -37,14 +41,28 @@ If you are developing against a local borgo checkout, uncomment the `replace` di
 
 The `borgo` CLI also has `deploy init <caddy|nginx|systemd|socket|tls|compose|split|fly|cloudrun>` (write the blessed deploy configs) and `pwa init` (manifest and service worker) — run them with `bunx borgo <cmd>`. The [deploy guide](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/deploy.md) covers reverse proxy samples, systemd and compose.
 
+<!-- if intarsio -->
+The pages are drawn by [Intarsio](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/intarsio.md), borgo's engine: `"borgo": { "engine": "intarsio" }` in `package.json`. `"use client"` components need it.
+<!-- if react -->
+The pages are drawn by `react-dom/server`: `"borgo": { "engine": "react" }` in `package.json`. [Intarsio](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/intarsio.md), borgo's own engine, is one word away there.
+<!-- end -->
+
 ## Deploy
 
 `docker compose up -d` builds the multi-stage `Dockerfile` (small `oven/bun:slim` runtime, static Go binary) and serves the app on port 3000. The compose file is deliberately bare, because this app is: everything it shows off keeps its state in memory, so there is no database to mount a volume for and no sessions to sign. Both are commented into `docker-compose.yml` for the day you add one. The one thing it asks for is `BORGO_ORIGIN`, read from the `.env` beside it and declared *required*: on the server that file says `BORGO_ORIGIN=https://your-domain`, and a deploy that forgot it stops with a message instead of publishing pages with no canonical address.
 
 ## Layout
 
+<!-- if intarsio -->
+- `pages/` — React pages; the file name is the route. This template ships five: `index.tsx` → `/`, `about.tsx` → `/about`, `live.tsx` → `/live`, `now.tsx` → `/now`, and `hello/[name].tsx` → `/hello/:name`, where `[name]` matches one path segment and arrives as `params.name`. Each page says `hydrate = false`, which makes it a server page: its components run on the server, may be `async`, and ask the Go API for what they draw with `useApi()`; the browser gets their HTML. A component that has to answer a click or keep a state goes in a file that begins with `"use client"`, and only that file is sent. A page may also export a `loader` (what is needed before the first byte: `hello/[name].tsx` reads its address in one), `head` (title and metas) and `action` (form posts). `now.tsx` exports `revalidate = 60`: in production it is rendered once, cached, and shared with every visitor for a minute at a time. `index.tsx`, `about.tsx` and `live.tsx` ask the API nothing while they are drawn, so `bun run export` writes them and skips `/hello/:name` and `/now`, which need `borgo start`. A file whose name starts with `_` is never routed: `_layout.tsx` wraps its directory, `_404.tsx` and `_500.tsx` are the error pages, and anything else with that prefix is simply not served.
+<!-- if react -->
 - `pages/` — React pages; the file name is the route. This template ships five: `index.tsx` → `/`, `about.tsx` → `/about`, `live.tsx` → `/live`, `now.tsx` → `/now`, and `hello/[name].tsx` → `/hello/:name`, where `[name]` matches one path segment and arrives as `params.name`. A page may export a `loader` (props fetched on the server before rendering — `hello/[name].tsx` calls the Go route from one), `head` (title and metas), `action` (form posts — `hello/[name].tsx` handles its own form's post beside its loader), and `hydrate` (`false` or `"visible"`) to ship less JavaScript. `now.tsx` exports `revalidate = 60`: in production it is rendered once, cached, and shared with every visitor for a minute at a time. `index.tsx` exports neither a loader nor an action, so `bun run export` writes `/`, `/about` and `/live` and skips `/hello/:name` and `/now`, which need `borgo start`. A file whose name starts with `_` is never routed: `_layout.tsx` wraps its directory, `_404.tsx` and `_500.tsx` are the error pages, and anything else with that prefix is simply not served.
+<!-- end -->
+<!-- if intarsio -->
+- `components/` — the pieces that begin with `"use client"`: `Counter.tsx`, `CallGo.tsx` and `Uptime.tsx`. They are used as any component, share a context where they need one, and are the only code of yours the browser is sent.
+<!-- if react -->
 - `islands/Counter.tsx` — an island: a component that hydrates on its own inside a page that ships no bundle of its own. `pages/about.tsx` sets `hydrate = false` and drops `<Island name="Counter" />` into the markup, so that page loads only the counter's JavaScript and nothing else. Any default-exported component in `islands/` can be used the same way, by its file name.
+<!-- end -->
 - `api/` — Go API routes; annotate a handler with `//borgo:route GET /api/path` (or register manually in `init()` with `borgo.Handle`). `hello.go` responds with `borgo.JSON`, and that call is what types the route: `borgogen` reads the Go type and writes `.borgo/api-types.d.ts`, so the `api` client in a loader knows the response shape. `events.go` opens a `borgo.NewSSEHub()` and a goroutine publishes into it, which is what `/live` subscribes to — server-sent events, written straight to the browser by the process that answered the port.
 - `env.ts` — the app's typed environment: variables declared once, validated before the server binds, typed at every read. The template ships one client variable (`BORGO_PUBLIC_APP_NAME`, shown in the home footer); server variables go in a `server` block beside it and never reach the browser.
 
