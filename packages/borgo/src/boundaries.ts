@@ -722,9 +722,13 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
 //   whatever kept components it holds (island-server.ts, PageIslands);
 // - an answer to a navigation, shown in the page's place or over it: nodes made from its lines, under a token of its
 //   own, and its live parts lose that one (navigation-writer.ts, navigationPart). Its HTML is never searched for markers;
-// - what the app's own scripts, or its islands, put in the page: the document's markers are read once, as the page's
-//   entry starts, right after the document was parsed. A page whose entry waits (boundary-wait.ts) has its markers
-//   read then all the same, and given a word that is in no document
+// - what the app's own scripts, or its islands, put in the page before the page's entry has read its markers, however
+//   late that is: the document of a kept page - in the front's cache, a CDN's, a mirror's, a file of borgo export - gives
+//   its markers another word with the last script it is parsed with, one that is in no document (util.ts, NEW_WORD).
+// WHAT IS NOT CLOSED: HTML with the public word that is in the document before that script has run. In a kept page that is
+// what a script of the app's own puts there while the document is still being parsed (an inline one, or an async one
+// that is here early); the front and the live parts put nothing there. And the islands' key (island-server.ts) stays
+// as it is: markup that says it can have an island of the page not mounted, never one with props of its own.
 export function boundaryToken(): string {
   // 252 is seven whole runs of the 36 letters: a byte from there up would make the first four more likely, and is
   // drawn again

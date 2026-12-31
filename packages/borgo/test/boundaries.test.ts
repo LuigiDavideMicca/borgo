@@ -542,6 +542,15 @@ describe("what the build records and the document says", () => {
     const tail = boundaryTail({ records: ["t", [0]], entry: "https://cdn.test/assets/b-index-aaaa1111.js", preload: ["/assets/</script>.js"], wait: "/assets/b-wait-eeee5555.js", nav: ";self.x=1" }, ' nonce="n1"');
     expect(tail).toBe('<script nonce="n1">self.__b=["t",[0]];self.__bw=["https://cdn.test/assets/b-index-aaaa1111.js","/assets/\\u003c/script>.js"];self.x=1</script><script type="module" src="/assets/b-wait-eeee5555.js" nonce="n1"></script>');
   });
+  test("the end of a document that is kept gives its markers another word, as the last thing its script does", () => {
+    const of = { records: ["t", [0]], entry: "/assets/b-index-aaaa1111.js", preload: [], nav: ";self.x=1" };
+    const [alone, kept] = [boundaryTail(of, ""), boundaryTail({ ...of, kept: true }, "")];
+    expect(boundaryTail({ ...of, kept: false }, "")).toBe(alone);
+    expect(kept).toMatch(/^<script>self\.__b=\["t",\[0\]\];self\.x=1;\(\(b,o\)=>[^<]*\(self\.__b,"\."\+self\.__b\[0\]\)<\/script>/);
+    // what a page pays that is kept, and no other: before it is compressed with the rest
+    expect(kept.length - alone.length).toBeLessThanOrEqual(480);
+    expect(kept.replace(/;\(\(b,o\).*?(?=<\/script>)/, "")).toBe(alone);
+  });
   test("the record is read as data: an address that is not a plain script name is not written into a document", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-"));
     try {

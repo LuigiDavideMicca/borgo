@@ -176,7 +176,7 @@ async function weigh(elements: boolean, env = "production"): Promise<{ minified:
 }
 
 // The script of a page whose client components wait to be near (boundary-wait.ts) is all such a page downloads until one is.
-// (31/12: 1,632 measured. What it buys is React and the page's own entry, 60 kB, not asked for by who never comes to a
+// (31/12: 1,448 measured. What it buys is React and the page's own entry, 60 kB, not asked for by who never comes to a
 // component. Of it, some 550 are what was typed before React came, told to the component that holds the field. 176 are of
 // the second review: what is typed while React takes the page over, every choice of a list of many, a component without a
 // box, and an error that is not said to who is leaving)
@@ -187,8 +187,8 @@ test("the script that waits stays a small one, without React and without what on
   const out = await built.outputs[0]!.text();
   expect(out).not.toContain("popstate");
   const { length } = Bun.gzipSync(Buffer.from(out), { level: 9 });
-  expect(length).toBeLessThanOrEqual(1632 + MARGIN);
-  expect(length).toBeGreaterThanOrEqual(1632 - MARGIN);
+  expect(length).toBeLessThanOrEqual(1448 + MARGIN);
+  expect(length).toBeGreaterThanOrEqual(1448 - MARGIN);
 });
 
 // What the runtime says when server children could not be built of their nodes is for the one who writes the
