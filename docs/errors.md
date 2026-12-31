@@ -466,6 +466,21 @@ A page that exports `revalidate` and shows a component made with `live()` is dra
 
 A page that exports `revalidate`, and shows no component made with `live()`, read the session while the copy of it was drawn that everybody is given. Nobody is signed in there, so whoever is signed in may see the page of who is not. A loader that copies its whole context, as `({ params, ...rest })` or `{ ...ctx }`, has read the session too, as far as borgo can tell: if it does nothing with it, take what it needs by name and the warning goes. Nothing of a visitor is in the copy, and the page is kept as before: this is a warning, once for each page. Read the session in a [live component](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors), or in the browser; or drop `revalidate`, and the page is drawn for each request.
 
+## BORGO_E4217
+
+[`useApi()`](typed-bridge.md#in-a-server-component) gives a server component the client of its page's visitor. Where it cannot be said whose page it is, or where the browser would run the same code, it throws instead of answering. The message says which of these it is:
+
+- **"where no component is being drawn"**: it was called after an `await`, in a callback, or in a function that no component calls. Call it on the first line of the component and keep what it returns: `const api = useApi()`.
+- **"outside of a server page"**: the page does not export `hydrate = false`. The browser draws such a page too, and has no visitor's session to hand out. Ask in the page's `loader`, and use what it returns.
+- **"in a client component or an island"**: the same reason, inside a server page. Ask in the server component above it and pass the answer as a prop, or call the imported `api()` from an event or an effect.
+- **"in a render the app started itself"**: an e-mail, a PDF or a fragment drawn from inside a page. Ask before that render, and pass it the answer.
+- **"is no GET"**: a page may be drawn more than once, for one visit, so a component only reads. Write in an [action](pages-and-routing.md#form-actions), in the loader, or in the browser. Until it is moved, nothing is sent.
+- **"when the page it was given for was over"**: the client was kept in a variable of a module, or handed to something that outlives the page. It carries the session of that page's visitor. Call `useApi()` in each component that asks.
+
+## BORGO_E4218
+
+A component under `<Suspense>` asked a route of your api with [`useApi()`](typed-bridge.md#in-a-server-component), and the answer set a cookie. The first part of the page had already been sent, and the headers with it, so the browser does not get that cookie. The component has its answer, and the page is drawn. The line names the page, the route and the name of the cookie. Ask that route in the page's `loader` or `guard`, which run before the first byte; or do not set a cookie in the answer to a `GET`. A component that is not under `<Suspense>` is drawn before the headers leave, and its cookies reach the browser as a loader's do.
+
 ## BORGO_E4220
 
 `borgo dev` with [Intarsio](intarsio.md): the page Intarsio drew is not the page `react-dom` draws, and the two must be the same. The line names the page and the place, and shows both sides. This is a fault of borgo's and not of your page: please report it, with the component. Until it is put right, `BORGO_SSR=react` draws the app's pages with `react-dom`. The flag `--intarsio` is heard before the variable, so leave the flag out. Said once per place, until you save a file. Not said of a component that gives something else each time it runs, such as the hour. `BORGO_DEV_COMPARE=0` turns the comparison off. [The second drawing](intarsio.md#the-second-drawing).

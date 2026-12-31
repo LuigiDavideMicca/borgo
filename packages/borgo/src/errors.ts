@@ -128,6 +128,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4214: { where: "render", meaning: "A live component of a kept page answered with a Response or a cookie, which leave with headers that are gone." },
   BORGO_E4215: { where: "render", meaning: "A page with a live component is not kept: what stands on it, or how the component is drawn, needs the page drawn whole." },
   BORGO_E4216: { where: "render", meaning: "A page kept with revalidate, and with no live component, reads the session, or copies its loader's whole context, where nobody is signed in: everybody may be given the page of who is not." },
+  BORGO_E4217: { where: "render", meaning: "useApi() was called, or the client it gave was used, where it cannot answer: where the browser draws too, after an await, for something that is no GET, or once its page was over." },
+  BORGO_E4218: { where: "render", meaning: "A route a component asked under <Suspense> answered with a cookie when the headers of the page had left: the browser does not get it." },
   BORGO_E4220: { where: "dev", meaning: "Intarsio did not draw a page as react-dom draws it, which borgo dev checks." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },

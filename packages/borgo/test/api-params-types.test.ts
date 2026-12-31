@@ -121,3 +121,18 @@ export async function calls(id: number, opts: ApiOptions<"GET /api/tasks/{id}">)
   expect(out.trim(), out).toBe("");
   expect(code).toBe(0);
 });
+
+test("useApi() takes the routes that are read, and no other", () => {
+  const { out, code } = tsc(`
+import { useApi, type ApiReader } from "borgo-framework";
+const api: ApiReader = useApi();
+export const read = async () => [(await api("GET /api/tasks"))[0]!.title, (await api("GET /api/tasks/{id}", { params: { id: 1 } })).id.toFixed()];
+// @ts-expect-error it writes
+void api("POST /api/tasks", { body: { title: "x" } });
+// @ts-expect-error no such route
+void api("GET /api/none");
+// @ts-expect-error what its path needs
+void api("GET /api/tasks/{id}");
+`);
+  expect([out, code]).toEqual(["", 0]);
+});

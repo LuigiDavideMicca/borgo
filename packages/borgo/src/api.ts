@@ -79,6 +79,9 @@ export type ApiArgs<K extends string> = [ParamNames<K>] extends [never]
 
 export type ApiClient = <K extends ApiRouteKey>(route: K, ...paramsOrBodyTheRouteNeeds: ApiArgs<K>) => Promise<ApiResponse<K>>;
 
+// what useApi() returns in a server component: the same client, for what reads
+export type ApiReader = <K extends ApiRouteKey & (`GET ${string}` | `HEAD ${string}`)>(route: K, ...paramsOrBodyTheRouteNeeds: ApiArgs<K>) => Promise<ApiResponse<K>>;
+
 // the multipart form for a body, or null when the body is JSON's: a FormData
 // as given; an object whose values hold a Blob (a File is one) appended
 // part by part, an array as repeated parts, a string, number or boolean as

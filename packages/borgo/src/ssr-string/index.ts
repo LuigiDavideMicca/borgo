@@ -81,6 +81,7 @@ export type StringSsr = ((element: unknown, init: Init, routeKey?: string) => Pr
   loaded(): Promise<Engine | null>;
   // true while the renderer is in the server layer of a page whose islands are roots of their own: <Island> asks
   scoping(): boolean;
+  inClient(): boolean;
   // the renderer itself, for what is drawn apart from a page (keep-server.ts); null while it loads and where it is off
   engine(): Engine | null;
   // something the framework saw on a route, counted for BORGO_SSR_STATS
@@ -352,6 +353,7 @@ export function createStringSsr(
       return off === null ? engine : null;
     },
     scoping: () => decided && off === null && engine.scoping() === true,
+    inClient: () => decided && off === null && engine.inClient() === true,
     engine: () => (decided && off === null ? engine : null),
     note,
   });

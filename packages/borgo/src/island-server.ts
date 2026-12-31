@@ -3,6 +3,7 @@
 import type { createElement as CreateElement, ReactNode } from "react";
 import type { IslandText, IslandWatch } from "./adapter-islands";
 import { createHash } from "node:crypto";
+import { clientSide } from "./api-context";
 import { csrfRuntime } from "./internal";
 
 // A page that is written to a file (borgo export): the same page is the same bytes at every export, so the two random
@@ -174,7 +175,7 @@ export function islandServerElement(React: { createElement: typeof CreateElement
     const iid = watch?.react ? watch.react.next(place) : place.replace(/[^A-Za-z0-9]/g, "");
     const key = watch?.react?.key;
     watch?.react?.row(iid, name, props!["data-borgo-client"] as string, JSON.stringify(children[0]?.props ?? {}));
-    let inner: unknown[] = children;
+    let inner: unknown[] = [clientSide(React, children[0], true)];
     if (watch) inner = [h(context!.Provider, { value: within(watch) }, ...inner)];
     if (scoped) inner = [h(Scope, { prefix: iid }, ...inner)];
     return h("div", { "data-borgo-island": name, "data-borgo-iid": iid, ...(key ? { "data-borgo-key": key } : {}) }, ...inner);

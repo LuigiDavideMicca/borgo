@@ -211,7 +211,7 @@ describe("the orchestrators wire the topology", () => {
   // and a go binary is built only when a loader needs the api - an app of
   // pages alone has no go module, and the suite caught that export dying
   test("borgo export: the pages come from the render service, go only when a loader needs it", () => {
-    expect(exp).toContain("if (needApi) {");
+    expect(exp).toContain("if (needApi && !(await startApi())) return 1;");
     expect(exp).toContain("fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: \"manual\" })");
     expect(exp).toContain("const probe = `http://127.0.0.1:${apiPort}/`;");
     expect(exp).not.toContain("goFrontEnv");
