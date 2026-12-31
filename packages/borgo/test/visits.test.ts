@@ -99,6 +99,27 @@ describe("what those who left still have running", () => {
     expect(visits.state).toEqual(nobody);
   });
 
+  test("an answered one whose call never ends is not kept for good, its visitor still there", () => {
+    const visits = new Visits(2, -1);
+    for (let i = 0; i < 50; i++) {
+      const visit = there(visits, "ada");
+      visit.begun();
+      visit.ended();
+      expect(visits.lets("ada")).toBe(true);
+    }
+    expect(visits.held).toBe(0);
+  });
+
+  test("who waits goes on as soon as another finds that the time of what they left is over", async () => {
+    const visits = new Visits(2, 40, 5_000);
+    gone(visits, "ada");
+    const next = visits.lets("ada");
+    expect(await settledNow(next)).toBe("waits");
+    await Bun.sleep(60);
+    expect(visits.lets("ada")).toBe(true);
+    expect([await settledNow(next), visits.state]).toEqual([true, nobody]);
+  });
+
   test("a duration as Go writes it", () => {
     expect(["30s", "1m30s", "500ms", "1.5s", "1h", "0", "0s", "", undefined, "30", "x", "5 s", "-3s"].map(goDuration)).toEqual([30_000, 90_000, 500, 1_500, 3_600_000, null, null, null, null, null, null, null, null]);
   });

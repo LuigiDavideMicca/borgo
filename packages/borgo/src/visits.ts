@@ -73,8 +73,10 @@ export class Visits {
     const of = this.going.get(visit.client);
     if (!of?.delete(visit)) return;
     if (!of.size) this.going.delete(visit.client);
-    const line = this.line.get(visit.client);
-    if (line && this.room(visit.client)) for (const go of line) go();
+    if (this.line.has(visit.client) && this.room(visit.client)) this.wake(visit.client);
+  }
+  private wake(client: string): void {
+    for (const go of this.line.get(client) ?? []) go();
   }
   private room(client: string): boolean {
     const of = this.going.get(client);
@@ -82,10 +84,9 @@ export class Visits {
     const before = performance.now() - this.limit;
     let left = 0;
     for (const visit of of) {
-      if (!visit.gone()) continue;
-      // what is past its time has had it
+      // what is past its time has had it, and is not held for a visitor who is there either
       if (visit.since <= before) of.delete(visit);
-      else left++;
+      else if (visit.gone()) left++;
     }
     if (!of.size) this.going.delete(client);
     return left < this.share;
@@ -93,7 +94,11 @@ export class Visits {
 
   /** Whether a request of this client may begin: now, or once enough of what it left is over; false when that was not in time. */
   lets(client: string): true | Promise<boolean> {
-    if (this.room(client)) return true;
+    if (this.room(client)) {
+      // (nobody is told when a time is over: it is found here, for those who wait too)
+      this.wake(client);
+      return true;
+    }
     return new Promise((resolve) => {
       const line = this.line.get(client) ?? new Set();
       const go = () => {
@@ -107,6 +112,10 @@ export class Visits {
     });
   }
 
+  /** For a test: how many it holds, whether their visitor is there or not. */
+  get held(): number {
+    return [...this.going.values()].reduce((sum, of) => sum + of.size, 0);
+  }
   /** For a test. */
   get state(): { left: number; clients: number; waiting: number } {
     const sizes = (of: Map<string, Set<unknown>>) => [...of.values()].reduce((sum, one) => sum + one.size, 0);
