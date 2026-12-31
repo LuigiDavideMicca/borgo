@@ -84,20 +84,35 @@ A domain that moves from one tenant to another needs the host; a tenant removed 
 
 ## Reading the tenant
 
-In a component and in an island, `useTenant()`; in a loader, an action, a guard, a `head`, `middleware.ts`, a card and the functions of `sitemap.ts`, `feeds.ts` and `llms.ts`, `tenant`. Its `data` has the type of the Go function's `Public`, written by borgogen:
+In a component, on the server and in the browser, `useTenant()`; in a loader, an action, a guard, a `head`, `middleware.ts`, a card and the functions of `sitemap.ts`, `feeds.ts` and `llms.ts`, `tenant`. Its `data` has the type of the Go function's `Public`, written by borgogen:
 
 ```tsx no-check
-import { useTenant, type LoaderContext } from "borgo-framework";
+// pages/index.tsx
+import { useApi, useTenant } from "borgo-framework";
 
+export const hydrate = false;
 export const revalidate = 300;
 
-export async function loader({ tenant, api }: LoaderContext) {
-  return { products: await api("GET /api/products"), name: tenant.data.name };
+async function Products() {
+  const api = useApi(); // asks as this page's tenant
+  const { products } = await api("GET /api/products");
+  return (
+    <ul>
+      {(products ?? []).map((one) => (
+        <li key={one.id}>{one.name}</li>
+      ))}
+    </ul>
+  );
 }
 
-export default function Shop({ name }: { name: string }) {
-  const { id, origin, data } = useTenant();
-  return <h1 style={{ color: "var(--brand)" }}>{data.name}</h1>;
+export default function Shop() {
+  const { data } = useTenant();
+  return (
+    <main>
+      <h1 style={{ color: "var(--brand)" }}>{data.name}</h1>
+      <Products />
+    </main>
+  );
 }
 ```
 
@@ -112,7 +127,7 @@ brand, ok := borgo.TenantConfig[Brand](ctx)
 keys, ok := borgo.TenantSecrets[Keys](ctx)
 ```
 
-An `/api` route a loader calls is asked for the loader's tenant. A loader calls it with `api`: a bare `fetch` to the internal address names no tenant and is answered `421`.
+An `/api` route a page calls is asked for the page's tenant. A component calls it with [`useApi()`](typed-bridge.md#in-a-server-component), a loader with its `api`: a bare `fetch` to the internal address names no tenant and is answered `421`.
 
 [Permissions](permissions.md) see it: `who.Tenant()` in the function under `//borgo:permit`, so that an administrator of one tenant is nobody at another.
 

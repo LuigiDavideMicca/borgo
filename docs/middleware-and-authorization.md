@@ -143,7 +143,10 @@ export default function App({ children }: LayoutProps) {
 // pages/(app)/settings.tsx - under the layout, so behind its guard
 import type { ActionContext, LoaderContext } from "borgo-framework";
 
-export async function loader({ guarded }: LoaderContext) {
+export const hydrate = false;
+
+// what the guard handed down reaches the page through its loader
+export function loader({ guarded }: LoaderContext) {
   return { name: guarded.user.name };
 }
 
