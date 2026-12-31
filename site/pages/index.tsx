@@ -16,10 +16,7 @@ import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, P
 // finished, and code for the pieces that move alone. There are four of them,
 // three "use client" components and the form of the colours, and the village at
 // the top has one yellow house for each (LIVE, in components/Scene.tsx).
-// the second figure is beside every bar or beside none: a comparison has the
-// same columns for everybody
-const ALL_SCROLLED = HOMES.every((home) => home.scrolled);
-const OURS = homeOf("borgo").scrolled!;
+const OURS = homeOf("borgo").scrolled;
 
 export const hydrate = false;
 // drawn once and shared for half a minute: the figures under "Follow a
@@ -332,16 +329,16 @@ export default function Home({ status, json }: Props) {
                   <i style={{ width: share(load.code, load.total) }} />
                   <em>
                     {fmt(load.total)}
-                    {ALL_SCROLLED && <small>{fmt(scrolled!.total)}</small>}
+                    <small>{fmt(scrolled.total)}</small>
                   </em>
                 </b>
               </li>
             ))}
           </ul>
           <p>
-            <span className="key">The strip along the bottom is code.</span> A first visit to each site on {HOMES_DAY}: one run, 1440 × 900, nothing in the cache, counted at load{ALL_SCROLLED && "; the figure under it is the same visit scrolled to the end"}.
-            borgo's
-            figure is this page, a day later: its live pieces are further down, so React waits. {!ALL_SCROLLED && `Scrolled to the end it is about ${OURS.total} kB, with the pictures.`}
+            <span className="key">The strip along the bottom is code.</span> A first visit to each site on {HOMES_DAY}, 1440 × 900, nothing in the cache: the median of
+            five, counted at load. The figure under it is the same visit scrolled to the end. borgo's is this page: its live pieces are further down, so React
+            waits.
           </p>
         </div>
         <div className="slower">

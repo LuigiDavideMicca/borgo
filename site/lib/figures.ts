@@ -19,22 +19,21 @@ export const ENGINE = {
   machine: "an i7-1165G7 laptop with 32 GB, Windows 11, Bun 1.5.0, React 19.3.1",
 } as const;
 
-/** the sites a home page is compared with: one run each, 1440 x 900, an empty cache, on the day below */
-export const HOMES_DAY = "30 December 2026";
+/** the sites a home page is compared with: the median of five visits each, 1440 x 900, an empty cache, on the day below */
+export const HOMES_DAY = "31 December 2026";
 export type Home = {
   name: string;
-  /** kB transferred until the page has loaded, and how much of them is code */
+  /** kB transferred until a second after the page has loaded, and how much of them is code */
   load: { total: number; code: number };
-  /** the same once a visitor has scrolled to its foot; absent where it was not measured */
-  scrolled?: { total: number; code: number };
+  /** the same once a visitor has scrolled to its foot */
+  scrolled: { total: number; code: number };
 };
 export const HOMES: readonly Home[] = [
-  // React came as the first live piece was near, and the pictures as they were
-  { name: "borgo", load: { total: 86, code: 7 }, scrolled: { total: 177, code: 80 } },
-  { name: "SolidStart", load: { total: 310, code: 98 } },
-  { name: "Astro", load: { total: 338, code: 9 } },
-  { name: "Nuxt", load: { total: 1363, code: 827 } },
-  { name: "Next.js", load: { total: 1623, code: 1104 } },
+  { name: "borgo", load: { total: 86, code: 4 }, scrolled: { total: 178, code: 78 } },
+  { name: "SolidStart", load: { total: 310, code: 98 }, scrolled: { total: 310, code: 98 } },
+  { name: "Astro", load: { total: 338, code: 9 }, scrolled: { total: 526, code: 9 } },
+  { name: "Nuxt", load: { total: 1331, code: 827 }, scrolled: { total: 2024, code: 908 } },
+  { name: "Next.js", load: { total: 1475, code: 1042 }, scrolled: { total: 1723, code: 1150 } },
 ];
 export const homeOf = (name: string): Home => HOMES.find((home) => home.name === name)!;
 
