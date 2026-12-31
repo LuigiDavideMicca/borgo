@@ -160,7 +160,7 @@ A site in several languages names them in `i18n.ts`: every page under `pages/[la
 
 ### API routes and the typed bridge
 
-API routes are Go files in `api/`; annotate a handler with a route directive and it is mounted for you. The Go runtime imposes no database, and the `borgo` package your binary links imports nothing outside the standard library.
+API routes are Go files in `api/`; annotate a handler with a route directive and it is mounted for you. The Go runtime imposes no database, and the `borgo` package your binary links has one dependency outside the standard library, the Go project's own `golang.org/x/image`, for resizing pictures.
 
 ```go
 //borgo:route GET /api/tasks
