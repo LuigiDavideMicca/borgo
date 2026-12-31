@@ -1359,7 +1359,7 @@ export async function serve({
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
-        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, wait: bounded.wait, said } : null) } : {}),
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, wait: bounded.wait, said, kept: shared || req.headers.get(STRICT_RENDER_HEADER) === "1" } : null) } : {}),
         onError: (error: unknown) => {
           if (isHangUp(req, error)) return;
           scope?.broke(error);

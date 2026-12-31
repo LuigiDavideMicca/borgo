@@ -19,6 +19,8 @@ const gap = (vh = 400) => `<div style={{ height: "${vh}vh" }} />`;
 const FILES: Record<string, string> = {
   "client.config.ts": 'import { defineClient } from "borgo-framework";\nimport { vue } from "borgo-framework/adapters/vue";\nexport const client = defineClient({ adapters: [vue()] });\n',
   "islands/InVue.vue": '<script setup>\nimport { ref } from "vue";\nconst n = ref(0);\n</script>\n<template><button id="vue" @click="n++">vue {{ n }}</button></template>\n',
+  // what visitors wrote, shown as they wrote it; and a client component that does not wait, on a page that is kept
+  "islands/Chat.tsx": 'import { useEffect, useState } from "react";\nexport default function Chat() { const [html, set] = useState(""); useEffect(() => void fetch("/chat.html").then((r) => r.text()).then(set), []); return <div id="chat" dangerouslySetInnerHTML={{ __html: html }} />; }\n',
   "islands/Isle.tsx": 'import { useState } from "react";\nexport default function Isle() { const [n, set] = useState(0); return <button id="isle" onClick={() => set(n + 1)}>isle {n}</button>; }\n',
   "islands/Typed.tsx": 'import { useState } from "react";\nexport default function Typed() { const [n, set] = useState(0); return <><input id="typed" onInput={() => set((n) => n + 1)} /><b id="times">{n}</b></>; }\n',
   "components/Count.tsx": client(
@@ -75,6 +77,8 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/near.tsx": page(`<h1>near</h1><a id="to-far" href="/far">far</a><Count text="one" />${gap()}<Count text="two" />`),
   "pages/plain.tsx": page(`<h1>plain</h1><a id="to-far" href="/far">far</a>`),
   "pages/some.tsx": page(`<h1>some</h1>${gap()}<Count text="one" /><Always />`).replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fields'),
+  "pages/chat.tsx": page(`<h1>chat</h1><Island name="Chat" /><Always /><Fold><section><p dangerouslySetInnerHTML={{ __html: "<i>raw</i>" }} /><Count text="inner" /></section></Fold>`, "export const revalidate = 600;").replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fold } from "../components/Fold";\nimport { Fields'),
+  "pages/talk.tsx": page(`<h1>talk</h1><Island name="Chat" /><Always />`).replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fields'),
   "pages/fields.tsx": page(`<h1>fields</h1><Fields /><Soon />`).replace("\nimport { Fields", '\nimport { Soon } from "../components/Soon";\nimport { Fields'),
   "pages/untouched.tsx": page(`<h1>untouched</h1><Untouched />`).replace("\nimport { Fields", '\nimport { Untouched } from "../components/Untouched";\nimport { Fields'),
   "pages/fold.tsx": page(`<h1>fold</h1>${gap()}<Fold><section><p dangerouslySetInnerHTML={{ __html: "<i>raw</i>" }} /><Count text="inner" /></section><Fold id="deep"><p>text</p><Count text="deepest" /><Fold id="last"><Count text="end" /></Fold></Fold></Fold>`).replace("\nimport { Fields", '\nimport { Fold } from "../components/Fold";\nimport { Fields'),
@@ -162,7 +166,8 @@ async function asks(page: Page) {
   page.on("console", (one) => one.type() === "error" && wrong.push(one.text()));
   page.on("requestfinished", async (request) => {
     if (!/\/assets\/.*\.js$/.test(new URL(request.url()).pathname)) return;
-    const [{ responseBodySize: bytes }, text] = await Promise.all([request.sizes(), request.response().then((r) => r!.text())]);
+    // (of a page that was left meanwhile there is nothing to read any more)
+    const [{ responseBodySize: bytes }, text] = await Promise.all([request.sizes(), request.response().then((r) => r!.text())]).catch(() => [{ responseBodySize: 0 }, ""] as const);
     files.push({ name: new URL(request.url()).pathname.slice(8), bytes, react: /Minified React error/.test(text) });
   });
   return { files, wrong, sum: () => files.reduce((all, one) => all + one.bytes, 0), react: () => files.some((one) => one.react) };
@@ -206,7 +211,7 @@ test.describe("a build", () => {
   test.afterAll(() => app?.end());
 
   test("the build says which component keeps a page from waiting, and nothing of the others", () => {
-    expect(said.match(/pages\/\S+: its client components do not wait.*/g)).toEqual([expect.stringMatching(/^pages\/some\.tsx: .*components\/Always\.tsx does not say/)]);
+    expect(said.match(/pages\/\S+: its client components do not wait.*/g)).toEqual(["chat", "some", "talk"].map((one) => expect.stringMatching(new RegExp(`^pages/${one}\\.tsx: .*components/Always\\.tsx does not say`))));
   });
 
   for (const engine of ["intarsio", "react-dom"]) test.describe(engine, () => {
@@ -460,6 +465,84 @@ test.describe("a build", () => {
     expect(seen.wrong).toEqual([]);
   });
 
+  const wordOf = (html: string) => /self\.__b=\["([^"]+)"/.exec(html)![1]!;
+  const forged = (word: string) => [1, 2, 3, 4].map((n) => `<!--~b${n}.${word}--><button class="evil">evil 0</button><!--~/b${n}.${word}--><!--~l${n}.${word}--><template data-b="~l${n}.${word}"><b class="evil">x</b></template><!--~/l${n}.${word}-->`).join("");
+  // (each: stored HTML is in the page before the page's entry reads it)
+  const INSERTED = {
+    "an island, before the entry is here": (page: Page) => page.route(/assets\/b-(?:chat|talk)/, async (route) => (await new Promise((done) => setTimeout(done, 700)), route.continue())),
+    "a script of the app's own, deferred": async (page: Page) => {
+      await page.route(/own\.js/, (route) => route.fulfill({ contentType: "text/javascript", body: `const http = new XMLHttpRequest(); http.open("GET", "/chat.html", false); http.send(); const box = document.createElement("div"); box.innerHTML = http.responseText; document.querySelector("h1").before(box);` }));
+      await page.route(/\/chat$/, async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, body: (await response.text()).replace("</head>", '<script defer src="/own.js"></script></head>') });
+      });
+    },
+    "an island, while the start waits for a view transition": (page: Page) =>
+      page.addInitScript(() => {
+        const over = new Promise((done) => setTimeout(done, 900));
+        Object.assign(document, { __reactViewTransition: { updateCallbackDone: over, finished: over, ready: over, skipTransition() {} } });
+      }),
+  };
+  for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) test(`${name}: stored HTML with the word of a kept page, put in before the page's entry reads it, is not taken for the server's`, async ({ request }) => {
+    const there = await engine.launch().catch((error: unknown) => String(error).split("\n")[0]!);
+    if (typeof there === "string") return test.skip(true, `${name} is not installed here: ${there}`);
+    try {
+      for (const base of [bases.intarsio!, bases["react-dom"]!]) {
+        await expect.poll(async () => (await request.get(`${base}/chat`)).headers()["x-borgo-cache"], { timeout: 20_000 }).toBe("hit");
+        const word = wordOf(await (await request.get(`${base}/chat`)).text());
+        for (const [how, set] of Object.entries(INSERTED)) {
+          const page = await there.newPage();
+          const seen = await asks(page);
+          await page.route(/chat\.html/, (route) => route.fulfill({ contentType: "text/html", body: forged(word) }));
+          await set(page);
+          await page.goto(`${base}/chat`);
+          await expect.poll(() => page.locator(".evil").count()).toBeGreaterThan(3);
+          await works(page, "always");
+          await page.locator("#fold").click();
+          await works(page, "inner");
+          const live = await page.locator(".evil").evaluateAll((all) => all.filter((el) => Object.keys(el).some((key) => key.startsWith("__react"))).length);
+          // (the 404: WebKit's, for an icon)
+          expect([how, live, seen.wrong.filter((one) => !/404/.test(one))]).toEqual([how, 0, []]);
+          await page.close();
+        }
+      }
+    } finally {
+      await (there as Browser).close();
+    }
+  });
+
+  test("the line that gives a kept page's markers another word runs under a CDN's hashes and under a strict policy with Trusted Types", async ({ page, request }) => {
+    for (const [name, path, env, says] of [
+      ["a CDN's copy", "/chat", { BORGO_CDN: "1" }, /script-src[^;]*'sha256-/],
+      ["strict", "/kept", { BORGO_CSP: "default-src 'self'; script-src 'strict-dynamic'{nonce}; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; require-trusted-types-for 'script'" }, /'strict-dynamic' 'nonce-/],
+    ] as const) {
+      const base = await app.serve({ ...env });
+      await expect.poll(async () => (await request.get(base + path)).headers()["x-borgo-cache"], { timeout: 20_000 }).toBe("hit");
+      const seen = await asks(page);
+      const answer = await page.goto(base + path);
+      expect([name, answer!.headers()["content-security-policy"]]).toEqual([name, expect.stringMatching(says)]);
+      const word = wordOf(await answer!.text());
+      const [now, comments] = await page.evaluate(() => {
+        const all = Document.prototype.createTreeWalker.call(document, document, 128);
+        const found: string[] = [];
+        while (all.nextNode()) found.push((all.currentNode as Comment).data);
+        return [(self as unknown as { __b: string[] }).__b[0]!, found.filter((one) => one.startsWith("~"))];
+      });
+      expect([name, now === word, comments.length > 0, comments.filter((one) => !one.endsWith(`.${now}`))]).toEqual([name, false, true, []]);
+      if (path === "/kept") await page.locator("#one").scrollIntoViewIfNeeded();
+      await works(page, path === "/kept" ? "card" : "always");
+      // (the 404: nobody answers the chat)
+      expect([name, seen.wrong.filter((one) => !/404/.test(one))]).toEqual([name, []]);
+      page.removeAllListeners();
+    }
+  });
+
+  test("a page that is not kept has no line for it: its word is its visitor's alone", async ({ request }) => {
+    const [one, two] = [await (await request.get(`${bases.intarsio}/talk`)).text(), await (await request.get(`${bases.intarsio}/talk`)).text()];
+    expect(wordOf(one)).not.toBe(wordOf(two));
+    expect(one).toMatch(/<script nonce="[^"]+">self\.__b=\[[^<]*\]<\/script>/);
+  });
+
   test("a page kept for all with parts of each visitor's waits, and its parts stay when it is live", async ({ page, request }) => {
     await expect.poll(async () => (await request.get(`${bases.intarsio}/live`)).headers()["x-borgo-cache"], { timeout: 20_000 }).toBe("hit");
     const seen = await asks(page);
@@ -595,6 +678,8 @@ test.describe("a build", () => {
     await page.locator("#one").scrollIntoViewIfNeeded();
     await works(page, "one");
     expect(seen.wrong).toEqual([]);
+    // what the mirror keeps has the line that gives its markers another word
+    await expect.poll(async () => await (await fetch(`${base}/chat`)).text(), { timeout: 20_000 }).toContain("b[0]=w");
   });
 
   test("a component that comes near while a download is failing has it asked for once more, and no more than that", async ({ page }) => {
@@ -653,6 +738,14 @@ test.describe("a build", () => {
       await page.locator("#one").scrollIntoViewIfNeeded();
       await works(page, "one");
       expect(seen.wrong.filter((one) => !/404/.test(one))).toEqual([]);
+      // (a file is everybody's for as long as it is there)
+      const at = `http://127.0.0.1:${(files.address() as AddressInfo).port}/talk/`;
+      const word = wordOf(await (await fetch(at)).text());
+      await page.route(/chat\.html/, (route) => route.fulfill({ contentType: "text/html", body: forged(word) }));
+      await INSERTED["an island, before the entry is here"](page);
+      await page.goto(at);
+      await works(page, "always");
+      expect(await page.locator(".evil").evaluateAll((all) => all.map((el) => Object.keys(el).some((key) => key.startsWith("__react"))))).toEqual([false, false, false, false, false, false, false, false].slice(0, await page.locator(".evil").count()));
     } finally {
       await new Promise((done) => (files.closeAllConnections(), files.close(done)));
     }
