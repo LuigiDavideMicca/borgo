@@ -754,8 +754,9 @@ func (ix *assetIndex) liveFile(p string) (string, os.FileInfo, bool) {
 	if ix.folds && ix.exact && !spelledAsOnDisk(root, rel) {
 		return "", nil, false
 	}
+	// a file, and no device: windows has a NUL in every folder
 	st, err := os.Stat(real)
-	if err != nil || st.IsDir() {
+	if err != nil || !st.Mode().IsRegular() {
 		return "", nil, false
 	}
 	return real, st, true

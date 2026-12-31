@@ -36,7 +36,7 @@ export function withSources(css: string, sources: readonly string[], root: strin
   if (!outside.length) return css;
   const lines = outside.map((dir) => `@source ${JSON.stringify(dir.replaceAll("\\", "/"))};`).join("\n");
   // after the last leading @import / @charset / @layer statement
-  const head = /^(?:\s*(?:\/\*[\s\S]*?\*\/\s*)*@(?:charset|import|layer)\b[^;{]*;)+/.exec(css);
+  const head = /^(?:\s*(?:\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/\s*)*@(?:charset|import|layer)\b[^;{]*;)+/.exec(css);
   return head ? `${head[0]}\n${lines}\n${css.slice(head[0].length)}` : `${lines}\n${css}`;
 }
 

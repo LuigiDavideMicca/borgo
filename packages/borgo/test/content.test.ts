@@ -436,6 +436,10 @@ describe("content, read by a loader", () => {
     expect(content.feed("blog", { lang: "en", limit: 1, origin: "https://example.com/" })).toHaveLength(1);
     expect(content.llms("blog", { lang: "it" })).toEqual([{ title: "A it", url: "/it/blog/a", description: "Uno.", content: "Uno." }]);
     expect(() => content.feed("blog", { origin: "example.com" })).toThrow("content.feed: origin");
+    // (a pattern took fourteen seconds of it)
+    const began = performance.now();
+    expect(() => content.feed("blog", { origin: "https://a.example" + "/".repeat(100_000) + "x" })).toThrow("content.feed: origin");
+    expect(performance.now() - began).toBeLessThan(500);
   });
 
   test("a feed's html has the site's paths under the origin, and nothing else moved", () => {

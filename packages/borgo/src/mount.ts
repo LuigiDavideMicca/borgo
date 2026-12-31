@@ -638,7 +638,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
             tab.seq,
           );
         } catch (error) {
-          if (!signal.aborted) console.warn(`borgo: ${url} could not be read again after a mutation, and stays as it was:`, error);
+          if (!signal.aborted) console.warn("borgo: %s could not be read again after a mutation, and stays as it was:", url, error);
         } finally {
           clearTimeout(late);
         }
