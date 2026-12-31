@@ -244,6 +244,7 @@ pre {
 }
 // a short word of code stays whole: all of those on the hand-written pages
 code.w,
+.whole,
 main:is(.home, .story-page, .bench, .showcase) :not(pre) > code {
   white-space: nowrap;
 }

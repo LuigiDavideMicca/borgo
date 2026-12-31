@@ -333,7 +333,7 @@ export default function Home({ status, files }: Props) {
           <p>
             <span className="key">The strip along the bottom is code.</span> A first visit to each site on {HOMES_DAY}: one run, 1440 × 900, nothing in the cache, counted at load.
             borgo's
-            figure is this page: its live pieces are further down, so React waits. Scrolled to the end it is {HOME_SCROLLED.total} kB, with the pictures.
+            figure is this page, a day later: its live pieces are further down, so React waits. Scrolled to the end it is about {HOME_SCROLLED.total} kB, with the pictures.
           </p>
         </div>
         <div className="slower">
@@ -348,7 +348,7 @@ export default function Home({ status, files }: Props) {
               <b>An empty page with one API call.</b> With 8 visitors at once, 2.0 serves about {EMPTY_PAGE_SLOWER}% fewer pages a second than 1.7.
             </li>
             <li>
-              <b>Code on the home page.</b> {HOME_SCROLLED.code} kB here once you have scrolled, {HOMES.find((h) => h[0] === "Astro")![2]} kB at Astro. React is most of it.
+              <b>Code on the home page.</b> About {HOME_SCROLLED.code} kB here once you have scrolled, {HOMES.find((h) => h[0] === "Astro")![2]} kB at Astro. React is most of it.
             </li>
           </ul>
           <p>
@@ -466,7 +466,7 @@ function Rename() {
           <span className="now">Headline string `json:"headline"`</span>
           {"\n"}
           <span className="hljs-comment">// a component of a page</span>
-          {"\n"}async function Note({"{ id }: { id: number }"}) {"{"}
+          {"\n"}async function Note({"\n    "}{"{ id }: { id: number }"}) {"{"}
           {"\n  "}const api = useApi();
           {"\n  "}const note = await api(
           {"\n    "}"GET /api/notes/{"{id}"}",

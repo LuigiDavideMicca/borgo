@@ -51,6 +51,8 @@ const REST: Array<[title: string, items: Item[]]> = [
   [
     "Pages",
     [
+      ["Data in a component", doc("typed-bridge", "in-a-server-component"), "it asks your API where it draws the answer"],
+      ["React that waits", doc("client-navigation", "react-only-when-a-component-is-near"), "until a live piece is near the screen"],
       ["Route groups", doc("pages-and-routing", "route-groups"), "a folder in parentheses shares a layout and adds nothing to the address"],
       ["Layouts with more than one hole", doc("pages-and-routing", "slots-a-layout-with-more-than-one-hole"), "a page can fill each of them"],
       ["A page shown over another", doc("pages-and-routing", "a-page-shown-over-the-page-one-came-from"), "with an address of its own"],

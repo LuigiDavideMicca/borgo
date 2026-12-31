@@ -328,6 +328,8 @@ for (const path of PAGES) {
         await check("line back", { shot: null });
       }
       const woods = page.locator("button[aria-pressed]:not(.theme button)");
+      // disabled until React is here, and React comes when they are near
+      if (await woods.count()) await woods.first().evaluate((e) => e.scrollIntoView({ block: "center", behavior: "instant" }));
       for (let i = 0; i < (await woods.count()); i++) {
         await woods.nth(i).click({ timeout: 6000 });
         await page.waitForTimeout(80);

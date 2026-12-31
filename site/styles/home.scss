@@ -1358,3 +1358,9 @@
     grid-column: 1 / -1;
   }
 }
+// the narrowest phones: the longest line of the third step, whole
+@media (max-width: 380px) {
+  .start .snip pre {
+    font-size: 11.5px;
+  }
+}

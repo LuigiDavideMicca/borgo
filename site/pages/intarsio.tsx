@@ -44,7 +44,7 @@ const Mini = ({ awake }: { awake?: boolean }) => (
     </span>
     {!awake && (
       <span>
-        Bruno Sala <small>Backend</small>
+        Bruno Conti <small>Backend</small>
       </span>
     )}
   </div>
@@ -169,7 +169,7 @@ export default function Intarsio() {
             <Chosen />
           </div>
           <p className="more">
-            Suspense, error boundaries and events cross the server's part in the same way. <a href={doc("client-navigation", "use-client-in-a-server-page")}>"use client" in a server page</a>
+            Suspense, error boundaries and events cross the server's part in the same way. <a href={doc("client-navigation", "use-client-in-a-server-page")}><span className="whole">"use client"</span> in a server page</a>
           </p>
         </section>
       </Dyed>
