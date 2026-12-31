@@ -229,6 +229,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   const ready = async () => void (await wiring.renderer.state?.());
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => Element;
   const asking = new RequestStore<Asking>();
+  // ...and by its request, for what is told of it: an answer it asked for may come to it in another's
+  const asks = new WeakMap<Request, Asking>();
   if (!wiring.asked) {
     const one = slot.declared.values().next().value;
     throw new Error(`borgo-framework/keep is imported${one ? ` and keeps ${where(one)}` : ""}: it is for the server pages of BORGO_ENGINE=2, which is not set [BORGO_E4211]`);
@@ -1106,6 +1108,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         // told apart where a kept component is drawn: the rest of a page is not keep's
         resumed: () => {},
       };
+      asks.set(req, at);
       // the copy everybody is served is not one of the first pages of a process, which react-dom draws
       return shared ? ready().then(() => asking.run(at, answer, req)) : asking.run(at, answer, req);
     },
@@ -1126,12 +1129,12 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     },
     asFill: { [FILL_HEADER]: "language,theme" },
     read(req, what) {
-      const at = asking.here();
-      if (at?.shared && at.req === req) at.read ??= what;
+      const at = asks.get(req);
+      if (at?.shared) at.read ??= what;
     },
     heard(req, call, res) {
-      const at = asking.here();
-      if (!at?.shared || at.req !== req) return;
+      const at = asks.get(req);
+      if (!at?.shared) return;
       const read = (res.headers.get(READ_HEADER) ?? "what nobody can say").split(",").find((one) => !PAGES_OWN.has(one));
       const says = /(^|[\s,])(private|no-store)\b/i.test(res.headers.get("cache-control") ?? "") || /(^|[\s,])(cookie|authorization|\*)/i.test(res.headers.get("vary") ?? "");
       if (read) at.read ??= `${read.startsWith("permission:") ? "a permission" : read === "session" ? "the session" : read === "country" || read === "address" ? `the visitor's ${read}` : read}, through ${call}`;

@@ -162,6 +162,8 @@ const Asks = ({ tell }: any) => { try { useApi(); tell("answered"); } catch (err
   "pages/live.tsx": page("return null;", `import { Live } from "../lib/kept";\nexport const revalidate = 3600;`, "<Live />"),
   // (a context of the app's with no name, as those of borgo's own must not be taken for)
   "pages/live-under.tsx": page("return null;", `import { Live } from "../lib/kept";\nexport const revalidate = 3600;\nconst Nameless = React.createContext(0);`, "<Nameless.Provider value={1}><Live /></Nameless.Provider>"),
+  // the rest of a page with a live component is everybody's, and asks in what another request settles
+  "pages/live-called.tsx": page(`const api = useApi(); return <b>{(await called(() => api("GET /api/me"))).name}</b>;`, `import { Live } from "../lib/kept";\nexport const revalidate = 3600;`, "<><Part /><Live /></>"),
   // the hook in a callback, and a component that runs what others wait for while it is being drawn
   "pages/hook-called.tsx": page(says(`said = await called(async () => (await hook()("GET /api/me")).name);`)),
   "pages/flush-now.tsx": page(`flush(); return <b>flushed</b>;`),
@@ -320,6 +322,19 @@ describe.skipIf(!canServe)("useApi() asks as the visitor whose page it is", () =
           }
         }
       });
+      if (!dev && !react)
+        test("what the rest of that page read is found, whoever's request goes on with it", async () => {
+          for (let i = 0; i < 2; i++) {
+            let done = false;
+            const asked = get("/live-called", ada).finally(() => (done = true));
+            while (!done) {
+              await main("/flush", bob);
+              await Bun.sleep(50);
+            }
+            expect((await asked).headers.get("x-borgo-cache")).not.toBe("hit");
+          }
+          expect(web.said()).toMatch(/pages\/live-called\.tsx is not kept: <me> on it is live.*read the session, through GET \/api\/me/);
+        });
       test("once its page is over it answers nobody, whoever kept it", async () => {
         for (const path of ["/stash", "/stash-kept", "/stash-live"]) {
           expect([path, await (await get(path, ada)).text()]).toEqual([path, expect.stringContaining("<b>ada</b>")]);
