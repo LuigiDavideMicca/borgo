@@ -1,6 +1,6 @@
 # Recipes
 
-What borgo deliberately does not ship, each built from what it does ship. A recipe is a page of its own, and says which parts are borgo's and which are yours.
+What borgo deliberately does not ship, each built from what it does ship. A recipe is a page of its own, and says which parts are borgo's and which are yours. Their pages are [server pages](pages-and-routing.md#server-pages) unless they say otherwise.
 
 ## A background job
 

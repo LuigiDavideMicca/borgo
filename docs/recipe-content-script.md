@@ -50,12 +50,15 @@ declare module "borgo-framework" {
 // pages/docs/[slug].tsx
 import { content, notFound, type LoaderContext } from "borgo-framework";
 
-export async function loader({ params }: LoaderContext<"/docs/[slug]">) {
+export const hydrate = false;
+
+export function loader({ params }: LoaderContext<"/docs/[slug]">) {
   const doc = content.getEntry("docs", params.slug);
-  if (!doc) return notFound();
-  return { doc: { title: doc.title, description: doc.excerpt, minutes: doc.minutes, html: doc.html, toc: doc.toc }, search: content.searchIndex("docs") };
+  return doc ? { doc } : notFound();
 }
 ```
+
+The entry goes no further than the server: the browser gets what the page draws of it. The search is a `"use client"` component, given its index by the page, `<Search index={content.searchIndex("docs")} />` ([the component](content.md#a-search-index)).
 
 The package scripts go back to `borgo dev` and `borgo build`, and `content.gen.ts`, the script and its dependencies on `marked` go; `highlight.js` stays, as a dev dependency the build loads.
 
@@ -70,7 +73,7 @@ The package scripts go back to `borgo dev` and `borgo build`, and `content.gen.t
 | a raw-HTML allowlist in the `html` renderer | `html: ["details", "summary", "kbd"]`, attributes checked too |
 | `<div class="table-wrap">` around a table | the same class, with `tabindex="0"` |
 | `minutes` at 220 words | `minutes` at 220 words, code included |
-| a `searchIndex` array served from `/search.json` | `search: true`: one file under `/assets` per language, named by its hash - the island takes its address from the loader instead of a fixed path |
+| a `searchIndex` array served from `/search.json` | `search: true`: one file under `/assets` per language, named by its hash - the page gives the search its address instead of a fixed path |
 | the reading order and the groups of the sidebar | the order is `sort`'s; a grouping of the app's own stays in the app, over `getCollection` |
 
 What a site keeps: data that is not Markdown - a version read from a `package.json`, a benchmark's JSON - is not content, and stays in the code that reads it. A changelog of one file, cut into releases by its `##` headings, is one entry: its `toc` is the releases.

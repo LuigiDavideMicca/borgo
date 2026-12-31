@@ -47,11 +47,13 @@ declare module "borgo-framework" {
 // pages/[lang]/blog/[slug].tsx
 import { content, notFound, type Head, type LoaderContext } from "borgo-framework";
 
-export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug]">) {
+export const hydrate = false;
+
+export function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug]">) {
   const post = content.getEntry("blog", params.slug, { lang });
   if (!post) return notFound();
   const related = content.getCollection("blog", { lang }).filter((p) => p.slug !== post.slug && p.data.topic === post.data.topic).slice(0, 3);
-  return { post: { title: post.title, date: post.data.date, html: post.html, toc: post.toc, minutes: post.minutes }, related: related.map((p) => ({ url: p.url!, title: p.title })) };
+  return { post, related };
 }
 ```
 

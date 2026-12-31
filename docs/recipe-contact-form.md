@@ -4,13 +4,15 @@ A form anyone may fill in, which sends its owner a letter: the page and its acti
 
 The pieces that are borgo's: the [form action](pages-and-routing.md#form-actions), `borgo.Bind` and `borgo.Invalid`, `borgo.Limit`, and package `jobs`. The parts that are yours: a database for the queue - Postgres, or SQLite ([the queue on SQLite](jobs.md#on-sqlite)) - and a mail server that will relay for your own address.
 
-**The page.** A form with a hidden id the loader makes, so that the same form sent twice is one letter, and a field people never see:
+**The page.** A [server page](pages-and-routing.md#server-pages) that sends no code: the browser posts the form itself. It has a hidden id the loader makes, so that the same form sent twice is one letter, and a field people never see:
 
 ```tsx
 import { ApiError, CsrfField, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
 
 type Values = { name: string; email: string; message: string };
 type Sent = { fields?: Record<string, string>; error?: string; values?: Values };
+
+export const hydrate = false;
 
 export async function loader({ request }: LoaderContext) {
   return { submission: crypto.randomUUID(), sent: new URL(request.url).searchParams.get("sent") === "1" };
