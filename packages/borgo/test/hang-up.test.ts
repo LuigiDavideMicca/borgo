@@ -323,7 +323,7 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
     const from = (who: number, more: Record<string, string> = {}) => ({ "X-Forwarded-For": `198.51.101.${who}`, ...more });
     const statuses = (of: { status: number }[]) => of.map((one) => one.status);
     beforeAll(async () => {
-      small = await app.serve({ BORGO_TRUSTED_PROXIES: "127.0.0.1", BORGO_MAX_RENDERS: "12" });
+      small = await app.serve({ BORGO_TRUSTED_PROXIES: "127.0.0.1", BORGO_MAX_RENDERS: "12", BORGO_METRICS: "1", BORGO_METRICS_TOKEN: "hang-ups-metrics-0123456789abcdef" });
     });
     afterAll(() => small.stop());
     const leave = (path: string, who: number, after: number, how = "GET", body = "") =>
@@ -335,8 +335,15 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
       });
     const others = () => Promise.all(["/", "/quick/a", "/fire", "/guarded", "/slots"].map((path, i) => small.get(path, "", { headers: from(90 + i) })));
 
+    // the front has seen them leave: until then two clients hold 22 of the 24 there are, places and turns, by right
+    const seen = async () => {
+      const inFlight = async () => Number(/^borgo_http_requests_in_flight (\d+)/m.exec((await small.get("/metrics", "", { headers: { Authorization: "Bearer hang-ups-metrics-0123456789abcdef" } })).text)![1]);
+      for (let i = 0; i < 400 && (await inFlight()) > 1; i++) await Bun.sleep(10);
+    };
+
     test("two clients that hung up on many slow pages keep nobody else waiting", async () => {
       await Promise.all([80, 81].flatMap((who) => Array.from({ length: 20 }, (_, i) => leave(`/server/z${who}-${i}`, who, 60))));
+      await seen();
       const began = Date.now();
       expect(statuses(await others())).toEqual([200, 200, 200, 200, 200]);
       // (two of the five take the 1.2 s of their own call)
@@ -347,7 +354,7 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
     test("whoever the front lets in is drawn: twelve others, live parts and pages, beside what two clients left", async () => {
       for (let i = 0; i < 40 && !(await small.get("/liveslow", "", { headers: from(1) })).text.includes("done part"); i++) await Bun.sleep(50);
       await Promise.all([82, 83].flatMap((who) => Array.from({ length: 10 }, (_, i) => leave(`/server/y${who}-${i}`, who, 60))));
-      await Bun.sleep(50);
+      await seen();
       const lives = Array.from({ length: 9 }, (_, i) => small.get("/liveslow", "", { headers: from(10 + i) }));
       await Bun.sleep(300);
       const pages = Array.from({ length: 3 }, (_, i) => small.get(`/server/a-${i}`, "", { headers: from(30 + i) }));
