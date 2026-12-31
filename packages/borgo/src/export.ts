@@ -821,7 +821,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       const path = decode(at);
       if (!prerendered.has(path)) {
         asks.add(path);
-        throw new LeftOut(`the page ${ASKS}`);
+        throw new LeftOut(`the page ${ASKS}`, at);
       }
       if (!(await startApi())) throw new Error("the api of the app did not start");
     });

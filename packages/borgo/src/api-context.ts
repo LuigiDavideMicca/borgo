@@ -89,7 +89,14 @@ export function withApi(element: ReactNode, page: PageApi): ReactNode {
 }
 
 /** A page borgo export leaves out, which says so itself in one line: no fault of the app, for no log and no reporter. */
-export class LeftOut extends Error {}
+export class LeftOut extends Error {
+  constructor(message: string, readonly page: string) {
+    super(message);
+  }
+}
+
+/** Of the page being drawn: one kept in a module, and met by a page that is written, is why that one failed. */
+export const isLeftOut = (error: unknown, req: Request) => error instanceof LeftOut && error.page === new URL(req.url).pathname;
 
 /** borgo export is told of each question, by the path of its page, before it is asked (export.ts). */
 export function askedInExport(told: (path: string) => Promise<void>): void {

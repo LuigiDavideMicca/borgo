@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { isLeftOut, LeftOut } from "../src/api-context";
 import { readNavigation } from "../src/navigation-build";
 import { buildApp, canServe, removeApp, startApp, type ServedApp } from "./served-app";
 
@@ -19,6 +20,13 @@ const Part = async (props: any) => { ${part} };
 export default function Page(props: any) { return <main>${around}</main>; }
 `;
 const ME = `<b>{(await api("GET /api/me")).name}</b>`;
+const card = (loader: string) => `import { defineCard } from "borgo-framework";
+import { held } from "../lib/shared";
+export const hydrate = false;
+export const loader = ${loader};
+export const card = defineCard<any>({ origin: "https://example.com", render: () => <div style={{ width: "100%", height: "100%", backgroundColor: "#123456" }} />, alt: () => "a card" });
+export default function Page(props: any) { return <main><b>{props.name}</b></main>; }
+`;
 const says = (what: string) => `let said = ""; try { ${what} } catch (error) { said = error.message; } return <b>{said}</b>;`;
 const FILES: Record<string, string> = {
   "api/api.go": `package api
@@ -180,6 +188,9 @@ const Row = ({ children }: any) => <>{(React as any).use(batch())}{children}</>;
 const Asks = ({ tell }: any) => { try { useApi(); tell("answered"); } catch (error) { tell((error as Error).message); } return "x"; };`,
   ),
   // what was kept of another's page, asked by one whose copy is everybody's
+  // cards: one whose loader asks with the client it is given, one with another visitor's
+  "pages/carded.tsx": card(`({ api }: any) => api("GET /api/me")`),
+  "pages/carded-held.tsx": card(`() => held.api("GET /api/me").catch(() => ({ name: "over" }))`),
   "pages/copy-held.tsx": page(says(`said = (await held.api("GET /api/me")).name;`), "export const revalidate = 3600;"),
   "pages/stash-loader.tsx": page("return <b>kept</b>;", "export const loader = ({ api }: any) => { held.api = api; return {}; };"),
   "pages/keys.tsx": page(
@@ -375,6 +386,14 @@ describe.skipIf(!canServe)("useApi() asks as the visitor whose page it is", () =
           for (let i = 0; i < 2; i++) expect((await get("/copy-held", bob)).headers.get("x-borgo-cache")).not.toBe("hit");
           await main("/copy", ada);
           expect((await get("/copy", bob)).headers.get("x-borgo-cache")).toBe("hit");
+          // a card's loader asks on a request of its own, which is nobody's, and is the card's: one drawing for everybody
+          const cards = [];
+          for (const path of ["/og/carded.png", "/og/carded.png", "/og/carded-held.png", "/og/carded-held.png"]) cards.push(await get(path, bob));
+          expect(cards.map((res) => [res.status, res.headers.get("content-type")])).toEqual(cards.map(() => [200, "image/png"]));
+          // (the first may be a hit too: the copies of the app before this one, of the same build, are on the disk)
+          expect(cards.slice(1).map((res) => res.headers.get("x-borgo-cache"))).toEqual(["hit", "bypass", "bypass"]);
+          expect(web.said()).not.toMatch(/\/og\/carded\.png asked/);
+          expect(web.said()).toMatch(/\/og\/carded-held\.png asked GET \/api\/me with the client of another page/);
         });
       test("a key that is no path of the api, or no plain GET, is sent nowhere", async () => {
         const heard: string[] = [];
@@ -517,4 +536,10 @@ test("where no server drew the page it throws, and says what to use", async () =
     if (before) (globalThis as any)[Symbol.for("borgo.api")] = before;
     if (address) Object.defineProperty(globalThis, "location", address);
   }
+});
+
+test("a page that borgo export leaves out is silent about itself alone", () => {
+  const kept = new LeftOut("asks", "/menu");
+  expect(["/menu", "/written"].map((path) => isLeftOut(kept, new Request(`http://a.example${path}?x=1`)))).toEqual([true, false]);
+  expect(isLeftOut(new Error("asks"), new Request("http://a.example/menu"))).toBe(false);
 });
