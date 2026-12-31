@@ -86,14 +86,21 @@ function Col({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-const Out = ({ href, children }: { href: string; children: ReactNode }) => (
-  <li>
-    <a href={href} rel="noopener">
-      {children}
-      <External />
-    </a>
-  </li>
-);
+// the arrow goes to the next line with the last word, never alone
+const Out = ({ href, children }: { href: string; children: string }) => {
+  const last = children.lastIndexOf(" ") + 1;
+  return (
+    <li>
+      <a href={href} rel="noopener">
+        {children.slice(0, last)}
+        <span style={{ whiteSpace: "nowrap" }}>
+          {children.slice(last)}
+          <External />
+        </span>
+      </a>
+    </li>
+  );
+};
 
 export function Footer({ version }: { version: string }) {
   return (
