@@ -1336,6 +1336,57 @@ kbd {
 .prose td:first-child code {
   white-space: normal;
 }
+// the name a row is about is not broken where the next column has room
+.prose td:first-child {
+  min-width: 6.5rem;
+}
+.prose td:first-child:has(code) {
+  min-width: 11.5rem;
+}
+// on a phone a table of names and what each is for is read downwards: the name, then what is said of it.
+// The heads stay, on one line above. A table of four columns or more is for comparing: it scrolls in its box
+@media (max-width: 640px) {
+  .prose table:has(td:first-child code):not(:has(td:nth-child(4))) {
+    &,
+    tbody,
+    td {
+      display: block;
+    }
+    tr {
+      display: block;
+      padding: 0.65rem 0.9rem;
+      border-bottom: 1px solid var(--line);
+    }
+    tbody tr:last-child {
+      border-bottom: 0;
+    }
+    thead,
+    thead tr {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 1.2rem;
+      background: var(--soft);
+    }
+    thead {
+      gap: 0;
+    }
+    thead tr {
+      flex: 1;
+    }
+    th,
+    td {
+      min-width: 0;
+      padding: 0;
+      border: 0;
+    }
+    td + td {
+      margin-top: 0.3rem;
+    }
+    td code {
+      white-space: normal;
+    }
+  }
+}
 .prose details {
   border: 1px solid var(--line);
   border-radius: 12px;
