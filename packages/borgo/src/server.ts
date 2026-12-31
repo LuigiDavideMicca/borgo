@@ -997,6 +997,8 @@ export async function serve({
     console.error(`borgo: ${at} asked ${call} with the client of another page, which answers as that one's visitor, so its copy is not kept: call useApi() in the component that asks, or take api from the context of the loader [BORGO_E4217]`);
   };
   const asOneRequest = (answersAny: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
+    // (React is followed from the first copy on: one resumed by another visitor's request would else be drawn as that one)
+    if (!copies && render && req.headers.get(SHARED_RENDER_HEADER) === "1") contexts.follow();
     const answers = render && req.headers.get(SHARED_RENDER_HEADER) === "1" ? (req: Request) => (copies ??= new RequestStore<Request>()).run(req, answersAny, req) : answersAny;
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
       askers = new RequestStore<PermissionScope>();

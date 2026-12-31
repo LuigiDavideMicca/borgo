@@ -245,8 +245,10 @@ export function makeApiClient(
 ): ApiClient {
   return (async (route: string, opts: ApiOptions<string> = {}) => {
     // "@host/x" and "5/x" after the address of the api are another address, which would be sent the session and
-    // the key of this boot. (A param is escaped, and cannot make one; the url standard reads /\ as //, and drops a tab)
-    const [, method, pattern] = /^(\S+) (\/(?![\s/\\])[^]*)/.exec(route) ?? [];
+    // the key of this boot. (A param is escaped, and cannot make one; the url standard reads /\ as //, and drops a tab.
+    // Nor a "." or ".." of its own: the paths borgo answers inside, which no visitor reaches, are beside the api's.
+    // The browser's client asks as any visitor may, and is spared the bytes)
+    const [, method, pattern] = (globalThis.__BORGO_BROWSER__ === true ? /^(\S+) (\/(?![\s/\\])[^]*)/ : /^(\S+) (?![^?#]*[/\\](?:\.|%2e){1,2}(?:[/\\?#]|$))(\/(?![\s/\\])[^\t\r\n]*)$/i).exec(route) ?? [];
     // (whole under dev, where a key that cannot be is written)
     if (!method) throw new Error(`api ${route}: ${globalThis.__BORGO_BROWSER__ === true ? "no route" : 'expected "METHOD /path"'}`);
     // {$} and {name...} were sent literally - the handler received
