@@ -21,6 +21,7 @@ export function waitForNear(): void {
   // (asked of the prototypes: a form and the document answer with a control or a picture of that name)
   const walk = (root: Node, what: number) => Document.prototype.createTreeWalker.call(document, root, what);
   const all = <E extends Element>(root: Document | Element, selector: string) => [...(root === document ? Document : Element).prototype.querySelectorAll.call(root, selector)] as E[];
+  const make = <K extends keyof HTMLElementTagNameMap>(name: K) => Document.prototype.createElement.call(document, name) as HTMLElementTagNameMap[K];
   const NODES = 129; // elements and comments
 
   const near: Element[] = [];
@@ -65,11 +66,19 @@ export function waitForNear(): void {
   // everybody's around it)
   const typed = new Map<Field, string>();
   const chosen = (el: Field) => el instanceof HTMLSelectElement || el.type === "file";
+  // what it shows when nobody has touched it, which is not always what is written: a range has a middle, an address is
+  // trimmed, a list stands at the first that may be chosen. A field with the same attributes says it
+  const untouched = (el: Field) => {
+    if (el instanceof HTMLTextAreaElement) return el.defaultValue;
+    if (el instanceof HTMLSelectElement) return (el.cloneNode(true) as Field).value;
+    const own = make("input");
+    for (const name of ["type", "min", "max", "step", "value"]) if (el.hasAttribute(name)) own.setAttribute(name, el.getAttribute(name)!);
+    return own.value;
+  };
   const note = () => {
     for (const el of all<Field>(document, "input,textarea,select")) {
       if ("_valueTracker" in el || /^(?:checkbox|radio)$/.test(el.type)) continue;
-      const drawn = el instanceof HTMLSelectElement ? [...el.options].find((one, i) => one.defaultSelected || (!i && !el.querySelector("[selected]")))?.value : el.defaultValue;
-      if (el.value !== (drawn ?? "")) typed.set(el, el.value);
+      if (el.value !== untouched(el)) typed.set(el, el.value);
     }
   };
   const tell = () => {
@@ -79,7 +88,7 @@ export function waitForNear(): void {
       typed.delete(el);
       if (el.value !== value && el.type !== "file") {
         // (typed on since, which React has heard; or drawn again already, with the component's own)
-        if (!chosen(el) && el.value !== (el as HTMLInputElement).defaultValue) continue;
+        if (!chosen(el) && el.value !== untouched(el)) continue;
         Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
       }
       known?.setValue(`\0${value}`);
@@ -94,7 +103,7 @@ export function waitForNear(): void {
     coming = true;
     // (what the entry imports, asked for beside it; under the nonce of borgo's own tag, the last of the page)
     if (!failed)
-      for (const href of preload) all(document, "head")[0]!.append(Object.assign(Document.prototype.createElement.call(document, "link"), { rel: "modulepreload", href, nonce: all<HTMLScriptElement>(document, "script[nonce]").at(-1)?.nonce ?? "" }));
+      for (const href of preload) all(document, "head")[0]!.append(Object.assign(make("link"), { rel: "modulepreload", href, nonce: all<HTMLScriptElement>(document, "script[nonce]").at(-1)?.nonce ?? "" }));
     (import(entry) as Promise<Entry>).then(
       (here) => {
         watch.disconnect();

@@ -46,6 +46,16 @@ export function Read() { return <i id="read">{useContext(Theme)}{useContext(Them
 export function Under() { const [n, set] = useState(0); return <b id="under" onClick={() => set(n + 1)}>{n}</b>; }`).replace("return <section>", "return <Theme.Provider value={t}><section>").replace("</section>; }", "</section></Theme.Provider>; }"),
   // drawn again before the browser has a moment: what was typed is out of the field by then
   "components/Soon.tsx": client('import { useLayoutEffect } from "react";\nexport function Soon() { const [text, set] = useState(""); const [n, again] = useState(0); useLayoutEffect(() => again(1), []); return <><input id="soon" data-n={n} value={text} onChange={(e) => set(e.target.value)} /><u>{text}</u></>; }'),
+  // fields that show something else than what is written in them, and nobody touched
+  "components/Untouched.tsx": client(`export function Untouched() {
+  const [heard, hear] = useState<string[]>([]);
+  const on = (e: { currentTarget: { id: string } }) => { const { id } = e.currentTarget; hear((all) => [...all, id]); };
+  return <div id="untouched">
+    <input id="range" type="range" onInput={on} /><input id="color" type="color" onInput={on} /><input id="most" type="range" max="10" defaultValue="99" onInput={on} />
+    <input id="mail" type="email" defaultValue=" a@b.test " onInput={on} /><textarea id="lines" defaultValue={"\\n a\\n b"} onInput={on} /><select id="none" onInput={on} onChange={on} /><select id="off" onChange={on}><option disabled>x</option><option>y</option></select>
+    <input id="moved" type="range" onInput={on} /><s>{heard.join()}</s>
+  </div>;
+}`),
   // server children that nobody has seen yet, with a client component among them
   "components/Fold.tsx": client('export function Fold({ children, id = "fold" }: { children?: ReactNode; id?: string }) { const [open, set] = useState(false); return <div style={{ display: "contents" }}><button id={id} onClick={() => set(true)}>open</button>{open && children}</div>; }'),
   "components/Bare.tsx": client('export function Bare() { useEffect(() => void (document.title = "bare is here"), []); return null; }'),
@@ -57,6 +67,7 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/plain.tsx": page(`<h1>plain</h1><a id="to-far" href="/far">far</a>`),
   "pages/some.tsx": page(`<h1>some</h1>${gap()}<Count text="one" /><Always />`).replace("\nimport { Fields", '\nimport { Always } from "../components/Always";\nimport { Fields'),
   "pages/fields.tsx": page(`<h1>fields</h1><Fields /><Soon />`).replace("\nimport { Fields", '\nimport { Soon } from "../components/Soon";\nimport { Fields'),
+  "pages/untouched.tsx": page(`<h1>untouched</h1><Untouched />`).replace("\nimport { Fields", '\nimport { Untouched } from "../components/Untouched";\nimport { Fields'),
   "pages/fold.tsx": page(`<h1>fold</h1>${gap()}<Fold><section><p dangerouslySetInnerHTML={{ __html: "<i>raw</i>" }} /><Count text="inner" /></section><Fold id="deep"><p>text</p><Count text="deepest" /><Fold id="last"><Count text="end" /></Fold></Fold></Fold>`).replace("\nimport { Fields", '\nimport { Fold } from "../components/Fold";\nimport { Fields'),
   "pages/tree.tsx": page(`<h1>tree</h1>${gap()}<Provide><Read /><Under /><Count text="in" /></Provide>`).replace("\nimport { Fields", '\nimport { Provide, Read, Under } from "../components/Theme";\nimport { Fields'),
   "pages/bare.tsx": page(`<h1>bare</h1>${gap()}<div id="holds"><Bare /></div>`).replace("\nimport { Fields", '\nimport { Bare } from "../components/Bare";\nimport { Fields'),
@@ -281,6 +292,25 @@ test.describe("a build", () => {
       expect(await page.locator("#free").inputValue()).toBe("free");
       await expect(page.locator("output")).toHaveText('["held","long","b",false]');
       expect(seen.wrong).toEqual([]);
+    } finally {
+      await (there as Browser).close();
+    }
+  });
+
+  for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) test(`${name}: a field that nobody touched is not told of, whatever the browser makes of its value`, async () => {
+    const there = await engine.launch().catch((error: unknown) => String(error).split("\n")[0]!);
+    if (typeof there === "string") return test.skip(true, `${name} is not installed here: ${there}`);
+    try {
+      const page = await there.newPage();
+      const free = await hold(page);
+      await page.goto(`${bases.intarsio}/untouched`);
+      await page.locator("#moved").focus();
+      await page.keyboard.press("ArrowRight");
+      free();
+      await expect.poll(() => isLive(page, "moved")).toBe(true);
+      await expect(page.locator("s")).toHaveText("moved");
+      await page.waitForTimeout(300);
+      await expect(page.locator("s")).toHaveText("moved");
     } finally {
       await (there as Browser).close();
     }
