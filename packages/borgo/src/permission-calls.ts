@@ -26,6 +26,7 @@
 // that was handed on: an argument without its type, a context in an object.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
+import { hookMistakes, mayHook, type HookMistake } from "./hook-calls";
 
 type Node = { type: string; start: number; end: number; [key: string]: unknown };
 type ParseSync = (filename: string, source: string) => { program: Node; errors: unknown[] };
@@ -528,14 +529,21 @@ function* sourcesOf(dir: string, at = ""): Generator<string> {
 /** Every mistake in the app's own sources. */
 export const appPermissionMistakes = async (root = process.cwd()): Promise<PermissionMistake[]> => (await appQuestions(root)).mistakes;
 
+/** The lines the build refuses the app's own sources with: each file is read once for all of them. */
+export async function appSourceRefusals(root = process.cwd()): Promise<string[]> {
+  const { mistakes, hooks } = await appQuestions(root);
+  const said = (why: string, lines: string[]) => (lines.length ? [`${why}:\n${lines.map((line) => `    ${line}`).join("\n")}`] : []);
+  return [...said("a permission is asked and its answer is not used", mistakes.map(mistakeLine)), ...said("useApi() is called where it cannot be said whose page it is", hooks.map((m) => `${m.file}:${m.line}:${m.column} ${m.said} [BORGO_E4217]`))];
+}
+
 /** What readQuestions says of the app's own sources. Nothing is parsed in an app where nothing asks. */
-export async function appQuestions(root = process.cwd()): Promise<ReturnType<typeof readQuestions>> {
-  const said: ReturnType<typeof readQuestions> = { mistakes: [], imported: [] };
+export async function appQuestions(root = process.cwd()): Promise<ReturnType<typeof readQuestions> & { hooks: HookMistake[] }> {
+  const said: Awaited<ReturnType<typeof appQuestions>> = { mistakes: [], imported: [], hooks: [] };
   const asking: Array<{ file: string; source: string }> = [];
   if (!existsSync(join(root, "pages"))) return said;
   for (const file of sourcesOf(root)) {
     const source = readable(() => readFileSync(join(root, file), "utf8"), "");
-    if (mayAsk(file, source)) asking.push({ file, source });
+    if (mayAsk(file, source) || mayHook(source)) asking.push({ file, source });
   }
   if (!asking.length) return said;
   const { parseSync } = (await import("oxc-parser")) as unknown as { parseSync: ParseSync };
@@ -543,6 +551,7 @@ export async function appQuestions(root = process.cwd()): Promise<ReturnType<typ
     const one = readQuestions(file, source, parseSync);
     said.mistakes.push(...one.mistakes);
     said.imported.push(...one.imported);
+    said.hooks.push(...hookMistakes(file, source, parseSync));
   }
   return said;
 }

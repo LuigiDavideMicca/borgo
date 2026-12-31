@@ -814,6 +814,9 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     if ((notFound?.module as ExportModule | undefined)?.prerender === true) prerendered.add(probe404);
     const asks = new Set<string>();
     const ASKS = "has a component that asks the api, without `export const prerender = true` in the page";
+    // (a kept component has thirty seconds to be drawn in, and may call nothing but the api: the build of it is no part of that)
+    const keeps = (globalThis as { [key: symbol]: { declared?: { size: number } } | undefined })[Symbol.for("borgo.keep")]?.declared?.size;
+    if (keeps && prerendered.size) await startApi();
     askedInExport(async (at) => {
       const path = decode(at);
       if (!prerendered.has(path)) {

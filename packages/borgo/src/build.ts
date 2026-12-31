@@ -1,4 +1,4 @@
-import { appPermissionMistakes, mistakeLine } from "./permission-calls";
+import { appSourceRefusals } from "./permission-calls";
 import { permissionImportGuard } from "./permission-imports";
 import { Glob } from "bun";
 import { PACKAGES_LOCK, bootText, checkLock, packageSurface, resolveHeads, type PackageHeads, type PackageSurface } from "./packages-lock";
@@ -3005,7 +3005,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
-  const mistakesRead = ahead(appPermissionMistakes());
+  const mistakesRead = ahead(appSourceRefusals());
   const packageContentRead = ahead(readPackageContentFolders());
   const clientConfig = await readClientConfig();
   // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)
@@ -3043,7 +3043,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   running.push(css);
   // a question nobody waits for is a yes to everybody (permission-calls.ts)
   const mistakes = await mistakesRead;
-  if (mistakes.length) throw new Error(`a permission is asked and its answer is not used:\n${mistakes.map((m) => `    ${mistakeLine(m)}`).join("\n")}`);
+  if (mistakes.length) throw new Error(mistakes.join("\n"));
   // read and measured before the bundle, written after it: a refused font fails the build early
   const fontDeclarations = await fontsRead;
   const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;

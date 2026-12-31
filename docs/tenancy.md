@@ -101,6 +101,8 @@ export default function Shop({ name }: { name: string }) {
 }
 ```
 
+Call it at the top of the component, never in a callback: `batch.then(() => useTenant())` is run by whoever settles the batch, and in another visitor's page it answers with that visitor's tenant. Take the tenant first, and use it in the callback.
+
 In Go, from a request or from any context of it:
 
 ```go no-check

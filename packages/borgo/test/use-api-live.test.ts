@@ -12,7 +12,7 @@ setDefaultTimeout(60_000);
 
 const page = (part: string, more = "", around = "<Part />") => `import { useApi } from "borgo-framework";
 import * as React from "react";
-import { batch, called, flush, held } from "../lib/shared";
+import { batch, called, flush, held, hook } from "../lib/shared";
 ${more}
 export const hydrate = false;
 const Part = async (props: any) => { ${part} };
@@ -93,12 +93,15 @@ func refuses(w http.ResponseWriter, r *http.Request) { borgo.Error(w, http.Statu
   "api/ts.ts": `import { route } from "borgo-framework/server";
 export const me = route("GET /api/ts-me", { handler: ({ session }) => ({ name: (session as { name?: string } | null)?.name ?? "nobody" }) });
 `,
-  "lib/shared.ts": `let waiting: (() => void)[] = [];
+  "lib/shared.ts": `import { useApi } from "borgo-framework";
+let waiting: (() => void)[] = [];
 // a query of a library's own: it calls back from wherever it is settled
 export const batch = () => ({ then(ok: (row: string) => void) { waiting.push(() => ok("row")); } });
 export const flush = () => { const all = waiting; waiting = []; for (const one of all) one(); };
 export const called = <T,>(ask: () => Promise<T>) => new Promise<T>((done, no) => batch().then(() => ask().then(done, no)));
-export const held: { api?: any; leave?: () => void } = {};
+// (in a file of its own the build does not see that it is called late: hook-calls.ts)
+export const hook = () => useApi();
+export const held: { api?: any; loaders?: any; leave?: () => void } = {};
 `,
   "lib/client.tsx": `"use client";
 import { useApi } from "borgo-framework";
@@ -131,7 +134,7 @@ export const LiveStash = live("stash.live", { fallback: <i>wait</i> }, async () 
   // a component that is drawn for the first time in what react takes up again
   "pages/resumed.tsx": page(`const api = useApi(); return ${ME};`, `const Row = ({ children }: any) => <>{(React as any).use(batch())}{children}</>;`, "<Row><Part /></Row>"),
   "pages/streamed.tsx": page(`const api = useApi(); return <b>{(await api("GET /api/slow-me")).name}</b>;`, "", "<React.Suspense fallback={<i>wait</i>}><Part /></React.Suspense>"),
-  "pages/late.tsx": page(`await new Promise((done) => setTimeout(done, 5)); ${says(`useApi(); said = "answered";`)}`),
+  "pages/late.tsx": page(`await new Promise((done) => setTimeout(done, 5)); ${says(`hook(); said = "answered";`)}`),
   "pages/own.tsx": page(
     `const own = async (render: any) => { let said = ""; const text = await new Response(await render(<Asks tell={(one: string) => (said = one)} />, { onError() {} })).text().catch(() => ""); return said || text; };
      let sync = ""; renderToString(<Asks tell={(one: string) => (sync = one)} />);
@@ -159,8 +162,10 @@ const Asks = ({ tell }: any) => { try { useApi(); tell("answered"); } catch (err
   "pages/live.tsx": page("return null;", `import { Live } from "../lib/kept";\nexport const revalidate = 3600;`, "<Live />"),
   // (a context of the app's with no name, as those of borgo's own must not be taken for)
   "pages/live-under.tsx": page("return null;", `import { Live } from "../lib/kept";\nexport const revalidate = 3600;\nconst Nameless = React.createContext(0);`, "<Nameless.Provider value={1}><Live /></Nameless.Provider>"),
+  // the rest of a page with a live component is everybody's, and asks in what another request settles
+  "pages/live-called.tsx": page(`const api = useApi(); return <b>{(await called(() => api("GET /api/me"))).name}</b>;`, `import { Live } from "../lib/kept";\nexport const revalidate = 3600;`, "<><Part /><Live /></>"),
   // the hook in a callback, and a component that runs what others wait for while it is being drawn
-  "pages/hook-called.tsx": page(says(`said = await called(async () => (await useApi()("GET /api/me")).name);`)),
+  "pages/hook-called.tsx": page(says(`said = await called(async () => (await hook()("GET /api/me")).name);`)),
   "pages/flush-now.tsx": page(`flush(); return <b>flushed</b>;`),
   "pages/stash.tsx": page(`const api = useApi(); held.api = api; return ${ME};`),
   "pages/stash-open.tsx": page(`const api = useApi(); held.api = api; await new Promise<void>((done) => (held.leave = done)); return ${ME};`),
@@ -173,6 +178,14 @@ const Asks = ({ tell }: any) => { try { useApi(); tell("answered"); } catch (err
     `import { renderToReadableStream as edge } from "react-dom/server.edge";
 const Row = ({ children }: any) => <>{(React as any).use(batch())}{children}</>;
 const Asks = ({ tell }: any) => { try { useApi(); tell("answered"); } catch (error) { tell((error as Error).message); } return "x"; };`,
+  ),
+  // what was kept of another's page, asked by one whose copy is everybody's
+  "pages/copy-held.tsx": page(says(`said = (await held.api("GET /api/me")).name;`), "export const revalidate = 3600;"),
+  "pages/stash-loader.tsx": page("return <b>kept</b>;", "export const loader = ({ api }: any) => { held.api = api; return {}; };"),
+  "pages/keys.tsx": page(
+    `const api = useApi() as any; const said: string[] = []; for (const [who, ask] of [["component", api], ...(props.keys[0].startsWith("GET ") ? [["loader", held.loaders]] : [])]) for (const key of props.keys) { try { await ask(key); said.push(who + " answered " + JSON.stringify(key)); } catch (error: any) { said.push(error.message); } } return <b>{said.join(" | ")}</b>;`,
+    `export const loader = ({ api, request }: any) => { held.loaders = api; return { keys: JSON.parse(new URL(request.url).searchParams.get("keys")!) }; };`,
+    "<Part {...props} />",
   ),
   "pages/stashed.tsx": page(says(`said = (await held.api("GET /api/me")).name;`)),
   "pages/leave.tsx": page(`held.leave!(); return <b>left</b>;`),
@@ -309,6 +322,19 @@ describe.skipIf(!canServe)("useApi() asks as the visitor whose page it is", () =
           }
         }
       });
+      if (!dev && !react)
+        test("what the rest of that page read is found, whoever's request goes on with it", async () => {
+          for (let i = 0; i < 2; i++) {
+            let done = false;
+            const asked = get("/live-called", ada).finally(() => (done = true));
+            while (!done) {
+              await main("/flush", bob);
+              await Bun.sleep(50);
+            }
+            expect((await asked).headers.get("x-borgo-cache")).not.toBe("hit");
+          }
+          expect(web.said()).toMatch(/pages\/live-called\.tsx is not kept: <me> on it is live.*read the session, through GET \/api\/me/);
+        });
       test("once its page is over it answers nobody, whoever kept it", async () => {
         for (const path of ["/stash", "/stash-kept", "/stash-live"]) {
           expect([path, await (await get(path, ada)).text()]).toEqual([path, expect.stringContaining("<b>ada</b>")]);
@@ -334,6 +360,39 @@ describe.skipIf(!canServe)("useApi() asks as the visitor whose page it is", () =
         await Bun.sleep(300);
         expect(await main("/stashed", bob)).toContain("its visitor had left");
         await main("/leave", bob);
+      });
+      if (!dev)
+        test("a client kept from another visitor's page puts nobody in the copy for everybody", async () => {
+          const open = main("/stash-open", ada);
+          await Bun.sleep(400);
+          for (let i = 0; i < 2; i++) await main("/copy-held", bob);
+          expect(web.said()).toMatch(/\/copy-held asked GET \/api\/me with the client of another page.*not kept.*BORGO_E4217/);
+          await main("/leave", bob);
+          expect(await open).toBe("ada");
+          for (const cookie of ["", bob]) expect(await main("/copy-held", cookie)).toContain("the page it was given for was over");
+          // (the client a loader was handed does not end with its page: who holds it is answered, and nothing is kept of it)
+          await main("/stash-loader", ada);
+          for (let i = 0; i < 2; i++) expect((await get("/copy-held", bob)).headers.get("x-borgo-cache")).not.toBe("hit");
+          await main("/copy", ada);
+          expect((await get("/copy", bob)).headers.get("x-borgo-cache")).toBe("hit");
+        });
+      test("a key that is no path of the api, or no plain GET, is sent nowhere", async () => {
+        const heard: string[] = [];
+        const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => (heard.push(req.url), Response.json("x")) });
+        try {
+          const paths = [`@127.0.0.1:${other.port}/x`, `//127.0.0.1:${other.port}/x`, `/\\127.0.0.1:${other.port}/x`, `/\t/127.0.0.1:${other.port}/x`, `http://127.0.0.1:${other.port}/x`, `\\x`, "x", "", " /api/asked/key"];
+          const methods = ["\tPOST", "\nPOST", "\ufeffPOST", "\u00a0POST", "post", "get", "GET\t", "HEADS"];
+          const said = (await main(`/keys?keys=${encodeURIComponent(JSON.stringify(paths.map((path) => `GET ${path}`)))}`, ada)).split(" | ");
+          expect(said).toHaveLength(paths.length * 2);
+          for (const one of said) expect(one).toMatch(/^api GET .*: expected "METHOD \/path"$/s);
+          const writes = (await main(`/keys?keys=${encodeURIComponent(JSON.stringify(methods.map((one) => `${one} /api/asked/key${command}${react}`)))}`, ada)).split(" | ");
+          expect(writes).toHaveLength(methods.length);
+          for (const one of writes) expect(one).toMatch(/is no GET.*BORGO_E4217/);
+          expect(heard).toEqual([]);
+          expect(await main(`/count?k=key${command}${react}`)).toBe("1");
+        } finally {
+          other.stop(true);
+        }
       });
       if (!react && !dev)
         test("in an answer to a navigation", async () => {
@@ -404,14 +463,33 @@ describe.skipIf(!canServe)("an app without Intarsio, and borgo export", () => {
   }, 400_000);
 });
 
+test("no api client sends a key that is another address or a method with something before it, the browser's neither", async () => {
+  const { makeApiClient } = await import("../src/api");
+  const sent: string[] = [];
+  const api = makeApiClient("http://127.0.0.1:3001", { cookie: "session" }, undefined, 0, async (url, init) => (sent.push(`${init.method} ${url}`), Response.json(1))) as (route: string, options?: object) => Promise<unknown>;
+  for (const key of ["GET @host/x", "GET 5/x", "GET .evil/x", "GET //host/x", "GET /\\host/x", "GET /\t/host/x", "GET https://host/x", "GET  /x", "GET ", "/x", "\tPOST /x", "\ufeffPOST /x", "GET\t /x", "GET\nPOST /x"]) {
+    const said = await api(key).then(() => "sent", (error) => error.message);
+    expect([key, said]).toEqual([key, `api ${key}: expected "METHOD /path"`]);
+  }
+  expect(sent).toEqual([]);
+  await api("GET /");
+  await api("GET /{$}");
+  await api("DELETE /api/{rest...}", { params: { rest: "@host/a b" } });
+  expect(sent).toEqual(["GET http://127.0.0.1:3001/", "GET http://127.0.0.1:3001/", "DELETE http://127.0.0.1:3001/api/%40host/a%20b"]);
+});
 test("where no server drew the page it throws, and says what to use", async () => {
   const { api, useApi } = await import("../src/index");
   const before = (globalThis as any)[Symbol.for("borgo.api")];
   delete (globalThis as any)[Symbol.for("borgo.api")];
+  // a test of the browser's side, in a file run before this one, may have
+  // left the address of a page behind
+  const address = Object.getOwnPropertyDescriptor(globalThis, "location");
+  delete (globalThis as any).location;
   try {
     expect(() => useApi()).toThrow(/for a component of a server page \(hydrate = false\).*BORGO_E4217/);
     expect(() => (api as (route: string) => unknown)("GET /api/tasks")).toThrow(/const api = useApi\(\)/);
   } finally {
     if (before) (globalThis as any)[Symbol.for("borgo.api")] = before;
+    if (address) Object.defineProperty(globalThis, "location", address);
   }
 });

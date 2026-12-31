@@ -357,7 +357,7 @@ export function requestApiClient(
     page?: URL;
     // a call is sent; what it returns is told when the call is over, answered
     // or not
-    sent?: (method: string) => () => void;
+    sent?: (method: string, url: URL) => (() => void) | undefined;
   } = {},
 ): ApiClient {
   const headers: Record<string, string> = cookie ? { ...defaults, cookie } : { ...defaults };
@@ -375,7 +375,7 @@ export function requestApiClient(
     retries,
     answered &&
       (async (url, init) => {
-        const over = watched.sent?.(init.method ?? "GET");
+        const over = watched.sent?.(init.method ?? "GET", url);
         try {
           const res = await fetch(url, init);
           answered(init.method ?? "GET", res);
