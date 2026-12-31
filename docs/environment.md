@@ -21,7 +21,7 @@ export const env = defineEnv({
 });
 ```
 
-Anything can import `env` — a loader, an action, a page, a layout — and every read is typed: `env.SMTP_PORT` is a `number`, `env.STRICT_MODE` is `boolean | undefined`, `env.DATABASE_URL` is a `string` that parsed as an absolute URL. A name the schema does not declare is a type error *and* a named throw at runtime, so a typo cannot read as `undefined` and limp on.
+Anything can import `env` — a server component, a client component, a loader, an action, a layout — and every read is typed: `env.SMTP_PORT` is a `number`, `env.STRICT_MODE` is `boolean | undefined`, `env.DATABASE_URL` is a `string` that parsed as an absolute URL. A name the schema does not declare is a type error *and* a named throw at runtime, so a typo cannot read as `undefined` and limp on.
 
 The built-in types are `string` (the default), `number`, `boolean`, `url` and `port`. Booleans speak the same grammar as borgo's own variables — Go's `ParseBool` spellings, `1`/`0`/`true`/`false`/`t`/`f` — because an app variable should not invent a second dialect. The empty string counts as missing: every way of writing `FOO=` into an environment means "not set" more often than it means "the empty string".
 
@@ -55,7 +55,7 @@ Server variables and client variables are different species, and the schema keys
 
 **Client variables must wear the `BORGO_PUBLIC_` prefix** — a schema that declares an unprefixed client variable throws at once, and borgo promises never to claim that namespace for itself. Their *validated values* are frozen into the client bundle at build time as one explicit object through the build's define: an allowlist, never a scrape of the environment. In the browser, `env.BORGO_PUBLIC_APP_NAME` reads from that object.
 
-**Server variables never reach the bundle by construction**: their values are read from the process environment at runtime, and the browser has no process environment to read. Client code that references one gets a throw naming the variable — `SECRET is not in the client environment`, with the reminder that a server variable never reaches the browser — during SSR the same component works, so the failure shows up in development the first time the page hydrates, not in an attacker's screenshot. CI keeps the construction honest the way it keeps loaders honest: a sentinel value planted in a server variable is grepped out of every built asset.
+**Server variables never reach the bundle by construction**: their values are read from the process environment at runtime, and the browser has no process environment to read. Client code that references one gets a throw naming the variable — `SECRET is not in the client environment`, with the reminder that a server variable never reaches the browser — during SSR the same component works, so the failure shows up in development the first time the component runs in the browser, not in an attacker's screenshot. CI keeps the construction honest the way it keeps loaders honest: a sentinel value planted in a server variable is grepped out of every built asset.
 
 ## The Go half reads the same contract
 
@@ -88,4 +88,4 @@ func main() {
 
 - **Not a validator for borgo's variables.** Declaring `PORT`, `API_URL` or anything `BORGO_*` in the schema is refused at define time: the framework already validates those at boot, and a second source of truth is how two halves drift.
 - **Not a replacement for borgo's own checks in Go.** `borgo.Serve` hardens the variables it owns (`SESSION_SECRET`'s length rule, the timeout grammars) on its own terms. The full template's `SESSION_SECRET` entry mirrors Go's rule on purpose, it does not replace it, and its validator is not run by the Go side.
-- **Not a build-time ban on referencing server variables in client code.** The wall is a named runtime throw plus the CI grep, not static analysis of your components; a page that reads `env.SECRET` typechecks (the type is honest — the value exists on the server) and fails loudly the first time it hydrates. The [scaffolded templates](https://github.com/LuigiDavideMicca/borgo/tree/main/packages/create-borgo/templates) show the working pattern.
+- **Not a build-time ban on referencing server variables in client code.** The wall is a named runtime throw plus the CI grep, not static analysis of your components; a page that reads `env.SECRET` typechecks (the type is honest — the value exists on the server) and fails loudly the first time it runs in the browser. A server component may read it: its code is not sent, and what it draws is. The [scaffolded templates](https://github.com/LuigiDavideMicca/borgo/tree/main/packages/create-borgo/templates) show the working pattern.

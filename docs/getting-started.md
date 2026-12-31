@@ -12,13 +12,16 @@ go mod tidy
 bun run dev
 ```
 
-`-t full` is the template with users, sessions and a database already in place; `--yes` takes every other default - and in a terminal that includes installing and starting the dev server itself, so the first command is the only one you type now; the other four are what it ran, and `cd board` then `bun run dev` is how you start it again. Outside a terminal, or with `--no-install`, run them yourself. Either way, open http://localhost:3000 and register an account at `/register`: that is the app this guide builds on.
+`-t full` is the template with users, sessions and a database already in place. `--yes` takes every other default, the answer yes to `use intarsio (Y/n)` among them: [Intarsio](intarsio.md) is borgo's own engine, new in 2.0, and this guide is written for an app that has it. ([Without it](#without-intarsio) says what changes.) In a terminal the defaults include installing and starting the dev server itself, so the first command is the only one you type now; the other four are what it ran, and `cd board` then `bun run dev` is how you start it again. Outside a terminal, or with `--no-install`, run them yourself. Either way, open http://localhost:3000 and register an account at `/register`: that is the app this guide builds on.
 
 ## What you just got
 
 ```
 pages/                one file per route: index, login, register, account, live, news;
                       _layout.tsx wraps them all
+components/           pieces of those pages. chat.tsx and live-notes.tsx begin with
+                      "use client": they are the ones whose code a browser is sent
+lib/                  what pages share: head.ts, form-error.tsx
 api/                  the Go API: users.go (sessions and login), notes.go, events.go,
                       realtime.go (who may hold a WebSocket topic), middleware.go
 db/                   opens SQLite and applies db/migrations/ at boot
@@ -220,96 +223,138 @@ The routes are in the type system now, request, response and [what each refuses 
 
 ## The page
 
-Create `pages/links.tsx`:
+Every file of `pages/` is an address. This one says `hydrate = false`, which makes it a **server page**: its components run on the server, the browser gets their HTML, and none of their code. Three files. First one row of the list, `components/link-row.tsx`:
 
 ```tsx no-check
-import { useEffect, useState } from "react";
-import { ApiError, CsrfField, redirect, subscribe, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Link } from "@/.borgo/api-types";
-import { Emptied } from "@/lib/emptied";
+
+export function LinkRow({ link }: { link: Link }) {
+  return (
+    <li>
+      <a href={link.url}>{link.title}</a> · {link.owner}
+    </li>
+  );
+}
+```
+
+Then the page, `pages/links.tsx`:
+
+```tsx no-check
+import { ApiError, CsrfField, redirect, useApi, type ActionContext } from "borgo-framework";
+import { LinkRow } from "@/components/link-row";
+import { LiveLinks } from "@/components/live-links";
 import { FormError } from "@/lib/form-error";
 
 export const head = { title: "Links" };
 
-export async function loader({ api }: LoaderContext) {
-  const { links } = await api("GET /api/links");
-  return { links: links ?? [] };
-}
+// a server page: its components run on the server, and the browser gets their HTML
+export const hydrate = false;
 
 export async function action({ request, api }: ActionContext) {
   const form = await request.formData();
-  const sent = { url: String(form.get("url") ?? ""), title: String(form.get("title") ?? "") };
-  const url = sent.url.trim();
-  const title = sent.title.trim();
-  if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return { error: "a link starts with http:// or https://" };
+  const url = String(form.get("url") ?? "").trim();
+  const title = String(form.get("title") ?? "").trim();
+  if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return { error: "a link starts with http:// or https://", url, title };
   try {
     await api("POST /api/links", { body: { url, title: title || url } });
   } catch (error) {
     // the api's own refusals, said where the form is: the limit, a bad link
-    if (error instanceof ApiError && (error.status === 409 || error.status === 400)) return { error: error.body.trim() };
+    if (error instanceof ApiError && (error.status === 409 || error.status === 400)) return { error: error.body.trim(), url, title };
     throw error;
   }
-  return form.has("in-place") ? { added: sent } : redirect("/links");
+  return redirect("/links");
 }
 
-type Answer = { error?: string; added?: Record<string, string> };
+async function Links() {
+  const api = useApi();
+  const links = (await api("GET /api/links")).links ?? [];
+  return (
+    <>
+      <LiveLinks after={links[0]?.id ?? 0} />
+      <ul>
+        {links.map((link) => (
+          <LinkRow key={link.id} link={link} />
+        ))}
+      </ul>
+    </>
+  );
+}
 
-export default function Links({ links: initial, actionData }: { links: Link[]; actionData?: Answer }) {
-  const [links, setLinks] = useState(initial);
-  useEffect(() => setLinks(initial), [initial]);
-  useEffect(() => {
-    const channel = subscribe("links", (event, link) => {
-      if (event === "added") setLinks((now) => (now.some((l) => l.id === link.id) ? now : [link, ...now]));
-    });
-    return () => channel.close();
-  }, []);
+type Refused = { error: string; url: string; title: string };
+
+export default function Board({ actionData }: { actionData?: Refused }) {
   return (
     <main>
       <h1>Links</h1>
       <form method="post">
         <CsrfField />
-        <Emptied sent={actionData?.added} />
-        <input name="url" aria-label="Address" placeholder="https://..." />
-        <input name="title" aria-label="Title" placeholder="Title (optional)" />
+        <input name="url" aria-label="Address" placeholder="https://..." defaultValue={actionData?.url} />
+        <input name="title" aria-label="Title" placeholder="Title (optional)" defaultValue={actionData?.title} />
         <button>Share</button>
       </form>
       <FormError of={actionData} />
-      <ul>
-        {links.map((link) => (
-          <li key={link.id}>
-            <a href={link.url}>{link.title}</a> · {link.owner}
-          </li>
-        ))}
-      </ul>
+      <Links />
     </main>
   );
 }
 ```
 
-The `loader` runs on the server before rendering, and what it returns becomes the props. They are in the HTML before any JavaScript runs, and readable by the visitor, so return what the page shows. The `action` takes the form's `POST`, and turns the API's own refusals - the limit, a bad link - into a message beside the form instead of an error page. With JavaScript off it works as a classic post, redirect and get; with it on, the runtime submits over `fetch` and renders in place, and an object returned instead of a redirect becomes `actionData`. `Emptied` and `FormError` came with the app, in `lib/`. `Emptied` empties the fields once the link is shared, and them alone: [after a form is accepted](pages-and-routing.md#after-a-form-is-accepted). `FormError` shows the message, has a screen reader read it out, and brings the keyboard to it. `<CsrfField />` is what makes a cross-site copy of the form fail: a form without it is answered `403`, here as in production.
+`Links` is a component that asks for its own data, where it draws it. `useApi()` gives it the typed client, as the visitor who asked for the page: call it on the first line, before any `await`. It only reads. To write there is the `action`, which takes the form's `POST` and turns the API's own refusals - the limit, a bad link - into a message beside the form instead of an error page. Return an object, and the page is drawn again with it as `actionData`: here the message, and what was typed, so that nobody types it twice. Return `redirect("/links")`, and the browser loads the page anew, with the new link and an empty form. All of this works with JavaScript off, because none of it needs any. `FormError` came with the app, in `lib/`: a screen reader reads the message out, and the keyboard is brought to it. `<CsrfField />` is what makes a cross-site copy of the form fail: a form without it is answered `403`, here as in production.
 
-Now break it on purpose. Change `"GET /api/links"` to `"GET /api/link"`, and `bunx tsc --noEmit` answers:
+The third file is the one piece of the page that has to move by itself, `components/live-links.tsx`:
+
+```tsx no-check
+"use client";
+
+import { useEffect, useState } from "react";
+import { subscribe } from "borgo-framework";
+import type { Link } from "@/.borgo/api-types";
+import { LinkRow } from "@/components/link-row";
+
+// the links shared since the page was drawn; `after` is the newest it has
+export function LiveLinks({ after }: { after: number }) {
+  const [arrived, setArrived] = useState<Link[]>([]);
+  useEffect(() => {
+    const channel = subscribe("links", (event, link) => {
+      if (event === "added" && link.id > after) setArrived((now) => [link, ...now]);
+    });
+    return () => channel.close();
+  }, [after]);
+  return (
+    <ul aria-live="polite">
+      {arrived.map((link) => (
+        <LinkRow key={link.id} link={link} />
+      ))}
+    </ul>
+  );
+}
+```
+
+`"use client"` on the first line is the whole difference. The code of this file, and of what it imports, goes to the browser, where React runs it; the page draws it like any other component and hands it a prop. What crosses is what JSON can write: a number here, never a function. `LinkRow` is drawn by both, so it runs on both sides, and needs no directive of its own.
+
+Why it keeps the rows itself, and does not ask for the page again: somebody may be half way through a title when another visitor shares a link. Asking again with `revalidate()` loads this page anew, and what they typed would be gone.
+
+Now break it on purpose. Change `"GET /api/links"` to `"GET /api/link"`, and `bunx tsc --noEmit` answers, among the rest:
 
 ```
-pages/links.tsx(8,11): error TS2339: Property 'links' does not exist on type 'unknown'.
-pages/links.tsx(8,27): error TS2554: Expected 2 arguments, but got 1.
+pages/links.tsx(28,28): error TS2345: Argument of type '"GET /api/link"' is not assignable to parameter of type '"GET /api/events" | "GET /api/links" | "GET /api/me" | "GET /api/notes"'.
 ```
 
-A route Go never registered has no known response, so nothing can be read from it, and no known request, so the call must say what it sends. Change it back, then try `link.titel` in the list: `tsc` names the property that does not exist. The Go handler and the page cannot disagree without one of them failing to build.
+The routes a component may read are the ones Go registered, and `tsc` lists them. Change it back, then write `link.titel` in the row: `Property 'titel' does not exist on type 'Link'. Did you mean 'title'?` The Go handler and the page cannot disagree without one of them failing to build.
 
 ## Guard it
 
-Signed out, `/links` would render, and its loader would get a `401` from the API. Guard the page instead. In `middleware.ts`, add it to the matcher:
+Signed out, `/links` would get a `401` from the API while it is drawn, and end in the error page. Guard the page instead. In `middleware.ts`, add it to the matcher:
 
 ```ts no-check
 export const matcher = ["/account", "/links"];
 ```
 
-The middleware runs before the loader, before the props a client navigation fetches, and before the action - all three doors of the page - and sends a visitor without a session to `/login`. A redirect in the loader would have guarded the loader only; a `POST` to the page would still have reached the action. [Middleware and authorization](middleware-and-authorization.md) has the rest, including `api/middleware.go`, the same idea in front of the API.
+The middleware runs before anything of the page: before it is drawn, before its data is asked for by a client navigation, and before the action. It sends a visitor without a session to `/login`. A check inside a component would guard what that component draws and nothing else: a `POST` would still reach the action. [Middleware and authorization](middleware-and-authorization.md) has the rest, including `api/middleware.go`, the same idea in front of the API.
 
 ## Live
 
-`CreateLink` already calls `borgo.Push("links", "added", link)`, and the page subscribes in an effect whose cleanup closes the socket. One thing is left: saying who may hold the topic. In `api/realtime.go`, `borgo.CanSubscribe` answers for every topic a socket asks for, at the handshake, with the session already verified:
+`CreateLink` already calls `borgo.Push("links", "added", link)`, and `LiveLinks` subscribes in an effect whose cleanup closes the socket. One thing is left: saying who may hold the topic. In `api/realtime.go`, `borgo.CanSubscribe` answers for every topic a socket asks for, at the handshake, with the session already verified:
 
 ```go no-check
 func init() {
@@ -333,25 +378,31 @@ bun run build
 bun run start
 ```
 
-`build` generates the types and the env package, compiles the client assets - one lazy chunk per route, precompressed - and a single static Go binary in `dist/`; `start` runs both processes from that output. On a server, the scaffold's `Dockerfile` and `docker-compose.yml` are the deployment: `docker compose up -d` builds the image, keeps the database on a volume at `/data`, and requires the `SESSION_SECRET` from `.env`. Behind https, uncomment `SESSION_SECURE` in the compose file first, or the session cookie also travels over plain http.
+`build` generates the types and the env package, compiles the client assets - for each page the code of its `"use client"` components, precompressed - and a single static Go binary in `dist/`; `start` runs both processes from that output. On a server, the scaffold's `Dockerfile` and `docker-compose.yml` are the deployment: `docker compose up -d` builds the image, keeps the database on a volume at `/data`, and requires the `SESSION_SECRET` from `.env`. Behind https, uncomment `SESSION_SECURE` in the compose file first, or the session cookie also travels over plain http.
 
 Read [security](security.md#before-you-go-live) before a real deploy - it ends with a checklist - and [deploy](deploy.md) for the other layouts and the environment reference.
 
 ## What you have, and what you don't
 
-A server-rendered React app on a Go API: a migrated database, types shared across the bridge, a guarded page, a form that works with and without JavaScript, a typed setting both halves check, live updates with an authorization rule, and a production build that is two processes and no platform.
+A React app drawn on the server over a Go API: a migrated database, types shared across the bridge, a component that asks for its own data, a guarded page, a form that works with and without JavaScript, one live piece whose code is the only code sent, a typed setting both halves check, live updates with an authorization rule, and a production build that is two processes and no platform.
 
-What this walkthrough left out, each with the page that covers it: [islands](client-navigation.md#islands), one interactive component on a page that ships no JavaScript of its own; [uploads](typed-bridge.md#uploads-borgobindmultipart), typed and stored by `borgo.Uploads`; [cached pages](pages-and-routing.md#cached-pages) the API invalidates with `borgo.RevalidateTag` - `pages/news.tsx` in this app is one; [layouts and error pages](pages-and-routing.md), [streaming SSR](pages-and-routing.md#streaming-ssr), [static export](deploy.md#static-export), and the [dev loop](dev-experience.md): fast refresh, `borgo doctor`, Tailwind.
+What this walkthrough left out, each with the page that covers it: [a piece whose code waits](client-navigation.md#react-only-when-a-component-is-near) until the visitor is near it; [kept components and live parts](kept-components.md), a page kept for everybody with a corner that is each visitor's - the header of this app has one; [changes that show before the server answers](mutations.md); [permissions](permissions.md), one function that says who may do what; [uploads](typed-bridge.md#uploads-borgobindmultipart), typed and stored by `borgo.Uploads`; [cached pages](pages-and-routing.md#cached-pages) the API invalidates with `borgo.RevalidateTag` - `pages/news.tsx` in this app is one; [layouts and error pages](pages-and-routing.md), [streaming SSR](pages-and-routing.md#streaming-ssr), [static export](deploy.md#static-export), and the [dev loop](dev-experience.md): fast refresh, `borgo doctor`, Tailwind.
+
+## Without Intarsio
+
+`create-borgo` with `--no-intarsio`, or an app that comes from 1.x and was not given the engine: `react-dom/server` draws the pages, and `"use client"` on a server page is markup without code. The same board is then a page whose data comes from a `loader` and that React takes over whole in the browser. That way still works and is not going away: [the page that hydrates whole](pages-and-routing.md#the-page-that-hydrates-whole) shows it and says when to choose it. The database, the Go side, the setting, the guard and the topic of this guide are the same.
 
 ## Templates
 
 `create-borgo` has four starting points, chosen with `-t`:
 
-- **`base`** *(the default)* - the tour: a page with a loader and a form action, a zero-JS page with an island, a cached page, live server-sent events from a goroutine.
+- **`base`** *(the default)* - the tour: a server component that asks the Go API, a form action, a page with one live piece, a cached page, live server-sent events from a goroutine.
 - **`minimal`** - one page and one Go route, nothing else.
-- **`full`** - the app this guide builds on: users, sessions and CSRF, notes over SQLite with migrations, a guarded page, a typed WebSocket channel.
+- **`full`** - the app this guide builds on: users, sessions and CSRF, notes over SQLite with migrations, a guarded page, a kept page with a live corner, a typed WebSocket channel.
 - **`site`** - a public website rather than an app: a home page, an about page and a blog whose words live in one module, `lib/content.ts`. Every page ships no JavaScript (`hydrate = false`) and is cached by the front (`revalidate`); the site is painted in the visitor's theme from the first byte, with a toggle that works without JavaScript ([`theme.ts`](theme.md)); one font family is served by the site itself ([`fonts.ts`](fonts.md)), the picture of the home page is made at build ([`images/`](images.md)), every page has a [social card](social-cards.md), and [`sitemap.ts`, `robots.ts` and `feeds.ts`](sitemaps-and-feeds.md) are written. It has no `api/`: the Go binary is the front, and a route of its own is one file away. The scaffold writes a `.env` with `BORGO_ORIGIN=http://localhost:3000`, the address the sitemap, the feed and the cards are written under; on the server it is the site's own, as `.env.example` says. The visit counter is a line of `index.html`, commented out, and [the recipe](recipe-counting-visits.md) turns it on; `deploy/Caddyfile` is the block for a Caddy in front.
 
 ```bash
 bunx create-borgo@latest my-site -t site
 ```
+
+Each of them asks `use intarsio (Y/n)`; `--intarsio` and `--no-intarsio` answer it on the command line. The answer is one line of `package.json`, `"borgo": { "engine": "intarsio" }`, and the pages are written for it: with a no they are pages with loaders and islands.

@@ -18,8 +18,10 @@ export async function action({ request, api }: ActionContext) {
     return redirect("/");
   }
   const title = String(form.get("title") ?? "").trim();
-  if (!title) return { error: "give the note a title" };
-  await api("POST /api/notes", { body: { title, body: String(form.get("body") ?? "") } });
+  const body = String(form.get("body") ?? "");
+  // what is returned is the page's actionData: the message, and what was typed
+  if (!title) return { error: "give the note a title", body };
+  await api("POST /api/notes", { body: { title, body } });
   return redirect("/");
 }
 
@@ -45,7 +47,7 @@ async function Notes() {
   );
 }
 
-export default function Home({ actionData }: { actionData?: { error?: string } }) {
+export default function Home({ actionData }: { actionData?: { error?: string; body?: string } }) {
   return (
     <main>
       <h1>Notes</h1>
@@ -53,7 +55,7 @@ export default function Home({ actionData }: { actionData?: { error?: string } }
       <form method="post">
         <CsrfField />
         <input name="title" aria-label="Title" placeholder="Title" />
-        <input name="body" aria-label="Details" placeholder="Details (optional)" />
+        <input name="body" aria-label="Details" placeholder="Details (optional)" defaultValue={actionData?.body} />
         <button type="submit">Add</button>
       </form>
       <FormError of={actionData} />

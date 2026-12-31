@@ -997,6 +997,8 @@ export async function serve({
     console.error(`borgo: ${at} asked ${call} with the client of another page, which answers as that one's visitor, so its copy is not kept: call useApi() in the component that asks, or take api from the context of the loader [BORGO_E4217]`);
   };
   const asOneRequest = (answersAny: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
+    // (React is followed from the first copy on: one resumed by another visitor's request would else be drawn as that one)
+    if (!copies && render && req.headers.get(SHARED_RENDER_HEADER) === "1") contexts.follow();
     const answers = render && req.headers.get(SHARED_RENDER_HEADER) === "1" ? (req: Request) => (copies ??= new RequestStore<Request>()).run(req, answersAny, req) : answersAny;
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
       askers = new RequestStore<PermissionScope>();
@@ -1357,7 +1359,7 @@ export async function serve({
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
-        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, wait: bounded.wait, said } : null) } : {}),
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, wait: bounded.wait, said, kept: shared || req.headers.get(STRICT_RENDER_HEADER) === "1" } : null) } : {}),
         onError: (error: unknown) => {
           if (isHangUp(req, error)) return;
           scope?.broke(error);

@@ -22,10 +22,11 @@ export const find = <E extends Element = Element>(root: Document | Element, sele
 // it, in a header of borgo's. A document that is fetched runs nothing and asks no
 // policy, so a tag in it proves nothing, and is not looked at
 export function readIslandTable(from: Document, known?: string): IslandTable | null {
-  // (two keys, put together, are no table's)
+  // Two keys have a comma between them, which no key of borgo's has, and are no
+  // table's: everybody may read the key of a kept page, and write a table for the two
   const key = known ?? [...new Set(find(from, `script[${LOADER}]`).map((one) => one.getAttribute(LOADER)))].join();
   if (!key) return null;
-  const found = find(from, `script[${TABLE}]`).filter((one) => one.getAttribute(TABLE) === key);
+  const found = find(from, `script[${TABLE}]`).filter((one) => one.getAttribute(TABLE) === key && !/,/.test(key));
   if (found.length === 1) return { key, rows: JSON.parse(found[0]!.textContent!) as IslandTable["rows"], taken: new Map() };
   console.error(`borgo: no island is mounted, the page holds ${found.length} tables of them`);
   return null;

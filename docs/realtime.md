@@ -49,22 +49,47 @@ func CreateTask(w http.ResponseWriter, r *http.Request) {
 
 An event stream is an ordinary `/api` route: everyone who can open it gets every event published on its hub, logged in or not. Wrap it in `borgo.Authed`, or cover it in [`api/middleware.go`](middleware-and-authorization.md), when the events are not public.
 
-And in the page:
+And in the page, a client component that starts from what the server drew:
 
 ```tsx
+// components/live-tasks.tsx
+"use client";
 import { useEffect, useState } from "react";
+import { api } from "borgo-framework";
 import type { Task } from "@/.borgo/api-types";
 
-export default function Tasks({ tasks: initial }: { tasks: Task[] }) {
-  const [tasks, setTasks] = useState(initial);
+export function LiveTasks({ first }: { first: Task[] }) {
+  const [tasks, setTasks] = useState(first);
   useEffect(() => {
     const source = new EventSource("/api/events");
-    const refresh = async () => setTasks((await (await fetch("/api/tasks")).json()).tasks);
+    const refresh = async () => setTasks((await api("GET /api/tasks")).tasks ?? []);
     source.addEventListener("task-created", refresh);
     return () => source.close();
   }, []);
-  return <ul>{tasks.map((t) => <li key={t.ID}>{t.title}</li>)}</ul>;
+  return (
+    <ul>
+      {tasks.map((t) => (
+        <li key={t.ID}>{t.title}</li>
+      ))}
+    </ul>
+  );
 }
+```
+
+```tsx no-check
+// pages/tasks.tsx, a server page
+import { useApi } from "borgo-framework";
+import { LiveTasks } from "@/components/live-tasks";
+
+export const hydrate = false;
+
+async function Tasks() {
+  const api = useApi();
+  const { tasks } = await api("GET /api/tasks");
+  return <LiveTasks first={tasks ?? []} />;
+}
+
+export default () => <Tasks />;
 ```
 
 `Send` and `Ping` return an error, and it is worth reading: a stream the handler ended itself with `stream.Close()` answers every later write with `borgo.ErrStreamClosed` (one value, `errors.Is`-able), while a stream the client dropped or the server is shutting down reports whatever the connection reported — that is the more useful answer, and `Done()` is where you watch for it. `Close()` is for the handler that detached the request context (`context.WithoutCancel`, a clone onto a background context) and so holds a stream no disconnection will ever end: idempotent, safe from any goroutine, and it writes nothing — the response ends when the handler returns. The hub has the same pair: `hub.Subscribers()` for the live count (publish it on a timer for presence, or skip producing when it is zero) and `hub.Close()`, which ends every open stream and makes later `Publish` calls no-ops.
@@ -101,6 +126,7 @@ channel.close();
 `subscribe` returns the channel, not a cleanup function, so `useEffect(() => subscribe(...))` is a type error - deliberately: the socket has to be closed when the component goes, or every navigation leaves one open. In a component, open it in the effect and close it in the effect's cleanup:
 
 ```tsx
+"use client";
 import { useEffect, useState } from "react";
 import { subscribe } from "borgo-framework";
 
@@ -462,6 +488,7 @@ That is one call for as many requests through the guard as the hub has streams, 
 New in 1.6. Each `subscribe` opens a socket of its own. A page made of parts that each subscribe - a sidebar, a room, a bell - can hold one instead:
 
 ```tsx
+"use client";
 import { useEffect } from "react";
 import { subscribe } from "borgo-framework";
 

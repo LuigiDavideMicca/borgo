@@ -1,6 +1,6 @@
 # Pages and routing
 
-The page model everything else hangs off: how files become routes, how an old address reaches a new one, how a page gets its data, how layouts nest, what `<head>` you control, how forms mutate, and what happens when something goes wrong.
+The page model everything else hangs off: how files become routes, how an old address reaches a new one, what a page is made of and how it gets its data, how layouts nest, what `<head>` you control, how forms mutate, and what happens when something goes wrong.
 
 ## Files are routes
 
@@ -58,6 +58,8 @@ pages/(app)/about.tsx and pages/(marketing)/about.tsx are both the page of /abou
 ```tsx
 import type { LoaderContext } from "borgo-framework";
 
+export const hydrate = false;
+
 // pages/docs/[...slug].tsx: /docs/guide/install gives ["guide", "install"]
 export async function loader({ params }: LoaderContext<"/docs/[...slug]">) {
   return { path: params.slug.join("/") };
@@ -96,6 +98,8 @@ A catch-all at the top of the tree - `pages/[[...all]].tsx`, or `pages/[lang]/[.
 
 ```tsx
 import { href } from "borgo-framework";
+
+export const hydrate = false;
 
 export default function Post({ slug, tags }: { slug: string; tags: string[] }) {
   return (
@@ -230,20 +234,124 @@ Everything past the front still sees `/about`: `api/middleware.go`, `middleware.
 
 Whether the site spells its pages with a slash is in `.borgo/site.json`, read at boot; which addresses are pages is in the route table the render service hands the front. A request that differs from `/about` by its trailing slash alone, arriving before anything has read the table, has it read first: a browser remembers a `308`, and one answered against the table would loop with the next. With the render service down there is no table to read: `/about/` is then answered with a `307` to `/about`, borgo's own spelling, but one no browser keeps, since the table may say otherwise once it is read.
 
-## Loaders
+## Server pages
 
-A page may export a `loader` that runs on the server before rendering. Whatever it returns becomes the component's props:
+A page that says `hydrate = false` is a **server page**. Its components run on the server, the browser gets their HTML, and none of their code is sent, but for the pieces you choose. It is what `create-borgo` writes, and what this page shows first; [the page that hydrates whole](#the-page-that-hydrates-whole), the only kind there was in 1.x, is further down and still works.
 
 ```tsx
-import type { LoaderContext } from "borgo-framework";
-import type { Task } from "@/.borgo/api-types";
+// pages/tasks/[id].tsx
+import { useApi, type LoaderContext } from "borgo-framework";
 
-export async function loader({ params, api }: LoaderContext) {
-  const { task } = await api("GET /api/tasks/{id}", { params: { id: params.id } });
-  return { task };
+export const hydrate = false;
+
+// what the page needs from its address: [id] in the name of this file
+export const loader = ({ params }: LoaderContext) => ({ id: params.id });
+
+async function Task({ id }: { id: string }) {
+  const api = useApi();
+  const { task } = await api("GET /api/tasks/{id}", { params: { id } });
+  return (
+    <article>
+      <h1>{task.title}</h1>
+      <p>{task.body}</p>
+    </article>
+  );
 }
 
-export default function TaskDetail({ task }: { task: Task }) {
+async function Others({ than }: { than: string }) {
+  const api = useApi();
+  const { tasks } = await api("GET /api/tasks");
+  return (
+    <ul>
+      {(tasks ?? [])
+        .filter((task) => String(task.ID) !== than)
+        .map((task) => (
+          <li key={task.ID}>
+            <a href={`/tasks/${task.ID}`}>{task.title}</a>
+          </li>
+        ))}
+    </ul>
+  );
+}
+
+export default function TaskPage({ id }: { id: string }) {
+  return (
+    <main>
+      <Task id={id} />
+      <Others than={id} />
+    </main>
+  );
+}
+```
+
+### Data where it is drawn
+
+A component may be `async`, and [`useApi()`](typed-bridge.md#in-a-server-component) gives it the typed client, as the visitor who asked for the page. The route and the shape of the answer come from your Go code, and a list may be `null` in its type, hence the `?? []`: [the nil slice trap](typed-bridge.md#the-nil-slice-trap).
+
+- **Call it on the first line, before any `await`,** and never in a callback. It **only reads**: writing is for an [action](#form-actions).
+- **Components that stand beside each other ask at the same time.** `Task` and `Others` above take as long as the slower of the two. A component *inside* another that waits asks after it.
+- **What two components both need, they ask for once** through [`cache()`](#asking-once-per-request).
+- **An error it does not catch is the page's.** An answer of 404 from the API ends in `_500.tsx`, not in `_404.tsx`: whether the page exists is [the loader's to say](#a-loader-can-answer-instead-of-returning-props).
+- **Only on a server page.** On a page that hydrates, and in a `"use client"` component, `useApi()` throws: there [`api`](typed-bridge.md#from-the-browser) is imported.
+
+A component reads whatever else the server can reach in the same way: a file, a module of `lib/`. What it imports stays on the server.
+
+### The pieces that move
+
+A file that begins with `"use client"` is where the browser's part starts:
+
+```tsx
+// components/copy-link.tsx
+"use client";
+
+import { useState } from "react";
+
+export function CopyLink({ path }: { path: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    await navigator.clipboard.writeText(location.origin + path);
+    setCopied(true);
+  };
+  return <button onClick={copy}>{copied ? "Copied" : "Copy the link"}</button>;
+}
+```
+
+The page imports it and draws it like any other component: `<CopyLink path={`/tasks/${id}`} />`. The server writes its HTML with the rest, and the browser gets the code of that file, of what it imports, and React.
+
+- **It needs [Intarsio](intarsio.md)**, `"borgo": { "engine": "intarsio" }` in `package.json`, which `create-borgo` writes unless you say no. Without it a `"use client"` component of a server page is markup that answers nothing.
+- **Props are what JSON can write**, and elements: no function, no `Date`.
+- **It may be given server components as `children`.** It draws them, hides them, moves them. If it has to *read* them, as a search that filters its rows does, write the rows between its tags yourself, in the component that has the data: what a component that calls a hook drew, and `useApi()` is a hook, arrives [as one closed piece](client-navigation.md#server-children-in-detail).
+- **React is most of what is sent**, about 66 kB for [the first piece](client-navigation.md#use-client-in-a-server-page), as it is sent. One that is far down the page can [make it wait](client-navigation.md#react-only-when-a-component-is-near).
+
+[`"use client"` in a server page](client-navigation.md#use-client-in-a-server-page) has the rest.
+
+## Loaders
+
+A page may export a `loader`, which runs on the server before anything is drawn. Whatever it returns becomes the component's props. On a server page most data is better asked for [where it is drawn](#data-where-it-is-drawn); a loader is for what has to be known first:
+
+- **what the address says**: a page is given no `params` of its own, so `loader = ({ params }) => ({ id: params.id })` hands them on;
+- **whether there is a page at all**: [a redirect, a 404](#a-loader-can-answer-instead-of-returning-props);
+- **what [`head`](#the-page-head) needs**: a title is written before the page is.
+
+```tsx
+import { ApiError, notFound, type Head, type LoaderContext } from "borgo-framework";
+import type { Task } from "@/.borgo/api-types";
+
+export const hydrate = false;
+
+export async function loader({ params, api }: LoaderContext) {
+  try {
+    const { task } = await api("GET /api/tasks/{id}", { params: { id: params.id } });
+    return { task };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return notFound();
+    throw error;
+  }
+}
+
+export const head = ({ task }: { task: Task }): Head => ({ title: task.title });
+
+export default function TaskPage({ task }: { task: Task }) {
   return (
     <main>
       <h1>{task.title}</h1>
@@ -255,9 +363,9 @@ export default function TaskDetail({ task }: { task: Task }) {
 
 The loader receives `{ request, params, api, apiUrl, session, locals, once }`. `params` is `Record<string, string>` — every value is a string, decoded, exactly as it appeared in the URL. `api` is the [typed client](typed-bridge.md#the-generated-client); `apiUrl` is the raw base URL for anything it does not model: a `fetch` to it needs the key of the internal listener, `{ headers: { "X-Borgo-Internal": process.env.BORGO_INTERNAL_KEY } }`, which since 2.0 is no longer among the headers of `request`. `session` is the session Go verified, or `null`, and `locals` holds what `api/middleware.go` forwarded — both covered in [middleware and authorization](middleware-and-authorization.md). `once` is for what a page's loader and its layouts' loaders both need: see [asking once](#asking-once-per-request).
 
-Loader code is stripped from client bundles at build time, so server-only imports, database handles and secrets used there never reach the browser. Used *there*: a call at the top of the page's file, `const db = connect("...")`, may do something of its own, so it stays in the bundle with what it imports even when only the loader reads it. The build names each one; move it into the loader, or into a module only the loader calls. (A [`defineForm`](#typed-form-input) at the top is known to do nothing else, and is dropped with the parser when only the action reads it.) `export const { loader } = make()` cannot be taken apart, and is refused. What the loader *returns* does: it is serialized into the page as JSON and readable by the visitor whether the component renders it or not, so return what the page shows, not the whole row.
+Loader code is stripped from client bundles at build time, so server-only imports, database handles and secrets used there never reach the browser. Used *there*: a call at the top of the page's file, `const db = connect("...")`, may do something of its own, so it stays in the bundle with what it imports even when only the loader reads it. The build names each one; move it into the loader, or into a module only the loader calls. (A [`defineForm`](#typed-form-input) at the top is known to do nothing else, and is dropped with the parser when only the action reads it.) `export const { loader } = make()` cannot be taken apart, and is refused. What the loader *returns* depends on the page. On a server page it stays on the server: only what is drawn, and what a `"use client"` component is passed, is sent. On [a page that hydrates](#the-page-that-hydrates-whole) all of it is serialized into the page as JSON and readable by the visitor whether the component renders it or not, so return what the page shows, not the whole row.
 
-The loader runs on the initial server render *and* on client-side navigations to that page — in the second case the client fetches its result as JSON rather than re-rendering the document. You do not write anything different for the two cases.
+The loader runs whenever the page is drawn, for a document and for a [client navigation](client-navigation.md) alike. You do not write anything different for the two cases.
 
 ### A visitor who hangs up
 
@@ -330,7 +438,34 @@ A layout may also export a [`guard`](middleware-and-authorization.md#guards-expo
 
 ### A layout with data
 
-A frame is often data: which workspace this is, who is signed in, what is in the sidebar. A layout may export a `loader`, with the same context as a page's and the same return values:
+A frame is often data: which workspace this is, who is signed in, what is in the sidebar. Around server pages, a component of the layout asks for it as one of the page does:
+
+```tsx
+// pages/tasks/_layout.tsx
+import type { ReactNode } from "react";
+import { useApi } from "borgo-framework";
+
+async function Count() {
+  const api = useApi();
+  const { tasks } = await api("GET /api/tasks");
+  return <aside>{(tasks ?? []).length} tasks</aside>;
+}
+
+export default function TasksFrame({ children }: { children: ReactNode }) {
+  return (
+    <div>
+      <Count />
+      {children}
+    </div>
+  );
+}
+```
+
+It asks beside the components of the page, not before them. Every page under such a layout has to be a server page: on one that hydrates, `useApi()` throws.
+
+#### A layout's loader
+
+A layout may also export a `loader`, with the same context as a page's and the same return values. It is for what a layout has to know first - the address, a guard - and for a layout that pages of both kinds stand under:
 
 ```tsx
 import type { LayoutProps, LoaderContext } from "borgo-framework";
@@ -356,7 +491,7 @@ What the loader returns is the layout's props, beside `children`. The page under
 
 - **No waterfall.** The loaders of a route — every layout's and the page's — start together. A level of layout does not add a round trip, and a layout cannot hand its result to the page's loader: each asks for what it needs, and [`once`](#asking-once-per-request) keeps two that ask for the same thing from fetching it twice.
 - **A layout can guard.** A loader that returns a `Response` — `redirect("/login")` — answers for every page under it, and for their form actions: the layouts' loaders are heard before an action runs, so a request a layout refuses has changed nothing. The outermost layout speaks first and is not kept waiting by the ones under it. It decides what is answered, not what is requested meanwhile: the page's loader has started beside it, so data that must not even be requested has to be refused by `middleware.ts` or by the API, which is where authorization lives anyway.
-- **It stays mounted.** Between two pages under the same layout the layout is re-rendered with fresh data and not unmounted: its state, its scroll position and its subscriptions survive the navigation. The loader runs again on every navigation, with the page's.
+- **It stays mounted.** Between two pages under the same layout the layout is re-rendered with fresh data and not unmounted: its state, its scroll position and its subscriptions survive the navigation. (Between server pages, where the app has [`"navigation": true`](client-navigation.md#going-between-server-pages-without-a-document); without it each is a document.) The loader runs again on every navigation, with the page's.
 - **Errors are the route's.** A layout loader that throws fails the request as a page's does, and `_500.tsx` answers. The frame around `_500.tsx` may be the thing that failed, so there the rule is different: if a layout's loader throws or redirects while the error page is being rendered, the error page is rendered without its layouts rather than not at all.
 - **Static export** freezes data into files, a layout's as much as a page's: a page under a layout with a loader is exported only when the page says `export const prerender = true`.
 - **Shared copies.** A page with `revalidate` is rendered once for everyone, layouts included: what a layout's loader reads from `session` there is what a page's loader would, which is nothing.
@@ -420,11 +555,11 @@ export default function Activity({ events }: { events: Array<{ id: number; text:
 - **A slot page is part of the page it is shown with**, not a route. It exports its component, and `loader`, `ErrorBoundary` and `Loading` when it has them. `head`, `action`, `guard`, `hydrate`, `revalidate`, `prerender`, `csp` and the other exports of a page are refused by the build, by name.
 - **Its loader** is told what a page's loader is told, `guarded` included, and runs with the route's other loaders, after the route's [guards](middleware-and-authorization.md#guards-export-const-guard). It returns props for the slot's component. It does not answer for the page: a `Response` from it is the slot's failure.
 - **Its failure is its own.** A slot's loader that throws does not fail the route: the page and the other slots are rendered, the answer is the page's (a `200`), and the slot shows its `ErrorBoundary` export, or a plain notice. The error goes to the server's log and to [`onServerError`](#reporting-errors); nothing of it reaches the browser. What the slot's component throws while rendering in the browser is caught by the same boundary, which is reset by the next navigation.
-- **Its loading is its own.** Each slot is rendered in a `<Suspense>` whose fallback is the slot page's `Loading` export: a slot page that suspends while it renders is [streamed in](#streaming-ssr) when it is ready, and the page and the other slots are sent without waiting for it. This is about rendering: a slot's `loader` is awaited with the route's other loaders, and holds the document as a page's does.
+- **Its loading is its own.** Each slot is rendered in a `<Suspense>` whose fallback is the slot page's `Loading` export: a slot page that suspends while it renders is [streamed in](#streaming-ssr) when it is ready, and the page and the other slots are sent without waiting for it. This is about rendering: a slot's `loader` is awaited with the route's other loaders, and holds the document as a page's does. On a server page a slot that asks with [`useApi()`](typed-bridge.md#in-a-server-component) in its component, and has no loader, holds nothing.
 - **On a client navigation** the slots are the target route's. Two routes that show the same slot page keep it mounted, with new props; the layout stays mounted as it always did.
 - **Where the data rides.** With the page's props, under the key `borgo:slots`, beside `borgo:layouts`: in the document, in what a navigation fetches, after a form action. A key of a layout loader's answer named as one of the layout's slots is refused when the loader answers.
 - **Kept and exported with the page.** A slot is in the page's document: one kept copy, the page's `revalidate` and `tags`. A document whose slot failed to load is not kept - the next visitor is rendered for, as after a render whose suspense boundary threw - and `borgo export` fails on it, naming the slot: a failure is not published as the page. `borgo export` writes a page shown with a slot that has a loader only if the page says `prerender = true`, the rule of a layout with a loader.
-- **`hydrate = false`.** The slots are rendered on the server with the page and ship no JavaScript, like it.
+- **On a server page** the slots are drawn on the server with the page, and send the code of their `"use client"` components and no other.
 - **`_404.tsx`** is under `pages/_layout.tsx`: the root layout's slots show their `default.tsx` there. `_500.tsx` drawn without its layouts has none.
 - **Slots nest as layouts nest**: a slot belongs to the layout of its folder, and a route has the slots of every layout above it. A slot folder may hold route groups; it holds no `_layout.tsx`, no slot of its own and no error page - the build refuses each, naming the file.
 - **`borgo routes`** names them after the layout: `pages/dashboard/_layout.tsx [(@activity)/index.tsx, (@team)/default.tsx]`.
@@ -471,7 +606,7 @@ export default function PhotoModal({ id, title }: { id: number; title: string })
 
 #### A server page over a server page
 
-With [`BORGO_ENGINE=2` and `BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1) an interceptor may name a page that says `hydrate = false`. It is then a server component, like the page, and is shown over the server pages under the layout; from a hydrated page such a link opens the page itself. What is above holds, but for this:
+With [`"borgo": { "engine": "intarsio", "navigation": true }`](client-navigation.md#going-between-server-pages-without-a-document) in `package.json` an interceptor may name a page that says `hydrate = false`. It is then a server component, like the page, and is shown over the server pages under the layout; from a hydrated page such a link opens the page itself. What is above holds, but for this:
 
 - **Escape closes it**, and so does a link to the page under it: both are the step back, or the steps, that opened it. `preventDefault()` on the key keeps it open.
 - **The keyboard goes in**, to an `autofocus` or the first heading, and back to where it was when it is closed. A modal still needs what makes it one: a `<dialog>` opened with `showModal()` in a client component, or `role="dialog"`.
@@ -480,7 +615,24 @@ With [`BORGO_ENGINE=2` and `BORGO_NAVIGATION=1`](client-navigation.md#going-betw
 
 ### Asking once per request
 
-The loaders of a route run side by side and cannot hand each other anything, and they often need the same thing: the list the frame counts is the list the page shows. `once(key, load)` is on every loader's context. The first loader to ask under a key starts the work; whoever asks under the same key, while it runs or after, is given the same promise:
+The components of a page cannot hand each other what they asked for, and often need the same thing: the list the frame counts is the list the page shows. `cache()` makes one question of it. The first component to ask starts the work, and the others are given its answer:
+
+```tsx
+// lib/tasks.ts
+import type { ApiReader } from "borgo-framework";
+import { cache } from "borgo-framework/cache";
+
+export const loadTasks = cache((api: ApiReader) => api("GET /api/tasks"));
+```
+
+```tsx no-check
+// in the layout, and in the page, and wherever else
+const { tasks } = await loadTasks(useApi());
+```
+
+It lasts for one page and is no cache between requests. It is a saving and not a promise: where `react-dom/server` draws the page, the question is asked each time ([what `cache()` is](client-navigation.md#server-pages)).
+
+**Loaders have `once`.** The loaders of a route run side by side and cannot hand each other anything either, so `once(key, load)` is on every loader's context. The first loader to ask under a key starts the work; whoever asks under the same key, while it runs or after, is given the same promise:
 
 ```tsx
 import type { LoaderContext } from "borgo-framework";
@@ -635,28 +787,37 @@ A block of this type is data, which the browser never runs, so the [content secu
 
 ## Streaming SSR
 
-Pages render through `renderToReadableStream`, so a `<Suspense>` boundary that suspends on the server sends the rest of the document immediately and streams the slow part in when it resolves:
+A page is sent when all of it is drawn. Put a `<Suspense>` around a slow part, and the rest of the document is sent at once; the slow part follows when it is ready:
 
 ```tsx
-import { Suspense, use } from "react";
+import { Suspense } from "react";
+import { useApi } from "borgo-framework";
 
-function SlowPanel({ stats }: { stats: Promise<{ total: number }> }) {
-  return <p>{use(stats).total} tasks all time</p>;
+export const hydrate = false;
+
+async function SlowPanel() {
+  const api = useApi();
+  const { tasks } = await api("GET /api/tasks");
+  return <p>{(tasks ?? []).length} tasks all time</p>;
 }
 
-export default function Dashboard({ stats }: { stats: Promise<{ total: number }> }) {
+export default function Dashboard() {
   return (
     <main>
       <h1>Dashboard</h1>
       <Suspense fallback={<p className="fallback">Counting…</p>}>
-        <SlowPanel stats={stats} />
+        <SlowPanel />
       </Suspense>
     </main>
   );
 }
 ```
 
-The stream is pull-based: React is asked for the next chunk only when the client has room for it, so a slow connection throttles the render instead of letting a whole document pile up in server memory, and a client that goes away ends the render rather than paying for a page nobody will read.
+Two things to know. A cookie your API sets for a component under `<Suspense>` does not reach the browser: the headers have left ([BORGO_E4218](errors.md#borgo_e4218)). And a server page of which a part is still to come is drawn by `react-dom/server` and not by Intarsio, which the log says once ([BORGO_E4202](errors.md#borgo_e4202)); the page is the same, without the speed.
+
+On a page that hydrates the promise is handed to the component, which reads it with `use()`: `<SlowPanel stats={stats} />`, and in it `use(stats).total`.
+
+The stream is pull-based: the next chunk is asked for only when the client has room for it, so a slow connection throttles the render instead of letting a whole document pile up in server memory, and a client that goes away ends the render rather than paying for a page nobody will read.
 
 ## Form actions
 
@@ -665,20 +826,24 @@ A page may export an `action`; the render service runs it for `POST` requests to
 ```tsx
 import { CsrfField, redirect, type ActionContext } from "borgo-framework";
 
+export const hydrate = false;
+
 export async function action({ request, api }: ActionContext) {
   const form = await request.formData();
   const title = String(form.get("title") ?? "").trim();
-  if (!title) return { error: "give the task a title" };
-  await api("POST /api/tasks", { body: { title, body: String(form.get("body") ?? "") } });
+  const body = String(form.get("body") ?? "");
+  if (!title) return { error: "give the task a title", body };
+  await api("POST /api/tasks", { body: { title, body } });
   return redirect("/");
 }
 
-export default function Home({ actionData }: { actionData?: { error?: string } }) {
+export default function Home({ actionData }: { actionData?: { error?: string; body?: string } }) {
   return (
     <main>
       <form method="post">
         <CsrfField />
-        <input name="title" placeholder="Title" />
+        <input name="title" aria-label="Title" placeholder="Title" />
+        <input name="body" aria-label="Details" placeholder="Details" defaultValue={actionData?.body} />
         <button>Add</button>
       </form>
       {actionData?.error && <p role="alert">{actionData.error}</p>}
@@ -690,13 +855,15 @@ export default function Home({ actionData }: { actionData?: { error?: string } }
 What the action returns decides what happens next:
 
 - **A `Response`** is sent as-is. `redirect(to)` gives you post/redirect/get, which is what you want after a successful mutation.
-- **Any other object** re-renders the page with that object as the `actionData` prop, merged over the loader's props — the loader runs again first, so the page sees fresh data *and* the action's result. Validation errors belong here.
+- **Any other object** draws the page again with that object as the `actionData` prop, merged over the loader's props — the loader runs again first, so the page sees fresh data *and* the action's result. Validation errors belong here, and so does what was typed: on a server page the answer is a new document, whose fields are empty unless they are given a `defaultValue`.
 
 **What an action returns goes to the browser, whether the page draws it or not.** It is the answer to whoever posted: a form sent by script, and [`useMutation`](mutations.md) on any page, are given it as JSON, on a `hydrate = false` page too. So return the words and the fields that visitor may read, never a row as the database has it. A loader is different by the kind of page: what it returns is in the document of a page React hydrates, and of a `hydrate = false` page it stays on the server, but for what is drawn.
 
-Nobody who does not see the page learns of a message that only appears on it, and with an enhanced form the page is not loaded again. `role="alert"` has a screen reader read it out. Bring the keyboard to it as well: `lib/form-error.tsx` of the `full` template is the component that does both, for one message. Where each field has its own, mark the field with `aria-invalid` and move to the first of them each time the action has answered: `useEffect(() => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), [actionData])`.
+Nobody who does not see the page learns of a message that only appears on it, and with an enhanced form the page is not loaded again. `role="alert"` has a screen reader read it out. Bring the keyboard to it as well: `lib/form-error.tsx` of the `full` template is the component that does both, for one message: on a server page it is `<p role="alert" tabIndex={-1} autoFocus>`, and no code. Where each field has its own, mark the field with `aria-invalid` and give `autoFocus` to the first of them; on a page that hydrates, move to it each time the action has answered: `useEffect(() => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), [actionData])`.
 
-On hydrated pages the runtime enhances the form: the action runs over `fetch` and the page re-renders in place, keeping your scroll position. A redirect back to the same page refreshes it where you are; a redirect elsewhere becomes a client-side navigation. Without JavaScript — or on a `hydrate = false` page — the identical form falls back to the classic post cycle. Both paths are real, and both are tested.
+**On a server page this is the browser's own form**: a post, and a document as the answer, with JavaScript and without. For a change that shows before the answer is there, without a new document, a client component uses [`useMutation`](mutations.md).
+
+**On [a page that hydrates](#the-page-that-hydrates-whole)** the runtime enhances the form: the action runs over `fetch` and the page re-renders in place, keeping your scroll position. A redirect back to the same page refreshes it where you are; a redirect elsewhere becomes a client-side navigation. Without JavaScript the identical form falls back to the classic post cycle. Both paths are real, and both are tested.
 
 One refusal is handled differently, because it happens *before* the action runs: a body over the size limit (`BORGO_MAX_BODY`, or a reverse proxy's own `client_max_body_size`) is answered `413`, and on a hydrated page the runtime does **not** reload. Reloading would empty the form and throw away the one thing the server had said. Instead the page stays as it is, with everything typed still in it, and an overlay explains that nothing was saved and why — quoting the server's own text when it is prose rather than an HTML error page. This is not a dev-only overlay; it is the production behaviour of an enhanced form. Two other answers the action never produced, a `403` (stale CSRF token) and a `405` (a post to a page without an action), fall back to a native submit so the real error is the one you see.
 
@@ -716,9 +883,11 @@ One limit worth stating: an action that returns its **own HTML document** (rathe
 
 ### After a form is accepted
 
-An action that redirects to its own page has the page's data read again, and the form stays on screen with what was typed in it. Without JavaScript the same redirect is a new document, with an empty form. borgo does not empty it by itself: a form of settings should go on showing what was saved, a `<select>` would jump back to its first value, and some forms are sent again on purpose.
+On a server page there is nothing to do: the action redirects, the redirect is a new document, and its form is empty.
 
-To empty one, have the action give back what it took, and empty the fields that still hold it. The `full` template has this in `lib/emptied.tsx`:
+On a page that hydrates, an action that redirects to its own page has the page's data read again, and the form stays on screen with what was typed in it. Without JavaScript the same redirect is a new document, with an empty form. borgo does not empty it by itself: a form of settings should go on showing what was saved, a `<select>` would jump back to its first value, and some forms are sent again on purpose.
+
+To empty one, have the action give back what it took, and empty the fields that still hold it. The `full` template made with `--no-intarsio` has this in `lib/emptied.tsx`:
 
 ```tsx
 import { useEffect, useRef } from "react";
@@ -767,6 +936,8 @@ A page with more than one form - add and clear, save and delete - names its acti
 ```tsx
 import { CsrfField, redirect, type ActionContext } from "borgo-framework";
 
+export const hydrate = false;
+
 export const actions = {
   add: async ({ request }: ActionContext) => {
     const form = await request.formData();
@@ -800,6 +971,8 @@ A post to the page's address with `?/add` runs `actions.add`, told its name in `
 
 ```tsx
 import { CsrfField, defineForm, field, redirect, type ActionContext, type FormFailure } from "borgo-framework";
+
+export const hydrate = false;
 
 const note = defineForm({
   title: field.text({ min: 3, max: 80 }),
@@ -850,6 +1023,8 @@ For a form that goes to a Go route, the rules are [on the Go struct](typed-bridg
 
 ### A form that is on its way
 
+This is for a page that hydrates. On a server page the browser shows its own progress, and a client component that writes has [`pending` of `useMutation`](mutations.md).
+
 `useActionPending()` says whether an enhanced form's action is on its way: from the moment the form is sent until its answer has been shown, with the action's name and what was sent. Given a name, it is pending only for that action.
 
 ```tsx
@@ -865,20 +1040,80 @@ It returns `{ pending, action, formData, form }`, and is idle on the server and 
 
 ## Hydration control
 
-A page controls how much JavaScript it ships:
+A page says with one export how much of it runs in the browser:
 
-```tsx no-check
-export const hydrate = false;      // no page bundle at all
-export const hydrate = "visible";  // hydrate when the marked section scrolls into view
+| `export const hydrate =` | what the browser is sent |
+| --- | --- |
+| `false` | HTML, and the code of the [`"use client"`](#the-pieces-that-move) components the page draws; if it draws none, no code |
+| nothing | the code of the whole page, and its data: [the page that hydrates whole](#the-page-that-hydrates-whole) |
+| `"visible"` | the same, started when the marked section scrolls into view |
+
+A `"use client"` file may say `hydrate = "visible"` too, and then [React waits for it](client-navigation.md#react-only-when-a-component-is-near). In an app without Intarsio the interactive pieces of a `hydrate = false` page are [`<Island>`](client-navigation.md#islands) components. See [client navigation and hydration](client-navigation.md#partial-hydration).
+
+### The page that hydrates whole
+
+A page that does not say `hydrate = false` is drawn on the server and then taken over whole by React in the browser: its code is sent, and the data of its loader, and every component of it may hold state. In 1.x this was the way to write a page that does something. It still works, with Intarsio and without, and in one app the two kinds of page stand side by side.
+
+Choose it when
+
+- **nearly all of the page moves**: an editor, a board whose cards are dragged. Drawn as a server page it would be one large `"use client"` component;
+- **a form has to be answered in place**, without a new document, and you would rather not write the call: on such a page borgo [does it for you](#form-actions);
+- **the app has not turned Intarsio on**. A page of 1.x need not be rewritten to be upgraded.
+
+Otherwise prefer a server page: what does not move costs no code, and what the loader returns is not in the page for everybody to read. For a small page the difference in weight is small, because most of it is React: 76.3 kB gzipped against 80.0 on [our test app](client-navigation.md#use-client-in-a-server-page). It grows with the page.
+
+```tsx
+// pages/board.tsx
+import { useEffect, useState } from "react";
+import { CsrfField, redirect, subscribe, type ActionContext, type LoaderContext } from "borgo-framework";
+import type { Task } from "@/.borgo/api-types";
+
+export async function loader({ api }: LoaderContext) {
+  const { tasks } = await api("GET /api/tasks");
+  return { tasks: tasks ?? [] };
+}
+
+export async function action({ request, api }: ActionContext) {
+  const form = await request.formData();
+  await api("POST /api/tasks", { body: { title: String(form.get("title") ?? "") } });
+  return redirect("/board");
+}
+
+export default function Board({ tasks }: { tasks: Task[] }) {
+  const [news, setNews] = useState("");
+  useEffect(() => {
+    const channel = subscribe("live", (event, title) => {
+      if (event === "task-created") setNews(`${title} was added`);
+    });
+    return () => channel.close();
+  }, []);
+  return (
+    <main>
+      <form method="post">
+        <CsrfField />
+        <input name="title" aria-label="Title" />
+        <button>Add</button>
+      </form>
+      <p role="status">{news}</p>
+      <ul>
+        {tasks.map((task) => (
+          <li key={task.ID}>{task.title}</li>
+        ))}
+      </ul>
+    </main>
+  );
+}
 ```
 
-`hydrate = false` pages are pure server-rendered HTML; individual interactive pieces can still be `<Island>` components. See [client navigation and hydration](client-navigation.md#partial-hydration).
+The `loader` is where all of its data comes from: a component of such a page runs in the browser too, so it cannot be `async`, and `useApi()` throws in it.
 
 ### A time in the visitor's zone
 
-The server renders a time in its own zone and the browser in the visitor's, and the two disagree on the first paint: React reports a hydration mismatch, and the visitor sees the time jump. There is no zone to read from the request. `useHydrated()` is `false` on the server and while the browser hydrates, and `true` from then on, so the first paint is what both sides can agree on and the visitor's own zone comes right after:
+The server renders a time in its own zone and the browser in the visitor's, and the two disagree on the first paint: React reports a hydration mismatch, and the visitor sees the time jump. There is no zone to read from the request. So the time is a client component, in a server page and in one that hydrates alike. `useHydrated()` is `false` on the server and while the browser hydrates, and `true` from then on, so the first paint is what both sides can agree on and the visitor's own zone comes right after:
 
 ```tsx
+"use client";
+
 import { useHydrated } from "borgo-framework";
 
 export function Time({ at }: { at: string }) {
@@ -888,9 +1123,8 @@ export function Time({ at }: { at: string }) {
     timeStyle: "short",
     // UTC on the server and in the first render of the browser, the visitor's own zone after
     timeZone: hydrated ? undefined : "UTC",
-    timeZoneName: hydrated ? undefined : "short",
   }).format(new Date(at));
-  return <time dateTime={at}>{shown}</time>;
+  return <time dateTime={at}>{hydrated ? shown : `${shown} UTC`}</time>;
 }
 ```
 
@@ -898,27 +1132,29 @@ Name the locale too, as above: the server's default and the browser's are not th
 
 ## Cached pages
 
-A page that is the same for every visitor can say so, and stop rendering per request. Two things decide whether it really is cached: the copy is rendered as nobody - no session, no cookies - so a loader that reads `session` serves everyone the logged-out page; and a page `middleware.ts` can reach is never cached, so a matcher-less `middleware.ts` turns caching off for every page. In 2.0 a server page can be kept for everybody and still have a menu or a cart that is each visitor's, behind a guard too: [live parts](kept-components.md).
+A page that is the same for every visitor can say so, and stop rendering per request. Two things decide whether it really is cached: the copy is rendered as nobody - no session, no cookies - so a component or a loader that reads the session gives everyone the logged-out page; and a page `middleware.ts` can reach is never cached, so a matcher-less `middleware.ts` turns caching off for every page. In 2.0 a server page can be kept for everybody and still have a menu or a cart that is each visitor's, behind a guard too: [live parts](kept-components.md).
 
 In its simplest form:
 
 ```tsx
-import type { LoaderContext } from "borgo-framework";
+import { useApi } from "borgo-framework";
 
+export const hydrate = false;
 export const revalidate = 60;      // seconds a copy stays fresh
 export const tags = ["tasks"];     // the data this page depends on
 
-export async function loader({ api }: LoaderContext) {
+async function Count() {
+  const api = useApi();
   const { tasks } = await api("GET /api/tasks");
-  return { count: (tasks ?? []).length };
+  return <p>{(tasks ?? []).length} tasks right now</p>;
 }
 
-export default function Summary({ count }: { count: number }) {
-  return <p>{count} tasks right now</p>;
+export default function Summary() {
+  return <Count />;
 }
 ```
 
-In production the first request renders the page **as nobody**: a plain GET with an `Accept` and a `User-Agent` that are the same whoever asked (since 2.0; before, they were those of the visitor who caused the render) - no cookies, no `Authorization`, no verified session, no address of the visitor who triggered it, none of the negotiation a render could personalise on, and no other header a loader could read and bake into everybody's copy. The copy is cached and shared under the scheme and host that were asked, the path as written in its one spelling, and the query - see [below](#the-query-of-a-cached-page) for which of it. Within the window every request is served from memory; past it the stale copy is served immediately while one background render replaces it, however many requests arrive at once. `revalidate = "manual"` never goes stale by clock: the copy lives until the data drops it.
+In production the first request renders the page **as nobody**: a plain GET with an `Accept` and a `User-Agent` that are the same whoever asked (since 2.0; before, they were those of the visitor who caused the render) - no cookies, no `Authorization`, no verified session, no address of the visitor who triggered it, none of the negotiation a render could personalise on, and no other header a loader or a component could read and bake into everybody's copy. The copy is cached and shared under the scheme and host that were asked, the path as written in its one spelling, and the query - see [below](#the-query-of-a-cached-page) for which of it. Within the window every request is served from memory; past it the stale copy is served immediately while one background render replaces it, however many requests arrive at once. `revalidate = "manual"` never goes stale by clock: the copy lives until the data drops it.
 
 Dropping it is the api's side of the contract. The moment a Go handler writes the data a page depends on, it names the tag — `borgo.RevalidateTag("tasks")` — and every page that declared it re-renders on its next request. `borgo.Revalidate("/path")` drops one page instead (its query variants with it, and every host that holds a copy of it; a trailing `*` drops a prefix). A handler the browser calls with [`useMutation`](mutations.md) says `borgo.InvalidateTags(w, r, "tasks")` instead, which also has the browser that called read its own page again. Both are local calls: the cache lives in the process your handler runs in, so an invalidation is a function call and not a round trip. It is also per instance — two borgo processes behind a load balancer each hold their own copies.
 
@@ -929,6 +1165,7 @@ A cached page written in more than one language declares them, and gets one shar
 ```tsx
 import type { Head, LoaderContext } from "borgo-framework";
 
+export const hydrate = false;
 export const revalidate = 300;
 export const languages = ["en", "it", "pt-BR"];
 
@@ -963,6 +1200,7 @@ A page says which names it reads with `cacheQuery`, new in 1.4.1:
 // pages/news.tsx
 import type { LoaderContext } from "borgo-framework";
 
+export const hydrate = false;
 export const revalidate = 60;
 export const cacheQuery = ["page", "sort"];
 
@@ -1049,7 +1287,7 @@ export default function Board() {
 - **It acts only in the browser.** On the server the same boundary is in the tree, so that both sides render one shape, and it catches nothing: a page that throws there is `_500.tsx`'s, as before.
 - **It catches rendering.** An error thrown in an event handler or in a promise nobody awaited never reaches a React boundary, here or anywhere.
 - **It wraps the page, not the layouts.** A layout that throws is outside it.
-- **A page with `hydrate = false`** renders nothing in the browser, so there is nothing to catch.
+- **On a server page** it catches what its `"use client"` components throw. The page's `ErrorBoundary` is shown there only if it is a client component itself, imported from a `"use client"` file; otherwise borgo's own notice is ([an error nothing catches](client-navigation.md#use-client-in-a-server-page)). A page that draws no client component has nothing to catch.
 
 ### Reporting errors
 
@@ -1070,6 +1308,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 }
 ```
 
-`onClientError` is told of what React meets in the browser on a hydrated page: a page that threw and was caught by its boundary, an error no boundary caught, and one React recovered from by itself, such as a hydration mismatch. The second argument is what React reported alongside the error, the component stack included. `onServerError` is told of what fails while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte; the request is there when the failure belongs to one. The log line and the `500` stay as they were.
+Around server pages, put the `onClientError` line in a `"use client"` file that those pages draw, or it is in nothing the browser gets.
+
+`onClientError` is told of what React meets in the browser: a page that threw and was caught by its boundary, an error no boundary caught, and one React recovered from by itself, such as a hydration mismatch. The second argument is what React reported alongside the error, the component stack included. `onServerError` is told of what fails while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte; the request is there when the failure belongs to one. The log line and the `500` stay as they were.
 
 Call each once, at the top of a module both sides load — the root layout is the usual place. Each keeps one handler, and a second call replaces the first. On the server `onClientError`'s handler is never called, and in the browser `onServerError`'s is a function nobody calls. A handler that throws does not become the error it was told about. `onServerError`'s may be async, and when it throws or its promise is rejected one line of the log says so, at most every ten seconds, and it is not told of that. For a production stack to be readable, build with [source maps](deploy.md#source-maps).

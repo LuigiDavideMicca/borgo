@@ -2,19 +2,16 @@
 
 New in 2.0. `useMutation` calls an API route that changes something, shows the change at once, takes it back if the server refuses, and reads again the pages the change made old. For a form that posts and navigates, a page [`action`](pages-and-routing.md) is still the shorter way, and the one that works without JavaScript; this is for the rest: a checkbox in a list, a drag, a like.
 
+It is called in the browser, so in a `"use client"` component. The page reads the list and hands it over:
+
 ```tsx
-// pages/tasks.tsx
+// components/task-list.tsx
+"use client";
+
 import { useMutation, useShown } from "borgo-framework/mutation";
-import type { LoaderContext } from "borgo-framework";
 import type { Task } from "@/.borgo/api-types";
 
-export const tags = ["tasks"];
-
-export async function loader({ api }: LoaderContext) {
-  return { tasks: (await api("GET /api/tasks")).tasks ?? [] };
-}
-
-export default function Tasks(props: { tasks: Task[] }) {
+export function TaskList(props: { tasks: Task[] }) {
   const tasks = useShown(props.tasks);
   const remove = useMutation("DELETE /api/tasks/{id}", {
     on: tasks,
@@ -33,6 +30,28 @@ export default function Tasks(props: { tasks: Task[] }) {
 }
 ```
 
+```tsx no-check
+// pages/tasks.tsx
+import { useApi } from "borgo-framework";
+import { TaskList } from "@/components/task-list";
+
+export const hydrate = false;
+export const tags = ["tasks"]; // what the page reads
+
+async function Tasks() {
+  const api = useApi();
+  const { tasks } = await api("GET /api/tasks");
+  return <TaskList tasks={tasks ?? []} />;
+}
+
+export default () => (
+  <main>
+    <h1>Tasks</h1>
+    <Tasks />
+  </main>
+);
+```
+
 ```go no-check
 //borgo:route DELETE /api/tasks/{id}
 func DeleteTask(w http.ResponseWriter, r *http.Request) {
@@ -47,9 +66,13 @@ func DeleteTask(w http.ResponseWriter, r *http.Request) {
 
 The route, its params, body, answer and refusals are typed from the Go, as [`api()`](typed-bridge.md)'s are. The import is an entry of its own: an app that does not use it downloads nothing of it.
 
+**Turn on `"navigation": true`** beside the engine [in `package.json`](intarsio.md#turn-it-on) in an app that uses it. The page is then read again where it stands. Without it a server page can only be [loaded again](#a-page-that-has-to-be-loaded): the change still shows at once, and the new page comes when nothing is typed in the old one.
+
+On [a page that hydrates whole](pages-and-routing.md#the-page-that-hydrates-whole) the same two hooks go in the page itself, with the list from its `loader`, and the page is read again where it stands without the switch.
+
 ## What is on screen
 
-`useShown(value)` takes a value of the loader's and gives `value`, what to render, and `pending`, whether a change to it has no answer yet. What is rendered is always the same sum: **the last value the server gave, with every change still on its way applied over it, in the order they were made.** Nothing is saved and put back, so:
+`useShown(value)` takes a value the server gave - a prop - and gives `value`, what to render, and `pending`, whether a change to it has no answer yet. What is rendered is always the same sum: **the last value the server gave, with every change still on its way applied over it, in the order they were made.** Nothing is saved and put back, so:
 
 - two calls may be answered in any order;
 - a refused call takes its own change away and leaves the others;
@@ -87,6 +110,7 @@ Several mutations of the same data share one `useShown`: call it where the data 
 `error` is an `ApiError` when the server answered, with its `status`, and any other `Error` when it did not. `ApiError.is` narrows it to what the route says for one status:
 
 ```tsx
+"use client";
 import { ApiError } from "borgo-framework";
 import { useMutation } from "borgo-framework/mutation";
 
@@ -120,13 +144,13 @@ The CSRF header and the same-origin rules are those of [`apiFetch`](security.md)
 
 Several answers are not several readings: the first is followed by one at once, and those that come while other calls are out share the next.
 
-A page says what it reads in its `tags` export, what its layouts' loaders read included. Since 2.0 that is read on a page that is not cached too, where it serves the browser alone. A page that shows a change and lists none of the tags has forgotten one: it is read again all the same, and `borgo dev` says so once in the browser's console.
+A page says what it reads in its `tags` export, what its components and its layouts read included. Since 2.0 that is read on a page that is not cached too, where it serves the browser alone. A page that shows a change and lists none of the tags has forgotten one: it is read again all the same, and `borgo dev` says so once in the browser's console.
 
 **No tag is ever told to the browser.** The build takes `tags` out of what the browser is sent, with `revalidate`, `languages`, `cacheQuery` and `messages`, unless the page itself renders the value or [another file imports it](upgrading.md); it names each page whose `tags` it had to leave. The hook sends the route patterns of the pages it holds - `/tasks/:id`, never the address - and is answered with positions in that list. What it sends invalidates nothing: only the names the handler gives do. [The design note](design/mutations.md) has the exchange in full.
 
 ### A page that has to be loaded
 
-A page without client navigation - `hydrate = false`, with an island that calls `useMutation` - cannot be read again in place: it is reloaded when the server says it is stale, and otherwise left alone. The reload waits until no call of the page is on its way - one that has hung for a minute is not waited for - and **until nothing is typed in the page**: no field has the focus or differs from what it came with. Until then the change stays on screen, with `on`, and the rest of the page is as it was. For a page where people write beside a list they change, leave the page hydrated, or make it a server page and turn on [navigation between server pages](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1), which reads it again where it stands.
+A server page of an app without [`"navigation": true`](client-navigation.md#going-between-server-pages-without-a-document) cannot be read again in place: it is reloaded when the server says it is stale, and otherwise left alone. The reload waits until no call of the page is on its way - one that has hung for a minute is not waited for - and **until nothing is typed in the page**: no field has the focus or differs from what it came with. Until then the change stays on screen, with `on`, and the rest of the page is as it was. For a page where people write beside a list they change, turn navigation on, which reads the page again where it stands. The page a visitor landed on [waits in the same way the first time](client-navigation.md#going-between-server-pages-without-a-document).
 
 ## Testing
 
@@ -140,7 +164,7 @@ With no tag it asserts that none was invalidated. It counts `InvalidateTags`; `R
 
 ## What it does not do
 
-- It is not a cache of queries: the data is the page's, from its loader.
+- It is not a cache of queries: the data is the page's, from its components or its loader.
 - It does not queue a call while the visitor is offline, nor send it later.
 - It does not refresh other tabs or other visitors: [`Push`](realtime.md) an event, and call `revalidate()` on it.
 - With more than one instance, `InvalidateTags` drops the copies of the process it runs in, [as `RevalidateTag` does](more-than-one-instance.md).

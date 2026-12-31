@@ -132,7 +132,7 @@ A package mounts a folder of pages under a prefix the app chooses:
 pages: { dir: new URL("./pages", import.meta.url), mount: "/analytics", layout: "app" }
 ```
 
-- The folder is routed like `pages/`: `index.tsx`, `[id].tsx`, `_layout.tsx`, loaders, actions, `head`. A package's layouts frame the package's pages alone.
+- The folder is routed like `pages/`: `index.tsx`, `[id].tsx`, `_layout.tsx`, loaders, actions, `head`. Each page says for itself whether it is a [server page](pages-and-routing.md#server-pages), with `export const hydrate = false`; its `"use client"` components are live [where the app has Intarsio](intarsio.md#turn-it-on), so a package that relies on them says so to whoever installs it. A package's layouts frame the package's pages alone.
 - The folder is the package's own: inside the [`root`](#the-packages-own-folder) its record declares ([BORGO_E9022](errors.md#borgo_e9022)), never the app's `pages/`, a folder that holds it or one inside it, never a folder another listed package mounts, holds or is inside of, and no file in it is a link that leaves it ([BORGO_E9013](errors.md#borgo_e9013)).
 - `layout: "app"` (the default) draws the package's pages inside the app's layouts above the mount. `layout: "own"` draws them outside the app's frame - a full-screen editor - and those layouts still run their guards and loaders; they render nothing.
 - `borgo routes` shows a mounted page with its package: `analytics: index.tsx`, with the chain of layouts and guards it runs behind.

@@ -425,7 +425,10 @@ describe.skipIf(!canServe)("an app without Intarsio, and borgo export", () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
   afterAll(() => removeApp(app?.dir ?? ""), 60_000);
   test("two visitors, what the browser draws too, and a file for everybody", async () => {
-    app = await buildApp({ ...files, "pages/filed.tsx": page(`const api = useApi(); return <b>{await api("GET /api/hello")} {(await api("GET /api/me")).name}</b>;`, "export const prerender = true;"), "pages/unsaid.tsx": page(says(`said = await useApi()("GET /api/hello");`)) }, { BORGO_ENGINE: undefined, BORGO_NAVIGATION: undefined, BORGO_CSRF: "0" });
+    app = await buildApp({ ...files, "pages/filed.tsx": page(`const api = useApi(); return <b>{await api("GET /api/hello")} {(await api("GET /api/me")).name}</b>;`, "export const prerender = true;"), "pages/unsaid.tsx": page(says(`said = await useApi()("GET /api/hello");`)),
+      "pages/stash-open.tsx": page(`held.api = useApi(); await new Promise<void>((done) => (held.leave = done)); flush(); await new Promise((done) => setTimeout(done, 300)); return <b>left</b>;`),
+      "pages/copy-resumed.tsx": page(says(`said = (await held.api("GET /api/me")).name;`), `import { use } from "react";\nexport const revalidate = 3600;\nconst Row = ({ children }: any) => <>{(use as any)(batch())}{children}</>;`, "<Row><Part /></Row>"),
+      "pages/leave.tsx": page(`held.leave!(); return <b>left</b>;`) }, { BORGO_ENGINE: undefined, BORGO_NAVIGATION: undefined, BORGO_CSRF: "0" });
     const web = await startApp(app);
     try {
       const signIn = async (name: string) => (await fetch(`${web.base}/api/login/${name}`, { method: "POST" })).headers.getSetCookie().map((one) => one.split(";")[0]).join("; ");
@@ -450,11 +453,31 @@ describe.skipIf(!canServe)("an app without Intarsio, and borgo export", () => {
       expect(await get("/island", ada)).toContain("called in a client component or an island");
       expect(await get("/hydrated", ada)).toContain("outside of a server page");
       expect(await get("/writes", ada)).toContain("is no GET");
+      // a copy for everybody that ada's request resumes, asking with the client her page left in a module
+      const open = get("/stash-open", ada);
+      await Bun.sleep(250);
+      // (a page that is drawn again waits again)
+      const flushed = async (asked: Promise<string>) => {
+        let over = false;
+        const answer = asked.finally(() => (over = true));
+        for (let i = 0; i < 60 && !over; i++) {
+          await get("/flush", bob);
+          await Bun.sleep(100);
+        }
+        return answer;
+      };
+      const copy = get("/copy-resumed", bob);
+      await Bun.sleep(250);
+      await get("/leave", bob);
+      await open;
+      await flushed(copy);
+      expect(web.said()).toMatch(/\/copy-resumed asked GET \/api\/me with the client of another page.*not kept.*BORGO_E4217/);
+      expect(await flushed(get("/copy-resumed", ""))).not.toContain("<b>ada</b>");
     } finally {
       await web.stop();
     }
     // (those wait for another visitor, and in an export there is none)
-    for (const file of ["hook", "own-waits"]) rmSync(join(app.dir, `pages/${file}.tsx`));
+    for (const file of ["hook", "own-waits", "stash-open", "copy-resumed", "leave"]) rmSync(join(app.dir, `pages/${file}.tsx`));
     // (no page with a loader is in it, so nothing but the component needs the api)
     const said = await app.run([process.execPath, join(import.meta.dir, "../src/cli.ts"), "export"], 200_000);
     for (const path of ["/unsaid", "/late"]) expect([path, await Bun.file(join(app.dir, `dist/site${path}/index.html`)).exists()]).toEqual([path, path === "/late"]);
@@ -467,7 +490,7 @@ test("no api client sends a key that is another address or a method with somethi
   const { makeApiClient } = await import("../src/api");
   const sent: string[] = [];
   const api = makeApiClient("http://127.0.0.1:3001", { cookie: "session" }, undefined, 0, async (url, init) => (sent.push(`${init.method} ${url}`), Response.json(1))) as (route: string, options?: object) => Promise<unknown>;
-  for (const key of ["GET @host/x", "GET 5/x", "GET .evil/x", "GET //host/x", "GET /\\host/x", "GET /\t/host/x", "GET https://host/x", "GET  /x", "GET ", "/x", "\tPOST /x", "\ufeffPOST /x", "GET\t /x", "GET\nPOST /x"]) {
+  for (const key of ["GET @host/x", "GET 5/x", "GET .evil/x", "GET //host/x", "GET /\\host/x", "GET /\t/host/x", "GET https://host/x", "GET  /x", "GET ", "/x", "\tPOST /x", "\ufeffPOST /x", "GET\t /x", "GET\nPOST /x", "GET /../__borgo/purged", "GET /api/../x", "GET /api/%2E%2e/x", "GET /api\\..\\x", "GET /api/.", "GET /api/./x?a=1", "GET /api/.\t./x", "GET /api/x\n"]) {
     const said = await api(key).then(() => "sent", (error) => error.message);
     expect([key, said]).toEqual([key, `api ${key}: expected "METHOD /path"`]);
   }

@@ -200,11 +200,10 @@ What the privacy page says about it, in the words borgo's own site uses:
 
 > **A count of visits.** On each page, a small script sends one request to `/_u/api/send` at this same address, where Umami, running on this same server, records it: the page, the page you came from, your browser, operating system and screen size, your language, and your country, which the server works out from your IP address. Umami sets no cookie and stores no IP address. It tells visits apart by a value derived from your address and browser; that value is never stored and cannot be turned back into either. What it keeps are counts, which only the site's owner reads. Blocking `/_u/script.js` stops the counting and nothing else.
 
-**What is lost, next to Vercel Analytics and Speed Insights.** Umami covers the analytics half: page views, visitors, referrers, countries, browsers and devices, events. What it does not run for you is the other half, Speed Insights: the Core Web Vitals measured in your visitors' browsers - LCP, INP, CLS, with FCP and TTFB - per page, as the 75th percentile the field data is judged by. The browser half of that is Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library, a few kilobytes, and a layout that reports once per document load:
+**What is lost, next to Vercel Analytics and Speed Insights.** Umami covers the analytics half: page views, visitors, referrers, countries, browsers and devices, events. What it does not run for you is the other half, Speed Insights: the Core Web Vitals measured in your visitors' browsers - LCP, INP, CLS, with FCP and TTFB - per page, as the 75th percentile the field data is judged by. The browser half of that is Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library, a few kilobytes. It needs no React, so it goes in a [client entry](client-entries.md) that reports once per document load, and the root layout asks for it on every page:
 
-```tsx no-check
-// pages/_layout.tsx
-import { useEffect, type ReactNode } from "react";
+```ts no-check
+// client/vitals.ts
 import { onCLS, onFCP, onINP, onLCP, onTTFB, type Metric } from "web-vitals";
 
 declare global {
@@ -222,13 +221,18 @@ function report(metric: Metric) {
   });
 }
 
-export default function Layout({ children }: { children: ReactNode }) {
-  useEffect(() => {
-    for (const on of [onCLS, onFCP, onINP, onLCP, onTTFB]) on(report);
-  }, []);
-  return <>{children}</>;
-}
+for (const on of [onCLS, onFCP, onINP, onLCP, onTTFB]) on(report);
+
+// it outlives the page: a link may go on by data, without a document
+export function onPage() {}
 ```
+
+```tsx no-check
+// pages/_layout.tsx
+export const scripts = ["vitals"];
+```
+
+On pages that hydrate whole an entry makes [each link a page load](client-entries.md#beside-react-and-across-navigations): there, put the five calls in a `useEffect` of the root layout instead.
 
 In Umami the event's data is there to filter and break down; the 75th percentile per page is a query of yours on its database, or an export. Without Umami the same callback can send to a route of the app: `apiFetch("/api/vitals", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(...) })` - `apiFetch` and not `navigator.sendBeacon`, which cannot carry the [CSRF header](security.md#api-routes) a browser holding a token is asked for - and a handler that checks the five names and a plausible number, wrapped in `borgo.Limit`, and logs one line, which a script like the one above aggregates. Two limits either way: the values are for full page loads, not for client navigations, as the library measures them; and they come from the visitors whose browsers report them, Chromium's for INP and LCP.
 

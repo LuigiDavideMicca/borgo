@@ -1,6 +1,6 @@
 # Kept components and live parts
 
-What this covers: a component whose output is kept and used again (`keep`), and a page kept for everybody with parts drawn for each visitor (`live`). New in 2.0, for [server pages](client-navigation.md#server-pages-borgo_engine2): pages with `hydrate = false`, in an app started with `BORGO_ENGINE=2`.
+What this covers: a component whose output is kept and used again (`keep`), and a page kept for everybody with parts drawn for each visitor (`live`). New in 2.0, for [server pages](client-navigation.md#server-pages): pages with `hydrate = false`, in an app with [Intarsio](intarsio.md#turn-it-on).
 
 Two questions decide which one you want:
 
@@ -136,7 +136,7 @@ The copy is drawn with nobody signed in, so **the loader of such a page must wor
 
 ## Going between pages by data
 
-With [`BORGO_NAVIGATION=1`](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1), a link to a kept page is answered as its document is: from the copy, with the live parts drawn for who asks. The page is on screen without waiting for its loader, the parts that are ready within a tenth of a second come with it, and a slower one takes the place of its fallback when it is there. The copy of the answer is a second one, beside the document's: made by the first link to the page, and dropped by the same purge.
+With [`"navigation": true`](client-navigation.md#going-between-server-pages-without-a-document), a link to a kept page is answered as its document is: from the copy, with the live parts drawn for who asks. The page is on screen without waiting for its loader, the parts that are ready within a tenth of a second come with it, and a slower one takes the place of its fallback when it is there. The copy of the answer is a second one, beside the document's: made by the first link to the page, and dropped by the same purge.
 
 - **A guard is asked first here too**, and nothing of the page is sent before it has answered. A redirect is followed.
 - **Where the same live part was on the page before**, in a layout for instance, what it showed stays until the new one is there.

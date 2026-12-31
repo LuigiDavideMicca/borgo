@@ -2,7 +2,7 @@
 
 What this covers: scripts of an app that are not React — a widget written in Vue, Solid or Svelte, or plain DOM code — bundled by borgo from `client/`, and loaded by the documents of the pages that ask for them, under the same hashing, caching and Content-Security-Policy as the rest of the build. New in 1.4.
 
-Pages are React, and so are most [islands](client-navigation.md#islands): since 2.0 one may be written in Svelte, Vue or Solid and drawn by the server, which is [a page of its own](adapter-islands.md). A widget in another framework used to be bundled by a script of the app's own into `public/`, under a name that never changes, and loaded with a `<script>` in `index.html` on every page: outside the build's content hashes, so cached only as long as a file that can change; outside its nonce; and outside `borgo dev`. A client entry is the same widget handed to borgo.
+Pages are React, and what is live in them is a [`"use client"` component](client-navigation.md#use-client-in-a-server-page) or an [island](client-navigation.md#islands). Since 2.0 an island may be written in Svelte, Vue or Solid and drawn by the server: [adapter islands](adapter-islands.md). Reach for an entry when a piece needs no drawing on the server, or no framework at all. A widget in another framework used to be bundled by a script of the app's own into `public/`, under a name that never changes, and loaded with a `<script>` in `index.html` on every page: outside the build's content hashes, so cached only as long as a file that can change; outside its nonce; and outside `borgo dev`. A client entry is the same widget handed to borgo.
 
 ## An entry
 
@@ -69,7 +69,7 @@ With [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) set, the entries, the
 - Nothing strips a loader or an action from this bundle, as the pages' bundle does. So an entry whose imports reach a page of `pages/`, `middleware.ts`, a file of `api/`, or a module of borgo that runs on the server (`borgo-framework/testing` among them) fails the build, which names the chain of imports that got there; share code through a module of its own, as `lib/format.ts`.
 - A bundle that calls `eval` or `new Function` is named in one line of the build. It is not refused, since a policy of the app's own may allow it, but [the default policy](security.md#content-security-policy) does not, and the browser would refuse it there.
 
-`borgo dev` rebuilds when a file of `client/` changes, whatever its extension, and when a `.jsx`, `.vue` or `.svelte` file or `client.config.ts` does, wherever it sits. A document that loaded an entry reloads on every rebuild, since nothing refreshes an entry in place; a page React hydrates without entries is not touched by a change under `client/`.
+`borgo dev` rebuilds when a file of `client/` changes, whatever its extension, and when a `.jsx`, `.vue` or `.svelte` file or `client.config.ts` does, wherever it sits. A document that loaded an entry reloads on every rebuild, since nothing refreshes an entry in place; a page without entries is not touched by a change under `client/`.
 
 ## Plugins: client.config.ts
 
@@ -178,7 +178,7 @@ export default function Clock() {
 
 ## Beside React, and across navigations
 
-An entry on a `hydrate = false` page is all the JavaScript of that page, and runs alone. On a page React hydrates, both run; React owns the inside of `#root`, and an element an entry fills must be one React leaves alone — an element whose content is `dangerouslySetInnerHTML`, which React neither hydrates nor renders into while the value stays the same:
+On a server page an entry runs beside the client components, and is all the JavaScript there is where the page has none. What a server component drew is the entry's to change; what a client component drew is React's. On a page that hydrates whole, React owns everything; an element an entry fills must be one React leaves alone — an element whose content is `dangerouslySetInnerHTML`, which React neither hydrates nor renders into while the value stays the same:
 
 ```tsx
 export const scripts = ["widgets"];
@@ -197,7 +197,7 @@ An entry runs once per document, against the document the server rendered. So, u
 
 ### An entry that stays: onPage
 
-New in 2.0. An entry that exports `onPage` is called with each page it is on, and says by it that it outlives the page. With [navigation by data](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1), pages whose entries all have an `onPage` are gone between without a document; one entry without it, and the page is a document as before.
+New in 2.0. An entry that exports `onPage` is called with each page it is on, and says by it that it outlives the page. With [navigation by data](client-navigation.md#going-between-server-pages-without-a-document), pages whose entries all have an `onPage` are gone between without a document; one entry without it, and the page is a document as before.
 
 ```ts no-check
 // client/site.ts

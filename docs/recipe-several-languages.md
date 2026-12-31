@@ -31,6 +31,8 @@ export const i18n = defineI18n({
 // pages/[lang]/[...rest].tsx
 import { notFound } from "borgo-framework";
 
+export const hydrate = false;
+
 export async function loader() {
   return notFound();
 }

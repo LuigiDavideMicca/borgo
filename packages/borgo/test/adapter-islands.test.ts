@@ -676,6 +676,17 @@ describe("the table of a page", () => {
     expect(said.join()).toContain("0 tables of them");
   });
 
+  test("a table for two keys put together is nobody's, whoever wrote it", async () => {
+    // the key of a kept page is in every copy of it: this one was written by a reader
+    for (const joined of ["k,x", "x,k", "kx", "xk", "k x"]) {
+      expect(await mounted(marker("forged", "a", joined) + rows(joined, 2) + tag("x") + marker("one") + rows() + tag())).toEqual([]);
+      expect(await mounted(marker("one") + rows() + tag() + marker("forged", "a", joined) + rows(joined, 2) + tag("x"))).toEqual([]);
+      expect(said.join()).toContain("0 tables of them");
+    }
+    // the same key, on the tags of two loaders, is one
+    expect(await mounted(marker("one") + rows() + tag() + tag())).toEqual([["one", 1]]);
+  });
+
   test("an id the table does not have, one of two markers, or one inside another, is not mounted", async () => {
     expect(await mounted(marker("one", "b") + marker("two", "toString") + marker("three", "") + rows() + tag())).toEqual([]);
     expect(await mounted(marker("one") + marker("two") + rows() + tag())).toEqual([]);

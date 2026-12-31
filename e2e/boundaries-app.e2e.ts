@@ -338,7 +338,10 @@ test("heavy and cached, exported: the files `borgo export` writes, from a server
       if (name === "heavy") holdsBoth(exported);
       // the same document but the render's token and the nonce (a file has none: no script of it carries one)
       expect(exported).not.toContain(" nonce=");
-      expect(butToken(exported), name).toBe(butToken(served));
+      // ...and the line that gives its markers another word: a file is everybody's, and this answer of the server nobody else's
+      const newWord = /;\(\(b,o\)=>[^<]*(?=<\/script>)/;
+      expect([newWord.test(exported), newWord.test(served)]).toEqual([true, false]);
+      expect(butToken(exported.replace(newWord, "")), name).toBe(butToken(served));
       // (against the same tree hydrated whole by React from the same files: the export left its own build of
       // the scripts in public/assets, under the server that is still running - "borgo start rebuilds it")
       const react = await visit(page, `${still}/r-${name}`, [...clicks]);
