@@ -7,7 +7,7 @@
   "recorded": {
     "page": {
       "bytes": 25594,
-      "gzip": 10482
+      "gzip": 10483
     },
     "islands": {
       "bytes": 4376,
@@ -15,15 +15,15 @@
     },
     "slotted": {
       "bytes": 28483,
-      "gzip": 11437
+      "gzip": 11438
     },
     "mutating": {
-      "bytes": 39031,
-      "gzip": 15707
+      "bytes": 39008,
+      "gzip": 15663
     },
     "navigating": {
       "bytes": 27266,
-      "gzip": 10940
+      "gzip": 10941
     }
   },
   "reference": {
