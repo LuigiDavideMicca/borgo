@@ -443,6 +443,9 @@ const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
   borgo?: { engine: "intarsio" | "react" };
 };
 pkg.borgo = { engine: intarsio ? "intarsio" : "react" };
+// the header of every page of full says who is signed in, drawn for each
+// visitor: a file has nobody to ask, and the export refuses all of them
+if (intarsio && template === "full") delete pkg.scripts?.export;
 const addDevDeps = (deps: Record<string, string>) => {
   pkg.devDependencies = { ...pkg.devDependencies, ...deps };
 };

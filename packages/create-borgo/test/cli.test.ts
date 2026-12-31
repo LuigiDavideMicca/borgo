@@ -165,14 +165,14 @@ const blockingHook = (label: string, which: string, body = "sleep 15\n") => {
 describe("template selection", () => {
   test("defaults to base when nothing is passed and stdin is not a tty", () => {
     expect(run(["app", NG]).code).toBe(0);
-    // base is the only template with islands/
-    expect(existsSync(join(cwd, "app", "islands"))).toBe(true);
+    // base is the only template with a counter
+    expect(existsSync(join(cwd, "app", "components", "Counter.tsx"))).toBe(true);
     expect(existsSync(join(cwd, "app", "pages", "live.tsx"))).toBe(true);
   });
 
   for (const [template, marker] of [
     ["minimal", "pages/index.tsx"],
-    ["base", "islands/Counter.tsx"],
+    ["base", "components/Counter.tsx"],
     ["full", "pages/login.tsx"],
     ["site", "theme.ts"],
   ] as const) {
@@ -240,7 +240,7 @@ describe("template selection", () => {
       "lib/content.ts",
       "lib/head.ts",
       "lib/card.tsx",
-      "islands/ThemeToggle.tsx",
+      "components/ThemeToggle.tsx",
       "fonts.ts",
       "fonts/newsreader/LICENSE.txt",
       "images/hero.jpg",
@@ -1418,7 +1418,7 @@ describe("--yes", () => {
     expect(code).toBe(0);
     expect(out).toContain("created app/");
     // the documented defaults
-    expect(existsSync(join(cwd, "app", "islands"))).toBe(true); // base
+    expect(existsSync(join(cwd, "app", "components", "Counter.tsx"))).toBe(true); // base
     expect(existsSync(join(cwd, "app", "style.scss"))).toBe(true); // no tailwind
     expect(existsSync(join(cwd, "app", "Dockerfile"))).toBe(true); // docker
     expect(existsSync(join(cwd, "app", ".vscode"))).toBe(true); // vscode
@@ -1618,7 +1618,7 @@ describe("the export script every template advertises", () => {
 
   for (const template of ["minimal", "base", "full"] as const) {
     test(`${template} advertises export and ships a page export can prerender`, async () => {
-      expect(run([template, "--template", template, NG]).code).toBe(0);
+      expect(run([template, "--template", template, ...(template === "full" ? ["--no-intarsio"] : []), NG]).code).toBe(0);
       linkDeps(template);
       // the promise, in both places it is made
       expect(pkg(template).scripts.export).toContain("borgo export");
@@ -1672,9 +1672,9 @@ describe("the export script every template advertises", () => {
   // seconds with the modules on disk, more than 80 with a cache that is cold or
   // a machine at other work. The limit is for a hang, not for that
   const EXPORT_LIMIT = 600_000;
-  for (const template of ["minimal", "base", "full"] as const) {
-    test.skipIf(!hasGo)(`${template}'s \`bun run export\` exits 0 and publishes a site`, () => {
-      expect(run([template, "--template", template, NG]).code).toBe(0);
+  for (const [template, engine] of [["minimal", "--intarsio"], ["base", "--intarsio"], ["minimal", "--no-intarsio"], ["base", "--no-intarsio"], ["full", "--no-intarsio"]] as const) {
+    test.skipIf(!hasGo)(`${template} ${engine}: \`bun run export\` exits 0 and publishes a site`, () => {
+      expect(run([template, "--template", template, engine, NG]).code).toBe(0);
       linkDeps(template);
       pointGoAtCheckout(template);
       const { code, out } = exportSite(template);
@@ -1686,6 +1686,13 @@ describe("the export script every template advertises", () => {
       expect(`${template}: ${pages.length > 0}`).toBe(`${template}: true`);
     }, EXPORT_LIMIT);
   }
+
+  // every page of it says who is signed in, which no file can
+  test("full with intarsio offers no export, in its scripts or its readme", () => {
+    expect(run(["app", "--template", "full", NG]).code).toBe(0);
+    expect(pkg("app").scripts.export).toBeUndefined();
+    expect(readFileSync(join(cwd, "app", "README.md"), "utf8")).not.toContain("bun run export");
+  });
 
   // base's home is the page a static host serves first, so it is the one page
   // that has to export: the form action lives on /hello/:name, whose loader
@@ -1705,7 +1712,7 @@ describe("the export script every template advertises", () => {
   // minimal has one page and that page has a loader, so it can only be
   // exportable by opting in - there is no second page to carry the export
   test("minimal's only page opts in, because its loader would otherwise skip it", async () => {
-    run(["app", "--template", "minimal", NG]);
+    run(["app", "--template", "minimal", "--no-intarsio", NG]);
     linkDeps("app");
     const page = (await import(
       pathToFileURL(join(cwd, "app", "pages", "index.tsx")).href
@@ -2037,7 +2044,7 @@ describe("the process ends", () => {
     // minimal, no intarsio, tailwind, biome, no git, no docker, no vscode, no install
     expect(await interactive("2\nn\ny\n1\nn\nn\nn\nn\n")).toBe(0);
     const app = join(cwd, "app");
-    expect(existsSync(join(app, "islands"))).toBe(false); // minimal
+    expect(existsSync(join(app, "components"))).toBe(false); // minimal
     expect(existsSync(join(app, "style.css"))).toBe(true); // tailwind
     expect(existsSync(join(app, "biome.json"))).toBe(true); // biome
     expect(existsSync(join(app, ".git"))).toBe(false);
@@ -2048,7 +2055,7 @@ describe("the process ends", () => {
   test("a bare enter at every question takes the documented defaults", async () => {
     expect(await interactive("\n\n\n\n\n\n\n\n")).toBe(0);
     const app = join(cwd, "app");
-    expect(existsSync(join(app, "islands"))).toBe(true); // base
+    expect(existsSync(join(app, "components", "Counter.tsx"))).toBe(true); // base
     expect(existsSync(join(app, "style.scss"))).toBe(true); // no tailwind
     expect(existsSync(join(app, "biome.json"))).toBe(false); // no linter
     expect(existsSync(join(app, ".git"))).toBe(true); // git
