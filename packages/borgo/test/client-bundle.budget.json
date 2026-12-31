@@ -10,12 +10,12 @@
       "gzip": 10487
     },
     "islands": {
-      "bytes": 2785,
-      "gzip": 1519
+      "bytes": 2799,
+      "gzip": 1529
     },
     "islandsLive": {
-      "bytes": 3961,
-      "gzip": 1905
+      "bytes": 3975,
+      "gzip": 1915
     },
     "slotted": {
       "bytes": 28483,
@@ -49,7 +49,7 @@
     "paid": {
       "islandsLive": {
         "bytes": 0,
-        "gzip": 23
+        "gzip": 33
       }
     }
   }
