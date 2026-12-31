@@ -277,6 +277,12 @@ running — is what `--note` is for. It is recorded verbatim and printed in the
 report. If it is omitted, the report says out loud that nobody attested to any
 of it, rather than printing an empty cell.
 
+A laptop can also hold its single-core speed down for hours and then let it go,
+with nothing in any log. Two campaigns of 31 December 2026 were thrown away for
+it: the servers that live on one core were measured up to a third too low, and
+borgo's front, which uses them all, was not. The sweep comparison is what showed
+it, so read that table first.
+
 ### What the report says it cannot check
 
 Every report ends with a section listing what the harness does not enforce: that
@@ -448,8 +454,8 @@ its stack. Holding 1,000 streams grew the Bun process and the Go process
 together.
 
 With Go in front the stream is held by the Go binary alone, and the campaign of
-2026-12-05 measures 51-52 kiB per connection for borgo beside 36-38 kiB for
-`go-raw`, 4-6 kiB for the two Bun routers and 133 kiB for Next.js. So it is
+2026-12-31 measures 46 kiB per connection for borgo beside 37-40 kiB for
+`go-raw`, 4-5 kiB for the two Bun routers and 134 kiB for Next.js. So it is
 still not a borgo advantage, and nothing here claims it as one.
 
 ---

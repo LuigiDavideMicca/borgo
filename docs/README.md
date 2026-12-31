@@ -97,7 +97,6 @@ An app on a server.
 | [More than one instance](more-than-one-instance.md) | what a process keeps to itself — the relay, the page cache, limits, uploads — and what to do about each behind a load balancer; rolling deploys |
 | [Performance](performance.md) | the mechanisms: work moved out of the request path, revalidation, compression, backpressure — and what borgo does not optimize |
 | [Upgrading](upgrading.md) | release by release, what can change for an app or a deployment and what to check |
-| [Upgrading to 0.30](migration-0.30.md) | the topology change, what it leaves alone, and the five places it can break a deployment |
 
 ## Reference
 

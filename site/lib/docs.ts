@@ -13,10 +13,9 @@ const GROUP_STARTS: Record<string, string> = {
   security: "Operate",
   "faq-and-troubleshooting": "Reference",
   recipes: "Recipes",
-  "migration-0.30": "More",
 };
 // listed in the README, but history rather than reading: moved to the end
-export const GROUPED_LAST = new Set(["migration-0.30"]);
+export const GROUPED_LAST = new Set<string>([]);
 
 export type DocLink = { slug: string; title: string; description: string; minutes: number };
 export type DocGroup = { name: string; pages: DocLink[] };
