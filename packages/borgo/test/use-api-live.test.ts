@@ -384,7 +384,7 @@ describe.skipIf(!canServe)("useApi() asks as the visitor whose page it is", () =
           const methods = ["\tPOST", "\nPOST", "\ufeffPOST", "\u00a0POST", "post", "get", "GET\t", "HEADS"];
           const said = (await main(`/keys?keys=${encodeURIComponent(JSON.stringify(paths.map((path) => `GET ${path}`)))}`, ada)).split(" | ");
           expect(said).toHaveLength(paths.length * 2);
-          for (const one of said) expect(one).toMatch(/begins with one \//);
+          for (const one of said) expect(one).toMatch(/^api GET .*: expected "METHOD \/path"$/s);
           const writes = (await main(`/keys?keys=${encodeURIComponent(JSON.stringify(methods.map((one) => `${one} /api/asked/key${command}${react}`)))}`, ada)).split(" | ");
           expect(writes).toHaveLength(methods.length);
           for (const one of writes) expect(one).toMatch(/is no GET.*BORGO_E4217/);
@@ -463,6 +463,20 @@ describe.skipIf(!canServe)("an app without Intarsio, and borgo export", () => {
   }, 400_000);
 });
 
+test("no api client sends a key that is another address or a method with something before it, the browser's neither", async () => {
+  const { makeApiClient } = await import("../src/api");
+  const sent: string[] = [];
+  const api = makeApiClient("http://127.0.0.1:3001", { cookie: "session" }, undefined, 0, async (url, init) => (sent.push(`${init.method} ${url}`), Response.json(1))) as (route: string, options?: object) => Promise<unknown>;
+  for (const key of ["GET @host/x", "GET 5/x", "GET .evil/x", "GET //host/x", "GET /\\host/x", "GET /\t/host/x", "GET https://host/x", "GET  /x", "GET ", "/x", "\tPOST /x", "\ufeffPOST /x", "GET\t /x", "GET\nPOST /x"]) {
+    const said = await api(key).then(() => "sent", (error) => error.message);
+    expect([key, said]).toEqual([key, `api ${key}: expected "METHOD /path"`]);
+  }
+  expect(sent).toEqual([]);
+  await api("GET /");
+  await api("GET /{$}");
+  await api("DELETE /api/{rest...}", { params: { rest: "@host/a b" } });
+  expect(sent).toEqual(["GET http://127.0.0.1:3001/", "GET http://127.0.0.1:3001/", "DELETE http://127.0.0.1:3001/api/%40host/a%20b"]);
+});
 test("where no server drew the page it throws, and says what to use", async () => {
   const { api, useApi } = await import("../src/index");
   const before = (globalThis as any)[Symbol.for("borgo.api")];
