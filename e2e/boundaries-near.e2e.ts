@@ -492,6 +492,40 @@ test.describe("a build", () => {
     expect(seen.wrong).toEqual([]);
   });
 
+  test("a component that comes near while a download is failing has it asked for once more, and no more than that", async ({ page }) => {
+    const wrong: string[] = [];
+    page.on("pageerror", (error) => wrong.push(error.message));
+    let asked = 0;
+    let fail = () => {};
+    let down = true;
+    await page.route(/\/assets\/b-far-/, async (route) => {
+      asked++;
+      if (!down) return route.continue();
+      await new Promise<void>((done) => (fail = done));
+      await route.abort();
+    });
+    await page.goto(`${bases.intarsio}/far`);
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await expect.poll(() => asked).toBe(1);
+    await page.locator("#two").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    fail();
+    await expect.poll(() => asked).toBe(2);
+    fail();
+    await page.waitForTimeout(500);
+    expect([asked, wrong.length]).toEqual([2, 1]);
+    await page.locator("#two").hover();
+    await page.mouse.down();
+    await expect.poll(() => asked).toBe(3);
+    await page.mouse.up();
+    down = false;
+    await page.locator("h1").scrollIntoViewIfNeeded();
+    await page.locator("#two").scrollIntoViewIfNeeded();
+    fail();
+    await works(page, "two");
+    expect(wrong.length).toBe(1);
+  });
+
   test("an exported page waits as a served one does", async ({ page }) => {
     test.setTimeout(180_000);
     app.run("bun", cli, "export");

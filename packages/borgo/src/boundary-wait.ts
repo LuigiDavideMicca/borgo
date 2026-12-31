@@ -98,7 +98,11 @@ export function waitForNear(): void {
 
   let coming = false;
   let failed = false;
+  // (asked for while a download was on its way: if that one fails there is one more, or who came near then would wait for
+  // something else to happen)
+  let again = false;
   const go = () => {
+    again = coming;
     if (coming) return;
     coming = true;
     // (what the entry imports, asked for beside it; under the nonce of borgo's own tag, the last of the page)
@@ -114,10 +118,12 @@ export function waitForNear(): void {
       (error) => {
         // said once, and asked for again as the next is near or something is touched, or when the network is back
         coming = false;
-        if (failed) return;
-        failed = true;
-        addEventListener("online", go);
-        reportError(new Error("borgo: the client components of this page could not be loaded: no network, or a deploy took their files (docs/deploy.md)", { cause: error }));
+        if (!failed) {
+          failed = true;
+          addEventListener("online", go);
+          reportError(new Error("borgo: the client components of this page could not be loaded: no network, or a deploy took their files (docs/deploy.md)", { cause: error }));
+        }
+        if (again) go();
       },
     );
   };
