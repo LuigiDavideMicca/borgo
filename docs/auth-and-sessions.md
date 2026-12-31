@@ -17,7 +17,7 @@ session, ok := borgo.GetSession[Session](r) // false when missing, tampered or e
 borgo.ClearSession(w)                       // logout
 ```
 
-The render service forwards the browser's cookies on every api call a loader or action makes, so Go sees the session during SSR — and forwards `Set-Cookie` headers coming back from Go to the browser, so an action that calls a login route actually logs the browser in. A cookie Go sets is also carried by the later calls of the same loader or action, so an action that registers and then saves something does both as the new user.
+The render service forwards the browser's cookies on every api call a server component, a loader or an action makes, so Go sees the session during SSR — and forwards `Set-Cookie` headers coming back from Go to the browser, so an action that calls a login route actually logs the browser in. A cookie Go sets is also carried by the later calls of the same loader or action, so an action that registers and then saves something does both as the new user.
 
 Four behaviors worth knowing before you design around them:
 
@@ -333,18 +333,44 @@ export const matcher = ["/account"];
 export const middleware: PageMiddleware = (_request, { session }) => (session ? next() : redirect("/login"));
 ```
 
-A loader receives the same verified `session`, so a rule only one page has can still live in its loader:
+What the page then draws of the visitor, a component asks the api for. The call carries the visitor's session, so the route needs nothing in the request to know who it is:
+
+```tsx no-check
+// pages/account.tsx
+import { useApi } from "borgo-framework";
+
+export const hydrate = false;
+
+async function SignedInAs() {
+  const api = useApi();
+  const me = await api("GET /api/me");
+  return <p>Signed in as {me.username}.</p>;
+}
+
+export default () => (
+  <main>
+    <h1>Account</h1>
+    <SignedInAs />
+  </main>
+);
+```
+
+A component cannot redirect, and is not given the session itself: `useApi()` is the client and no more. Three places are: `middleware.ts`, a [`guard`](middleware-and-authorization.md#guards-export-const-guard) on a page or a layout, and a loader, so a rule only one page has can live in its loader:
 
 ```tsx
 import { redirect, type LoaderContext } from "borgo-framework";
 
-export async function loader({ session, api }: LoaderContext) {
+export const hydrate = false;
+
+export async function loader({ session }: LoaderContext) {
   if (!session) return redirect("/login");
-  return { tasks: await api("GET /api/tasks") };
+  return {};
 }
 ```
 
-A guard in a loader covers that loader and nothing else: the page's action needs a check of its own, which is the gap `middleware.ts` closes. The data stays guarded where it lives either way — `borgo.Authed` or `api/middleware.go` answers the api call, from a loader or from a browser.
+A check in a loader covers that page as it is drawn and nothing else: the page's action needs a check of its own, which is the gap `middleware.ts` and a `guard` close. The data stays guarded where it lives either way — `borgo.Authed` or `api/middleware.go` answers the api call, from a component, a loader or a browser.
+
+On a page that is [kept and sent to everybody](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors), who is signed in belongs in a `live` part, which is given the `session`. It cannot set a cookie, so a login that is refreshed or ended there has to be done elsewhere.
 
 ## Login and logout as form actions
 
@@ -376,6 +402,8 @@ Every `<form method="post">` needs `<CsrfField />` inside it:
 
 ```tsx
 import { CsrfField } from "borgo-framework";
+
+export const hydrate = false;
 
 export default function NewTask() {
   return (

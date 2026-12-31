@@ -62,27 +62,39 @@ The `color-scheme` is written as a `style` attribute, which the default policy a
 
 ## Changing it
 
-`<ThemeToggle />` is three buttons, Light, Dark and System, the one in use marked `aria-pressed="true"`. It is a form: on a page that ships no JavaScript a button posts it to `/_theme`, which sets the cookie and sends the visitor back to the page they were on, now in that theme. Drawn in an island, or on a page that hydrates, the same buttons repaint the page at once and post nothing:
-
-```tsx
-// islands/ThemeToggle.tsx
-import { ThemeToggle } from "borgo-framework";
-
-export default function Toggle() {
-  return <ThemeToggle labels={{ system: "Auto" }} />;
-}
-```
+`<ThemeToggle />` is three buttons, Light, Dark and System, the one in use marked `aria-pressed="true"`. It is a form: on a page that ships no JavaScript a button posts it to `/_theme`, which sets the cookie and sends the visitor back to the page they were on, now in that theme. Drawn as it is in a [server page](pages-and-routing.md#server-pages) or its layout, that is all it is, and it costs no code:
 
 ```tsx no-check
 // pages/_layout.tsx
-<Island name="ThemeToggle" />
+import { ThemeToggle } from "borgo-framework";
+
+<ThemeToggle />
 ```
+
+In a client component the same buttons repaint the page at once and post nothing:
+
+```tsx
+// components/theme-toggle.tsx
+"use client";
+
+import { ThemeToggle as Buttons } from "borgo-framework";
+
+export function ThemeToggle() {
+  return <Buttons labels={{ system: "Auto" }} />;
+}
+```
+
+React comes with it, about 66 kB. Where the toggle is the only live piece of most pages, the form alone may be the better one: it works in every browser, at the price of loading the page again.
+
+So it is on a page that hydrates whole, and in an [island](client-navigation.md#islands), `<Island name="ThemeToggle" />` with the component as the default export of `islands/ThemeToggle.tsx`: how an app without Intarsio does it.
 
 Its props, all optional: `labels`, the words on the buttons, English when absent; `label`, the accessible name of the group, `"Theme"`; `className`; and `back`, the path the form sends a visitor without JavaScript back to - the page they posted from, read from its `Referer`, when absent, and `/` when that is unknown or another site's.
 
-For a control of your own, `useTheme()` gives the theme and the setter, in a page and in an island, on the server and in the browser:
+For a control of your own, `useTheme()` gives the theme and the setter, on the server and in the browser. The setter needs the browser, so the component is a client one:
 
 ```tsx
+"use client";
+
 import { useTheme } from "borgo-framework";
 
 export function Switch() {
@@ -103,21 +115,22 @@ Call it at the top of the component, never in a callback: `batch.then(() => useT
 
 `setTheme` is also exported on its own, for code outside a component. It writes the cookie, sets `data-theme` and `color-scheme` on `<html>`, and every `useTheme()` on the page renders again. On the server `useTheme()` reads the theme the document was rendered in; in the browser it reads `<html>`, which the server wrote, so hydration sees the same word on both sides. In an app without `theme.ts` it throws, saying so.
 
-A loader is told the theme too, as `theme` in its context - `undefined` in an app without `theme.ts`:
+A server component reads the theme with the same hook, to draw one thing or another, and none of it is sent:
 
 ```tsx
-import type { LoaderContext } from "borgo-framework";
+import { useTheme } from "borgo-framework";
 
-export async function loader({ theme }: LoaderContext) {
-  return { chart: theme === "dark" ? "/chart-dark.svg" : "/chart-light.svg" };
-}
-
-export default function Page({ chart }: { chart: string }) {
-  return <img src={chart} alt="" />;
+export function Chart() {
+  const { theme } = useTheme();
+  return <img src={theme === "dark" ? "/chart-dark.svg" : "/chart-light.svg"} alt="Visits by month" />;
 }
 ```
 
-Mind `system`: the server cannot know what the visitor's system says, so a loader that picks an image for `system` picks one for both, and the stylesheet chooses.
+What it drew stays when a client component changes the theme: the page is not asked for again. Where both can happen, let the stylesheet choose.
+
+A loader is told it too, as `theme` in its context - `undefined` in an app without `theme.ts`.
+
+Mind `system`: the server cannot know what the visitor's system says, so a component or a loader that picks an image for `system` picks one for both, and the stylesheet chooses.
 
 ## A choice kept on an account
 
@@ -222,7 +235,7 @@ export const theme = defineTheme({
 });
 ```
 
-**`migrateFrom`** is for a site that had a toggle before it had `theme.ts`, and kept the choice in `localStorage`, where the server never reads. A visitor who chose dark then would be painted in the default until they chose again. With `migrateFrom`, the first page that loads borgo's script - a page that hydrates, or one with an island - reads that one entry: if it holds `light`, `dark` or `system`, as the word itself or as JSON writes a string (`"dark"`, the way a state library keeps it), and the visitor has no `borgo_theme` cookie yet, the word becomes the cookie and the page is repainted in it; the entry is then removed, cookie or not, so it happens once. Hydration reads the word the server rendered and then moves to the choice, without a mismatch. An entry that holds anything else is not read as a theme and is left where it is, and no other key is touched. That one first page is painted in the default until the script runs - the flash the old script-in-the-head site did not have, once per visitor - and every page after it is right from the first byte. A `hydrate = false` page without an island loads no script, and the carrying waits for a page that does. Take the option out when the old visitors have come back: it costs one read of `localStorage` per page load.
+**`migrateFrom`** is for a site that had a toggle before it had `theme.ts`, and kept the choice in `localStorage`, where the server never reads. A visitor who chose dark then would be painted in the default until they chose again. With `migrateFrom`, the first page that loads borgo's script - a page that hydrates, or one with a client component or an island - reads that one entry: if it holds `light`, `dark` or `system`, as the word itself or as JSON writes a string (`"dark"`, the way a state library keeps it), and the visitor has no `borgo_theme` cookie yet, the word becomes the cookie and the page is repainted in it; the entry is then removed, cookie or not, so it happens once. Hydration reads the word the server rendered and then moves to the choice, without a mismatch. An entry that holds anything else is not read as a theme and is left where it is, and no other key is touched. That one first page is painted in the default until the script runs - the flash the old script-in-the-head site did not have, once per visitor - and every page after it is right from the first byte. A `hydrate = false` page without an island loads no script, and the carrying waits for a page that does. Take the option out when the old visitors have come back: it costs one read of `localStorage` per page load.
 
 **`sync`** repaints a visitor's other tabs of the site when they choose in one: `setTheme`, and so `<ThemeToggle />`, says the choice on a [`BroadcastChannel`](https://developer.mozilla.org/docs/Web/API/BroadcastChannel) named `borgo_theme`, which only documents of the same origin can open, and a tab that hears a choice `theme.ts` has paints it and tells its `useTheme()`s; anything else on the channel is ignored. Nothing is sent to the server. Like `migrateFrom` it lives in borgo's script: a tab showing a page without one changes when it next loads a page, as every tab does without `sync`, since the cookie is the same for all of them. A browser without `BroadcastChannel` does the same.
 
@@ -257,12 +270,12 @@ The alternative was to render every cached page in `system` and leave the rest t
 
 ## borgo export
 
-A static export is rendered without a cookie, so every page is in the default, and the form post has no server to answer it. A page that loads borgo's script - one that hydrates, or a `hydrate = false` page with an island - reads the cookie `setTheme` kept as soon as that script runs, before it hydrates: `<html>` is repainted in the visitor's choice, and every `useTheme()` moves to it once hydrated, without a mismatch. Until the script runs the page is in the default, so a dark visitor can see it flash; a `hydrate = false` page without an island loads no script and stays in the default. A site that is exported and offers a toggle wants the toggle in an island.
+A static export is rendered without a cookie, so every page is in the default, and the form post has no server to answer it. A page that loads borgo's script - one that hydrates, or a server page with a client component or an island - reads the cookie `setTheme` kept as soon as that script runs, before it hydrates: `<html>` is repainted in the visitor's choice, and every `useTheme()` moves to it once hydrated, without a mismatch. Until the script runs the page is in the default, so a dark visitor can see it flash; a server page with neither loads no script and stays in the default. A site that is exported and offers a toggle wants the toggle in a client component.
 
 ## Limits
 
 - **A theme is light or dark in the end.** One of the app's own is dark between two hours and light the rest; a palette such as sepia is an [axis](#density-contrast-and-other-axes) the stylesheet reads.
 - **A loader is told the theme, not the axes.** What depends on an axis is the stylesheet's, or `useTheme()`'s.
 - **`system` is the browser's to resolve.** The server renders `system` as `system`; what the visitor's system says is known only in the browser, by CSS and by `matchMedia`.
-- **A page restored from the back-forward cache** reads the cookie again since 1.6 and is repainted. A `hydrate = false` page without an island has no script to do it, and stays as it was left until it is loaded again.
+- **A page restored from the back-forward cache** reads the cookie again since 1.6 and is repainted. A server page without a client component or an island has no script to do it, and stays as it was left until it is loaded again.
 - **Up to three times the renders** for a cached page whose visitors use all three themes, and three times its copies in the cache's 512.
