@@ -61,6 +61,8 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "components/Bare.tsx": client('export function Bare() { useEffect(() => void (document.title = "bare is here"), []); return null; }'),
   "components/Wrong.tsx": client('export function Wrong() { useEffect(() => console.error("wrong once it is live"), []); return <b>wrong</b>; }'),
   "lib/kept.tsx": 'import { keep } from "borgo-framework/keep";\nimport { Count } from "../components/Count";\nexport const Card = keep("card", { revalidate: 3600 }, () => <div className="card"><Count text="card" /></div>);\n',
+  "lib/mine.tsx": 'import { live } from "borgo-framework/keep";\nexport const Mine = live("mine", { fallback: <em>wait</em> }, async ({ ms }: { ms: number }) => { await new Promise((r) => setTimeout(r, ms)); return <b className="mine">mine {ms}</b>; });\n',
+  "pages/live.tsx": page(`<h1>live</h1>${gap()}<Mine ms={0} /><Mine ms={600} /><Count text="one" />`, "export const revalidate = 600;").replace("\nimport { Fields", '\nimport { Mine } from "../lib/mine";\nimport { Fields'),
   "pages/index.tsx": page(`<h1>home</h1><a id="to-far" href="/far">far</a> <a href="/wrong">wrong</a>`),
   "pages/far.tsx": page(`<h1>far</h1><a id="to-plain" href="/plain">plain</a> <a id="to-near" href="/near">near</a><form action="/plain"><input name="q" id="q" /><button id="send">send</button></form>${gap()}<Count text="one" />${gap(300)}<Count text="two" />`),
   "pages/near.tsx": page(`<h1>near</h1><a id="to-far" href="/far">far</a><Count text="one" />${gap()}<Count text="two" />`),
@@ -352,6 +354,20 @@ test.describe("a build", () => {
     await works(page, "card");
     expect(await page.locator("#chat").innerHTML()).toBe(chat);
     for (let n = 1; n < 5; n++) expect(await isLive(page, `evil${n}`)).toBe(false);
+    expect(seen.wrong).toEqual([]);
+  });
+
+  test("a page kept for all with parts of each visitor's waits, and its parts stay when it is live", async ({ page, request }) => {
+    await expect.poll(async () => (await request.get(`${bases.intarsio}/live`)).headers()["x-borgo-cache"], { timeout: 20_000 }).toBe("hit");
+    const seen = await asks(page);
+    const answer = await page.goto(`${bases.intarsio}/live`);
+    expect(answer!.headers()["x-borgo-cache"]).toBe("hit");
+    await settle(page);
+    await expect(page.locator(".mine")).toHaveText(["mine 0", "mine 600"]);
+    expect([seen.react(), await isLive(page, "one")]).toEqual([false, false]);
+    await page.locator("#one").scrollIntoViewIfNeeded();
+    await works(page, "one");
+    await expect(page.locator(".mine")).toHaveText(["mine 0", "mine 600"]);
     expect(seen.wrong).toEqual([]);
   });
 
