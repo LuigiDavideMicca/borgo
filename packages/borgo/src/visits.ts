@@ -16,8 +16,9 @@
 //
 // Word that a visitor has left comes later than the place it gave back, and on
 // a busy machine many come before it. But the front has no more requests of one
-// client in flight than its share, so of those that wait for an answer whatever
-// is above that has left, heard of or not.
+// client in flight than its share, which it states, so of those that wait for an
+// answer whatever is above that has left, heard of or not. Of a page that
+// streams, whose answer is made, only word tells.
 
 /** How long a request waits for one, as it does in the front. */
 const WAIT_MS = 1_000;
@@ -71,6 +72,8 @@ export class Visits {
   // who waits for something of its own to be over
   private readonly line = new Map<string, Set<() => void>>();
   private readonly share: number;
+  // the most the front has of one client, as it said last; nothing is known without
+  private front = Infinity;
 
   /** `most`: how many requests the front has here at once; `limit`: for how long one is counted from its beginning, so that work which never ends does not count for good. */
   constructor(most: number, private readonly limit = LIMIT_MS, private readonly wait = WAIT_MS) {
@@ -108,12 +111,13 @@ export class Visits {
       else if (!visit.made) there++;
     }
     if (!of.size) this.going.delete(client);
-    // (who asks for room is one of its share)
-    return left + Math.max(0, there - (this.share - 1)) < this.share;
+    // (who asks for room is one of the front's)
+    return left + Math.max(0, there - (this.front - 1)) < this.share;
   }
 
-  /** A request of this client, begun now or once enough of what it left is over; null when that was not in time. */
-  enter(client: string, gone: () => boolean): Visit | Promise<Visit | null> {
+  /** A request of this client, begun now or once enough of what it left is over; null when that was not in time. `front`: how many of one client the front has at most, as it states it. */
+  enter(client: string, gone: () => boolean, front?: () => string | null): Visit | Promise<Visit | null> {
+    if ((this.going.get(client)?.size ?? 0) >= this.share) this.front = Number(front?.()) || Infinity;
     if (this.room(client)) {
       // (nobody is told when a time is over: it is found here, and those who wait come first)
       this.roomFor(client);

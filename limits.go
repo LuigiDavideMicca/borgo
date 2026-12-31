@@ -307,6 +307,16 @@ func renderShare(gate *renderGate) *clientCap {
 	return newClientCap(placesPerClient(places))
 }
 
+// clientShare is renderShare's number as the render service is told it: the
+// whole gate where that is one place, and nothing where there is none
+func clientShare(gate *renderGate) string {
+	if gate == nil {
+		return ""
+	}
+	places := int64(cap(gate.slots))
+	return strconv.FormatInt(placesPerClient(places), 10)
+}
+
 // receiveBody has a request's body in hand, or its client counted, before the
 // request takes a place among the renders. A place used to be held while the
 // body arrived, and the bodies one address may have in flight were as many

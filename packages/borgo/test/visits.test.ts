@@ -89,7 +89,7 @@ describe("what those who left still have running", () => {
 
   test("the front has no more than a share of them there: what is above it has left, though nobody said so yet", async () => {
     const visits = new Visits(4);
-    const mine = Array.from({ length: 200 }, () => visits.enter("ada", () => false));
+    const mine = Array.from({ length: 200 }, () => visits.enter("ada", () => false, () => "3"));
     const began = mine.filter((one) => one instanceof Visit) as Visit[];
     // two that must have left, and the three the front can have in flight
     expect([began.length, visits.held, visits.state.waiting]).toEqual([5, 5, 195]);
@@ -102,6 +102,32 @@ describe("what those who left still have running", () => {
     began[1]!.answered();
     expect([visits.held, visits.state.waiting]).toEqual([7, 193]);
     expect(await mine[5]).toBeInstanceOf(Visit);
+  });
+
+  test("nobody who is there waits, whatever share the front has: it may be larger than this process would guess, or none", () => {
+    for (const front of ["58", null, "", "x"]) {
+      const visits = new Visits(4);
+      const all = Array.from({ length: 58 }, () => visits.enter("ada", () => false, () => front));
+      expect(all.filter((one) => one instanceof Visit)).toHaveLength(58);
+    }
+  });
+
+  test("who waits comes before who comes later", async () => {
+    const visits = new Visits(3, 40, 5_000);
+    const front = () => "2";
+    for (let i = 0; i < 2; i++) visits.enter("ada", () => true, front);
+    const first = visits.enter("ada", () => false, front);
+    const second = visits.enter("ada", () => false, front);
+    expect([first instanceof Visit, second instanceof Visit]).toEqual([false, false]);
+    // the time of what was left is over, and nobody has said so: the next to come finds it out
+    await Bun.sleep(60);
+    const later = [1, 2].map(() => visits.enter("ada", () => false, front));
+    expect(await settledNow((first as Promise<unknown>).then(() => "in"))).toBe("in");
+    expect(await settledNow((second as Promise<unknown>).then(() => "in"))).toBe("in");
+    expect(later.map((one) => one instanceof Visit)).toEqual([true, false]);
+    for (const one of [await first, await second, later[0] as Visit]) one!.answered();
+    ((await later[1]) as Visit).answered();
+    expect(visits.held).toBe(0);
   });
 
   test("what pages that were answered have running is no reason to wait, however many", () => {

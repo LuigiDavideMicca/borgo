@@ -63,6 +63,10 @@ const (
 	// whose request it is to the limits of one client (ByClient): the render
 	// service counts by it what goes on when its visitor has left
 	clientHeader = "X-Borgo-Client"
+	// how many requests of that client this front has in flight at most: what
+	// the render service sees above it has left (visits.ts). Stated and not
+	// guessed there: the two may run with an environment of their own each
+	clientShareHeader = "X-Borgo-Client-Share"
 	// "1" from a front that serves TLS itself; a client's is deleted
 	frontTLSHeader = "X-Borgo-Front-Tls"
 	// the hmac keys the session with 32 bytes; the key that guards the
@@ -555,7 +559,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, clientHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader, fillHeader, purgedHeader, liveHeader} {
+	for _, name := range [...]string{peerHeader, clientHeader, clientShareHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader, fillHeader, purgedHeader, liveHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -1235,6 +1239,10 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			pr.Out.Header.Set(internalKeyHeader, key)
 			pr.Out.Header.Set(peerHeader, pr.In.RemoteAddr)
 			pr.Out.Header.Set(clientHeader, ByClient(pr.In))
+			pr.Out.Header.Del(clientShareHeader)
+			if share := clientShare(gate); share != "" {
+				pr.Out.Header.Set(clientShareHeader, share)
+			}
 			pr.Out.Header.Del(frontTLSHeader)
 			if opts.servesTLS {
 				pr.Out.Header.Set(frontTLSHeader, "1")

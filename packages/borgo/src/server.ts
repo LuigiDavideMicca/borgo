@@ -121,6 +121,7 @@ import {
   isHangUp,
   envInt,
   CLIENT_HEADER,
+  CLIENT_SHARE_HEADER,
   runPropsRequest,
   routeLoaders,
   type ActionOptions,
@@ -2096,7 +2097,7 @@ export async function serve({
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
       const client = clientOf(req);
-      let visit = client === null ? null : visits!.enter(client, () => req.signal.aborted);
+      let visit = client === null ? null : visits!.enter(client, () => req.signal.aborted, () => req.headers.get(CLIENT_SHARE_HEADER));
       if (visit instanceof Promise) {
         visit = await visit;
         // as the front says it, where it has no place (rendersBusy, limits.go)

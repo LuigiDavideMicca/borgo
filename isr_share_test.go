@@ -245,6 +245,30 @@ func TestTheFrontSaysWhoseAPageRequestIs(t *testing.T) {
 	}
 }
 
+// It counts by the number the front goes by, which an environment of its own may
+// not tell it; and a visitor's word for it is not taken, nor one where there is none
+func TestTheFrontSaysHowManyOfOneClientItHasInFlight(t *testing.T) {
+	var rendered http.Header
+	renderer := fakeRenderer(t, &rendered)
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	before := processMaxRenders.Load()
+	defer processMaxRenders.Store(before)
+	for _, c := range []struct {
+		renders int
+		want    string
+	}{{64, "24"}, {200, "58"}, {2, "1"}, {1, "1"}, {0, ""}} {
+		setMaxRenders(c.renders)
+		front := newFrontHandler(http.NotFoundHandler(), frontOptions{}, u, testInternalKey, time.Second)
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set(clientShareHeader, "9999")
+		front.ServeHTTP(httptest.NewRecorder(), r)
+		if got := strings.Join(rendered.Values(clientShareHeader), ","); got != c.want {
+			t.Errorf("BORGO_MAX_RENDERS=%d: %q, want %q", c.renders, got, c.want)
+		}
+	}
+}
+
 // However low the limit is set, one client leaves a place to another; the render
 // service counts by the same numbers (visits.test.ts)
 func TestOneClientNeverHasEveryPlaceOfTheRenders(t *testing.T) {
