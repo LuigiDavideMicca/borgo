@@ -17,6 +17,7 @@ const Part = async (props: any) => { ${part} };
 export default function Page(props: any) { return <main>${around}</main>; }
 `;
 const RENEWS = `const api = useApi(); const { can } = usePermissions(); const { name } = await called(() => api("GET /api/renews")); return <b>{name} {String(await can("secret.read"))}</b>;`;
+const BECOMES = `const api = useApi(); const { can } = usePermissions(); await called(() => api("GET /api/becomes/{name}", { params: { name: "ada" } })); return <b>{String(await can("secret.read"))}</b>;`;
 const FILES = {
   "api/api.go": `package api
 
@@ -62,6 +63,9 @@ func renews(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, Me{name})
 }
 
+//borgo:route GET /api/becomes/{name}
+func becomes(w http.ResponseWriter, r *http.Request) { login(w, r) }
+
 //borgo:route GET /api/noted/{page}
 func noted(w http.ResponseWriter, r *http.Request) {
 	f, err := os.OpenFile(os.Getenv("NOTES"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -83,6 +87,9 @@ export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
   "pages/renews-loader.tsx": page(RENEWS, "export const loader = () => ({ a: 1 });"),
   // after an action the page is drawn for a request made of the one that came
   "pages/renews-action.tsx": page(RENEWS, "export const action = async () => ({ ok: true });"),
+  // whoever asks is somebody else from that answer on
+  "pages/becomes.tsx": page(BECOMES),
+  "pages/becomes-action.tsx": page(BECOMES, "export const action = async () => ({ ok: true });"),
   "pages/may.tsx": page(`const { can } = usePermissions(); flush(); await sleep(250); return <b>{String(await can("secret.read"))}</b>;`),
 };
 
@@ -119,6 +126,13 @@ describe.skipIf(!canServe)("what a client learns is told to its own request", ()
             expect([await asked, his]).toEqual([...said]);
           }
         });
+      test("what the answer changes is known to the questions of the page that asked", async () => {
+        for (const [path, init] of [["/becomes", {}], ["/becomes-action", { method: "POST", body: new URLSearchParams({ a: "1" }) }]] as [string, RequestInit][]) {
+          const asked = main(path, bob, init);
+          await Bun.sleep(400);
+          expect([path, await main("/may", bob), await asked]).toEqual([path, "false", "true"]);
+        }
+      });
     });
   }
 });
