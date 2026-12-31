@@ -35,7 +35,7 @@ export const content = defineContent({
 ```
 
 ```ts continues
-// content.ts, below: the entries' data, typed for every loader
+// content.ts, below: the entries' data, typed wherever a page reads it
 declare module "borgo-framework" {
   interface ContentCollections extends CollectionsOf<typeof content> {}
 }
@@ -45,7 +45,7 @@ declare module "borgo-framework" {
 
 ```tsx no-check
 // pages/[lang]/blog/[slug].tsx
-import { content, notFound, type Head, type LoaderContext } from "borgo-framework";
+import { content, notFound, type LoaderContext } from "borgo-framework";
 
 export const hydrate = false;
 

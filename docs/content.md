@@ -395,6 +395,8 @@ export const content = defineContent({
 
 ```tsx no-check
 // pages/docs/[slug].tsx
+export const hydrate = false;
+
 export function loader({ params, site }: LoaderContext<"/docs/[slug]">) {
   const doc = content.getEntry(`docs-${site!.id}`, params.slug);
   return doc ? { doc } : notFound();
