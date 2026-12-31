@@ -2,6 +2,9 @@
   "name": "bench-borgo",
   "private": true,
   "type": "module",
+  "borgo": {
+    "engine": "intarsio"
+  },
   "scripts": {
     "build": "borgo build",
     "start": "borgo start"
