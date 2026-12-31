@@ -576,9 +576,20 @@ func TestRemoteHTTPSIsVerifiedAndNotDowngraded(t *testing.T) {
 	}
 }
 
+// countedConn counts what is read off a connection
+type countedConn struct {
+	net.Conn
+	read *atomic.Int64
+}
+
+func (c countedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
 func TestRemoteSizeAndTimeAreBounded(t *testing.T) {
 	release := make(chan struct{})
-	var endlessSent atomic.Int64
 	pattern, _ := remoteSite(t, "media.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/stated.jpg":
@@ -589,9 +600,7 @@ func TestRemoteSizeAndTimeAreBounded(t *testing.T) {
 			// states no length and never ends
 			chunk := bytes.Repeat([]byte{0xff}, 64<<10)
 			for {
-				n, err := w.Write(chunk)
-				endlessSent.Add(int64(n))
-				if err != nil {
+				if _, err := w.Write(chunk); err != nil {
 					return
 				}
 				w.(http.Flusher).Flush()
@@ -615,18 +624,33 @@ func TestRemoteSizeAndTimeAreBounded(t *testing.T) {
 	f.point("media.test", true, "127.0.0.1")
 	f.ri.remote.settings.MaxBytes = 256 << 10
 	f.ri.remote.settings.Timeout = 1
-	f.ri.remote.client.Transport.(*http.Transport).ResponseHeaderTimeout = time.Second
+	transport := f.ri.remote.client.Transport.(*http.Transport)
+	transport.ResponseHeaderTimeout = time.Second
+	// counted as this side reads it: what the other site has written also
+	// fills the system's own buffers, which grow to megabytes by themselves
+	var taken atomic.Int64
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return countedConn{conn, &taken}, nil
+	}
 	base := "http://media.test:" + strconv.Itoa(pattern.Port)
 	if rec := getImage(f.ri, remoteQuery(base+"/stated.jpg", 64)); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("a stated length past the limit: %d", rec.Code)
 	}
+	taken.Store(0)
 	if rec := getImage(f.ri, remoteQuery(base+"/endless.jpg", 64)); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("a body past the limit: %d", rec.Code)
 	}
-	// read to the limit and not past it: a megabyte of slack for what was on the wire
+	// read to the limit and not past it, but for the head, the chunks' own
+	// lines, a buffer of net/http's, and the 256 KiB net/http itself reads of a
+	// body that was closed, hoping to use its connection again
 	time.Sleep(50 * time.Millisecond)
-	if sent := endlessSent.Load(); sent > 256<<10+4<<20 {
-		t.Fatalf("%d bytes were taken of a body limited to %d", sent, 256<<10)
+	if n := taken.Load(); n < 256<<10 || n > 2*256<<10+64<<10 {
+		t.Fatalf("%d bytes were taken of a body limited to %d", n, 256<<10)
 	}
 	for _, p := range []string{"/slow.jpg", "/never.jpg"} {
 		start := time.Now()
