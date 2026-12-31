@@ -31,7 +31,7 @@ import (
 //
 // Read the way the health probe reads: one fetch in flight at a time, shared
 // by whoever asks meanwhile, outside the lock, and a failure remembered for
-// a second - the verifier measured five page requests against a hung render
+// up to a second - the verifier measured five page requests against a hung render
 // service queuing behind five thirty-second fetches, one at a time, because
 // each took the mutex and fetched for itself.
 type policySource struct {
@@ -48,6 +48,8 @@ type policySource struct {
 	current  atomic.Pointer[routeTable]
 	inflight chan struct{}
 	failedAt time.Time
+	// how long that failure is remembered
+	retryAfter time.Duration
 	// said once per outage, not once per page request
 	failedOnce bool
 	fetch      func() (boot string, entries []policyEntry, redirects []redirectRule, err error)
@@ -59,6 +61,9 @@ type policySource struct {
 	now     func() time.Time
 }
 
+// The longest a failure is remembered. It is for as long as the fetch took: a
+// hung render service costs a wait each time, a refused connection costs
+// nothing, and what refuses it is a render service about to answer.
 const policyRetryAfter = time.Second
 
 // table returns the entries, loading them if nobody has; false while the
@@ -82,7 +87,7 @@ func (p *policySource) routes() (*routeTable, bool) {
 		p.mu.Unlock()
 		return t, true
 	}
-	if !p.failedAt.IsZero() && p.clock().Sub(p.failedAt) < policyRetryAfter {
+	if !p.failedAt.IsZero() && p.clock().Sub(p.failedAt) < p.retryAfter {
 		p.mu.Unlock()
 		return nil, false
 	}
@@ -107,6 +112,7 @@ func (p *policySource) routes() (*routeTable, bool) {
 func (p *policySource) read(done chan struct{}) (*routeTable, bool) {
 	// a fetch that panics is a fetch that failed: left to unwind, inflight
 	// was never closed and every request waiting on it waited for good
+	began := time.Now()
 	boot, entries, redirects, err := func() (boot string, entries []policyEntry, redirects []redirectRule, err error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -124,7 +130,7 @@ func (p *policySource) read(done chan struct{}) (*routeTable, bool) {
 			close(done)
 			return nil, false
 		}
-		p.failedAt = p.clock()
+		p.failedAt, p.retryAfter = p.clock(), min(time.Since(began), policyRetryAfter)
 		if !p.failedOnce {
 			p.failedOnce = true
 			log.Printf("borgo: page policies not read from the render service (%v): pages served fresh until it answers", err)

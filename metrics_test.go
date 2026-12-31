@@ -192,6 +192,28 @@ func TestObserveRequestsUnwrapsForTheResponseController(t *testing.T) {
 	}
 }
 
+// a render service that refuses the connection is one that is starting: it may
+// answer the next request, and the front that remembered the refusal for a
+// second served pages with no language, redirect or trailing slash meanwhile
+func TestPolicySourceAsksAgainAtOnceAfterAQuickRefusal(t *testing.T) {
+	var fetches int32
+	p := &policySource{fetch: func() (string, []policyEntry, []redirectRule, error) {
+		if atomic.AddInt32(&fetches, 1) == 1 {
+			return "", nil, nil, errors.New("connection refused")
+		}
+		return "b1", []policyEntry{{pattern: "/x"}}, nil, nil
+	}}
+	captureLog(t, func() {
+		if _, _, ok := p.lookupPattern("/x"); ok {
+			t.Error("a table was found from a refused fetch")
+		}
+	})
+	time.Sleep(50 * time.Millisecond)
+	if _, pattern, ok := p.lookupPattern("/x"); !ok || pattern != "/x" {
+		t.Errorf("the render service answers and the table is not read: ok=%v pattern=%q fetches=%d", ok, pattern, fetches)
+	}
+}
+
 // one fetch in flight at a time, shared, and a failure remembered: five
 // page requests against a hung render service must not queue behind five
 // fetches one at a time
