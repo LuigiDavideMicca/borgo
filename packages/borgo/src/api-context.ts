@@ -88,6 +88,9 @@ export function withApi(element: ReactNode, page: PageApi): ReactNode {
   return open ? open.react.createElement(open.Around, { page }, element) : element;
 }
 
+/** A page borgo export leaves out, which says so itself in one line: no fault of the app, for no log and no reporter. */
+export class LeftOut extends Error {}
+
 /** borgo export is told of each question, by the path of its page, before it is asked (export.ts). */
 export function askedInExport(told: (path: string) => Promise<void>): void {
   slot()!.exporting = told;

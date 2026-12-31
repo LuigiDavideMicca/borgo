@@ -482,6 +482,8 @@ describe.skipIf(!canServe)("an app without Intarsio, and borgo export", () => {
     const said = await app.run([process.execPath, join(import.meta.dir, "../src/cli.ts"), "export"], 200_000);
     for (const path of ["/unsaid", "/late"]) expect([path, await Bun.file(join(app.dir, `dist/site${path}/index.html`)).exists()]).toEqual([path, path === "/late"]);
     expect(said).toMatch(/\/unsaid\s+.*skipped.*a component that asks the api, without `export const prerender = true`/);
+    // one line, and not an error of the app with borgo's insides under it
+    expect(said).not.toMatch(/the page has a component that asks|^\s+at /m);
     expect(await Bun.file(join(app.dir, "dist/site/filed/index.html")).text()).toMatch(/<b>hello(<!-- -->| )+nobody<\/b>/);
   }, 400_000);
 });

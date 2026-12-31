@@ -14,7 +14,7 @@ import { API_RETRIES } from "./api";
 import { reactContexts } from "./react-contexts";
 import { RequestStore, drawnByReact, lost } from "./request-store";
 import { permissionsOf } from "./given-permissions";
-import { openApi, pageApis } from "./api-context";
+import { LeftOut, openApi, pageApis } from "./api-context";
 import { withPermissions } from "./permission-context";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
@@ -1364,10 +1364,11 @@ export async function serve({
           if (isHangUp(req, error)) return;
           scope?.broke(error);
           // that one is in the log already, with its reason
-          if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
+          const leftOut = error instanceof LeftOut;
+          if (!isUndecided(error) && !leftOut) (renderOptions.onError ?? console.error)(error);
           if (!failed) return;
           failed.errored = true;
-          reportServerError(error, { request: req });
+          if (!leftOut) reportServerError(error, { request: req });
         },
         ...(shared && keeping?.watches && route.module.hydrate === false ? { ending: keeping.ending } : {}),
         renderToStream: async (element, init) => {
@@ -2138,7 +2139,7 @@ export async function serve({
         if (req.signal.aborted) {
           response = new Response(null, { status: 499 });
         } else {
-          if (!isUndecided(error)) {
+          if (!isUndecided(error) && !(error instanceof LeftOut)) {
             console.error(error);
             reportServerError(error, { request: req });
           }

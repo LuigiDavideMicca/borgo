@@ -23,7 +23,7 @@ const textOf = (path: string): string | null => {
 function readSetting(text: string | null): unknown {
   try {
     // as Bun reads it, which takes a comma too many and a comment: refused here, they would turn the engine off without a word
-    const pkg = (Bun as unknown as { JSONC: { parse(text: string): object } }).JSONC.parse(text!);
+    const pkg = (Bun as unknown as { JSONC: { parse(text: string): { borgo?: unknown } } }).JSONC.parse(text!);
     return Object.hasOwn(pkg, "borgo") ? pkg.borgo : undefined;
   } catch {
     // none, or one that whoever cannot do without it complains of
