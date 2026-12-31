@@ -309,7 +309,7 @@ The second process gives 1.5 and 1.8 times the pages. From there `/` stops: what
 
 The front gives each request to the process with the fewest in flight. Three things to know:
 
-- **Module state is each process's own.** A `Map` a page or a loader fills is filled once per process, and two requests of one visitor may meet two of them. State belongs in Go, or in the database, as it did.
+- **Module state is each process's own.** A `Map` a component or a loader fills is filled once per process, and two requests of one visitor may meet two of them. State belongs in Go, or in the database, as it did.
 - **They live and die together.** One that ends takes `borgo start` with it, and a restart policy brings all of them back.
 - **It is not [more than one instance](more-than-one-instance.md).** There is one front, so one page cache, one relay, one set of limits and nothing to share.
 
@@ -525,11 +525,13 @@ What stays with the proxy: TLS and the http to https redirect - borgo is told th
 
 ## Static export
 
-`borgo export` prerenders every statically exportable page into `dist/site/`: plain HTML next to the built assets, precompressed siblings included. Pages without a loader export as-is; a page with a loader opts in with `export const prerender = true` — its loader runs once, at export time, against a temporary api process, so exporting needs the Go toolchain just like `borgo build` (borgogen runs, a scratch api binary is compiled and booted on an ephemeral port). A page whose component asks the api with [`useApi()`](typed-bridge.md#in-a-server-component) opts in the same way, and is left out, by name, when it does not. Dynamic routes list their param sets:
+`borgo export` prerenders every statically exportable page into `dist/site/`: plain HTML next to the built assets, precompressed siblings included. Pages that ask for no data export as-is. A page whose components ask the api with [`useApi()`](typed-bridge.md#in-a-server-component), or that has a loader, opts in with `export const prerender = true`, and is left out, by name, when it does not: what they ask for is asked once, at export time and as nobody, against a temporary api process, so exporting needs the Go toolchain just like `borgo build` (borgogen runs, a scratch api binary is compiled and booted on an ephemeral port). Do not opt in a page that shows what is each visitor's: a file is one for everybody. Dynamic routes list their param sets:
 
 ```tsx
+// pages/tasks/[id].tsx
 import type { PrerenderContext } from "borgo-framework";
 
+export const hydrate = false;
 export const prerender = true;
 export const prerenderPaths = async ({ api }: PrerenderContext) => {
   const { tasks } = await api("GET /api/tasks");
@@ -539,7 +541,7 @@ export const prerenderPaths = async ({ api }: PrerenderContext) => {
 };
 ```
 
-Pages with `hydrate = false` export with zero JavaScript; hydrated pages carry their chunks and hydrate against the exported props (client-side navigation falls back to plain page loads — there is no server to ask for props). A `pages/_404.tsx` exports as `dist/site/404.html` — the filename most static hosts pick up as their error page automatically. A page `middleware.ts` can reach is skipped, since a static host would serve it without the guard, and the line printed for it names the matcher entry that reaches it. So is `404.html` when the matcher can reach an address no page answers: the 404 page guards nothing itself, but under `borgo start` such an address meets the guard before it, and a static host would serve `404.html` there with no guard at all. Its line names the entry too - an entry with a parameter or a catch-all (`/w/:slug/:path*`) always can, a fixed one (`/billing`) when no page lives there - and no `404.html` is written, so the host's own not-found page answers missing addresses. There is no switch to export it anyway: serve the app with `borgo start` to keep the guard, or take out of the matcher a fixed entry that names no page. Everything else is skipped, with the reason printed.
+A server page is exported with the code of its client components and islands, and with none where it has none; pages that hydrate whole carry their chunks and hydrate against the exported props (client-side navigation falls back to plain page loads — there is no server to ask for props). A `pages/_404.tsx` exports as `dist/site/404.html` — the filename most static hosts pick up as their error page automatically. A page `middleware.ts` can reach is skipped, since a static host would serve it without the guard, and the line printed for it names the matcher entry that reaches it. So is `404.html` when the matcher can reach an address no page answers: the 404 page guards nothing itself, but under `borgo start` such an address meets the guard before it, and a static host would serve `404.html` there with no guard at all. Its line names the entry too - an entry with a parameter or a catch-all (`/w/:slug/:path*`) always can, a fixed one (`/billing`) when no page lives there - and no `404.html` is written, so the host's own not-found page answers missing addresses. There is no switch to export it anyway: serve the app with `borgo start` to keep the guard, or take out of the matcher a fixed entry that names no page. Everything else is skipped, with the reason printed.
 
 Any static file server can host the result — for nginx the one-liner is `try_files`, plus `error_page` for the exported 404:
 
@@ -565,7 +567,7 @@ The [fonts](fonts.md) of `fonts.ts` are in `dist/site/assets` with the chunks, u
 
 So are the sizes of the [images](images.md) of `images/`, every file each exported page's `<picture>` names, under the same kind of name.
 
-An exported site is pages only: [form actions](pages-and-routing.md#form-actions), [SSE and WebSocket topics](realtime.md) need the running borgo servers (`borgo start`). Which pages ship JavaScript is the page's own `hydrate` choice — see [hydration modes](client-navigation.md#partial-hydration).
+An exported site is pages only: [form actions](pages-and-routing.md#form-actions), [SSE and WebSocket topics](realtime.md) need the running borgo servers (`borgo start`). Which pages ship JavaScript is as under `borgo start`: [what reaches the browser](client-navigation.md).
 
 ## Caching
 
@@ -1050,7 +1052,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_MAX_BODY` | `33554432` (32 MB) | most either half will read of a request body, in bytes, counted as it arrives; `0` means no limit |
 | `BORGO_RENDER_TIMEOUT` | `30s` | how long the front waits for the render service's response headers before answering `504`. The body is then unbounded, so streaming renders and websockets are not cut |
 | `BORGO_WS_ALLOW_NO_ORIGIN` | unset | `1`/`true` admits websocket clients that send no `Origin` header. Browsers always send one, so this is for non-browser clients — and it re-admits **every** originless caller with them, which is the whole hole it opens. Read by the Go front since 0.30, with the grammar of every other boolean: anything else refuses the boot |
-| `BUN_CONFIG_MAX_HTTP_REQUESTS` | `16384` under `borgo dev` and `borgo start`; `256` (bun's default) otherwise | render service: how many outbound calls it may have in flight, which in practice means loader and action calls to the api. Event streams and websockets are the front's own inbound sockets and do not draw on it. `borgo dev` sets it, every config borgo generates that *launches* the app sets it (Dockerfile, compose, systemd — not the caddy/nginx proxy configs, which set no environment), and `borgo start` re-execs itself to set it when nothing else did. Read at process start — exporting it afterwards has no effect, which is why the re-exec exists |
+| `BUN_CONFIG_MAX_HTTP_REQUESTS` | `16384` under `borgo dev` and `borgo start`; `256` (bun's default) otherwise | render service: how many outbound calls it may have in flight, which in practice means the calls of components, loaders and actions to the api. Event streams and websockets are the front's own inbound sockets and do not draw on it. `borgo dev` sets it, every config borgo generates that *launches* the app sets it (Dockerfile, compose, systemd — not the caddy/nginx proxy configs, which set no environment), and `borgo start` re-execs itself to set it when nothing else did. Read at process start — exporting it afterwards has no effect, which is why the re-exec exists |
 | `BORGO_READ_HEADER_TIMEOUT` | `5s` | cap on reading request headers (slow-header clients), on the public port and the internal one |
 | `BORGO_IDLE_TIMEOUT` | `2m` | idle keep-alive reclaim (duration string) |
 | `BORGO_READ_TIMEOUT` | `60s` on the public port, `0` for an api alone | how long a request body may go without progress (duration string); each read moves it, so a slow upload that keeps arriving is not cut |
