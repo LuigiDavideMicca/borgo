@@ -159,6 +159,9 @@ const Asks = ({ tell }: any) => { try { useApi(); tell("answered"); } catch (err
   "pages/live.tsx": page("return null;", `import { Live } from "../lib/kept";\nexport const revalidate = 3600;`, "<Live />"),
   // (a context of the app's with no name, as those of borgo's own must not be taken for)
   "pages/live-under.tsx": page("return null;", `import { Live } from "../lib/kept";\nexport const revalidate = 3600;\nconst Nameless = React.createContext(0);`, "<Nameless.Provider value={1}><Live /></Nameless.Provider>"),
+  // the hook in a callback, and a component that runs what others wait for while it is being drawn
+  "pages/hook-called.tsx": page(says(`said = await called(async () => (await useApi()("GET /api/me")).name);`)),
+  "pages/flush-now.tsx": page(`flush(); return <b>flushed</b>;`),
   "pages/stash.tsx": page(`const api = useApi(); held.api = api; return ${ME};`),
   "pages/stash-open.tsx": page(`const api = useApi(); held.api = api; await new Promise<void>((done) => (held.leave = done)); return ${ME};`),
   "pages/stash-now.tsx": page(`held.api = useApi(); return <b>kept</b>;`).replace("const Part = async", "const Part ="),
@@ -236,6 +239,11 @@ describe.skipIf(!canServe)("useApi() asks as the visitor whose page it is", () =
           for (const one of said) expect(one).toMatch(/outside of a server page|in a render the app started itself|cannot be told whose/);
         }
         for (const flushes of ["/flush", "/flush-open"]) for (const said of await crossed("/own-waits", flushes)) expect(said).toMatch(/outside of a server page|in a render the app started itself|cannot be told whose/);
+      });
+      test("the hook in a callback: refused where no component is drawn, and where one is it cannot be told from that one's", async () => {
+        for (const said of await crossed("/hook-called")) expect(said).toContain("called where no component is being drawn");
+        // (written in docs/typed-bridge.md: a hook in a callback is the page's of whoever runs it, for any React context)
+        expect(await crossed("/hook-called", "/flush-now")).toEqual(["ada", "bob"]);
       });
       test("it is the client of the loader: a cookie that one was given is in what the component asks, and goes to the browser", async () => {
         const jar = await get("/jar", ada);
