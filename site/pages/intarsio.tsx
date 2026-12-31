@@ -232,7 +232,7 @@ export default function Intarsio() {
         </div>
         <p>
           The mark is the median of {ENGINE.rounds} rounds, the bar goes from the slowest round to the fastest. One page of our benchmark app,{" "}
-          {ENGINE.connections} connections, {ENGINE.day}, on {ENGINE.machine}. Nothing else was running.
+          {ENGINE.connections} connections, {ENGINE.day}, on {ENGINE.machine}. The laptop was otherwise idle.
         </p>
         <p>
           <b>At half that load the two are level</b>: the median visitor waits {ENGINE.halfLoad.react} ms with <code>react-dom/server</code> and {ENGINE.halfLoad.intarsio} ms with

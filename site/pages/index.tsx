@@ -28,10 +28,10 @@ export const revalidate = 30;
 
 export async function loader({ api }: LoaderContext) {
   const status = await api("GET /api/status");
-  // the newest run of the benchmarks: how the quickest server of a tiny JSON answer stands to borgo
+  // the newest run of the benchmarks: how the quickest framework at a tiny JSON answer stands to borgo
   const json = content.getCollection("bench")[0]?.data.scenarios.find((s) => s.id === "hello-json")?.rows;
   const own = json?.find((r) => r.app === "borgo");
-  const best = json?.[0];
+  const best = json?.find((r) => r.app !== "go-raw");
   return { status, json: own && best && best !== own ? { name: best.label, times: Math.round((best.median / own.median) * 10) / 10 } : null };
 }
 
