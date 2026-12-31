@@ -47,7 +47,7 @@ const version = JSON.parse(
 ).version as string;
 
 const TEMPLATES = [
-  { name: "base", hint: "the tour: loaders, actions, realtime, islands (default)" },
+  { name: "base", hint: "the tour: server components, actions, realtime, one live piece (default)" },
   { name: "minimal", hint: "bare bones: one page, one go route" },
   { name: "full", hint: "auth + crud: sessions, csrf, protected pages, typed ws" },
   { name: "site", hint: "a public website: zero-js cached pages, theme, font, images, cards, feed" },
