@@ -14,6 +14,7 @@ import { API_RETRIES } from "./api";
 import { reactContexts } from "./react-contexts";
 import { RequestStore, drawnByReact, lost } from "./request-store";
 import { permissionsOf } from "./given-permissions";
+import { openApi, pageApis } from "./api-context";
 import { withPermissions } from "./permission-context";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
@@ -841,6 +842,7 @@ export async function serve({
       }, islandElement),
     );
   } else registerIslands(islands, islandElement);
+  openApi(React, () => (renderPageStream as unknown as { inClient?: () => boolean }).inClient?.() === true);
   registerCsrf({
     createElement: React.createElement,
     createContext: React.createContext,
@@ -1042,7 +1044,7 @@ export async function serve({
 
   // the browser's cookies go to go, so handlers see the session during ssr
   // and actions; set-cookie headers coming back are forwarded to the browser
-  const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void, told?: (call: string, res: Response) => void) => {
+  const clientFor = (req: Request, onSetCookie?: (cookies: string[]) => void, told?: (call: string, res: Response) => void) => {
     const scope = asker();
     // the copy everybody is served, in an app with live components: go says what its handlers read
     const watched = keeping?.watches && Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
@@ -1077,6 +1079,9 @@ export async function serve({
       return (client as (route: string, options?: object) => Promise<unknown>)(route, options).finally(() => visit.ended());
     }) as typeof client;
   };
+  // ...and the one a page's components ask with, which is its loader's (useApi, api-context.ts)
+  const apis = pageApis(clientFor, second?.thrownAway === true, (line) => console.error(line));
+  const { apiFor } = apis;
   // What a client that hangs up leaves running has a bound (visits.ts), where a
   // front counts the requests and names the client. Not the copy everybody is
   // served, which the front counts to its end
@@ -1119,7 +1124,7 @@ export async function serve({
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
 
-  const runLoader: typeof loaders.runLoader = async (...asked) => ofTheApp(await loaders.runLoader(...asked));
+  const runLoader: typeof loaders.runLoader = async (req, route, params, onSetCookie) => ofTheApp(await loaders.runLoader(req, route, params, apis.loads(req, onSetCookie)));
   const runGuards: typeof loaders.runGuards = async (...asked) => ofTheApp(await loaders.runGuards(...asked));
 
   // defaults and env switches are documented on createSecurity; resolveSwitches
@@ -1191,6 +1196,7 @@ export async function serve({
   const shellOfRequest = (req: Request, site: string) => (devShellsBy && devCaller(req, render) ? devShellsBy.get(site) : undefined) ?? shellsBy.get(site) ?? shell;
   const renderOptions: RenderPageOptions = {
     dev,
+    page: apis,
     shell,
     modulePreloads,
     security,
@@ -1265,6 +1271,7 @@ export async function serve({
         apiDefaults,
         retries: apiRetries,
         apiFor,
+        pageApi: apis.of,
         again: () => second?.thrownAway === true,
         permissionsFor,
         origin: headOrigin,
@@ -1349,7 +1356,7 @@ export async function serve({
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {
-            element = withPermissions(element, permissionsFor(req));
+            element = apis.around(withPermissions(element, permissionsFor(req)), req);
             let layers: Record<string, unknown> | undefined = islandLayers;
             let handBack: ((why: string) => ReactBoundaries) | undefined;
             let unsaid: ((into: BoundaryRecord[]) => ReturnType<typeof boundaryLayers>) | undefined;
@@ -1457,7 +1464,8 @@ export async function serve({
         React,
         engine: (renderPageStream as unknown as { loaded: () => Promise<unknown> }).loaded,
         runLoader,
-        permitted: (req, element) => withPermissions(element, permissionsFor(req)),
+        permitted: (req, element) => apis.around(withPermissions(element, permissionsFor(req)), req),
+        page: apis,
         ...(keeping ? { keeping } : {}),
         ...(answerIslands ? { adapterIslands: answerIslands } : {}),
         parts: (req, route, props, params, status, held) => pageParts(req, route, params, status, props, renderOptions, held),
@@ -1892,7 +1900,8 @@ export async function serve({
     const table = await boundaryPages.get(route.file)?.table();
     keeping.page(route, table);
     // (with what usePermissions() reads, as around a page)
-    const part: typeof keeping.part = (one, n, around, nonce, lines) => keeping!.part(one, n, (element) => withPermissions(around(element), permissionsFor(req)), nonce, lines);
+    let left = ask.parts.length;
+    const part: typeof keeping.part = (one, n, around, nonce, lines) => keeping!.part(one, n, (element) => withPermissions(around(element), permissionsFor(req)), nonce, lines).finally(() => --left || apis.over(req));
     if (ask.page.lines) return navigation ? withCookies(navigation.parts(req, route, params, ask, part), cookies) : notThisBuild();
     const nav = navigation && entriesStay(routeScripts(route), clientEntries) ? { nav: () => navigation.forTab(req, route), ...(navigation.runtime ? { navEntry: `${switches.assetOrigin}/assets/${navigation.runtime}` } : {}) } : {};
     const options = { ...renderOptions, ...nav, redactText: (text: string) => redactLocalPathText(text, pathNeedles, rendered(route.file)) };
@@ -2144,6 +2153,7 @@ export async function serve({
       // borgo wrote on it (the 403 above, the 502, the 504), which went out bare.
       // asked before dropBody, which builds a new response for a HEAD
       response = dropBody(response);
+      if (req.method === "HEAD") apis.over(req);
       if (dev) logRequest(req, url.pathname, response.status, performance.now() - t0);
       // the front reloads the policy table when this changes
       if (render) response.headers.set(BOOT_HEADER, String(bootStamp));

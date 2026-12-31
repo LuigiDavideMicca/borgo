@@ -18,6 +18,7 @@ import { overKey, readNavigation, type NavigationRecord } from "./navigation-bui
 import type { DrawnPart, LiveAsk, LivePart, PartLines } from "./live-server";
 import { goAnswer, loadAnswer, navigationAnswer, navigationPart, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
 import { jsonLdTexts, NOT_FOUND_HEADER, safeHeadAttrs, safeHeadLink, slotProps, splitLayoutData, type Head, type Intercept, type Route, type RouteParamValues } from "./router";
+import { apiContexts } from "./api-context";
 import { permissionsContext } from "./permission-context";
 import { errorStatus } from "./undecided";
 import { fulfilledNow, LIVE_HEADER, partsAnswer, SHARED_RENDER_HEADER, withCookies, type RunLoaderFn } from "./util";
@@ -29,7 +30,7 @@ import { RENDER_ERRORED_HEADER } from "./isr";
 // bundle too)
 export const borgoContexts = (): ReadonlySet<unknown> => {
   const { react: _, ...contexts } = csrfRuntime() ?? { react: null };
-  return new Set([...Object.values(contexts), pageFrames(), permissionsContext()].filter(Boolean));
+  return new Set([...Object.values(contexts), pageFrames(), permissionsContext(), ...apiContexts()].filter(Boolean));
 };
 
 export const NAV_HEADER = "X-Borgo-Nav";
@@ -76,6 +77,8 @@ export type NavigationDeps = {
   adapterIslands?: () => import("./adapter-server").AnswerIslands;
   // what usePermissions() reads, around a page
   permitted?: (req: Request, element: import("react").ReactNode) => import("react").ReactNode;
+  // as a document's (util.ts, RenderPageOptions)
+  page?: { left(req: Request): void; over(req: Request): void };
   // borgo-framework/keep, in an app that has it: whose the render is, and what the front is told of a shared one
   keeping?: { page(route: Route, client?: { has(type: object): boolean }): unknown; seal(headers: Headers): void; readonly watches: boolean; frame(lines: string, guarded: boolean, are: true): { head: string; html: string } | null };
   // the tree around a page alone (util.ts, pageAround), and whether a shared render left the word of its guards to the front
@@ -252,16 +255,20 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
       },
     });
     // whoever asked has gone: nothing more of it is drawn
-    const gone = () => void lines.return!();
+    const gone = () => (deps.page?.over(req), void lines.return!());
     if (req.signal.aborted) gone();
     else req.signal.addEventListener("abort", gone, { once: true });
     const first = (await lines.next()).value as string | undefined;
     if (first === undefined) throw new Error("the visitor left before the page was drawn");
     // the page itself threw: an error like a document's, with its status, its line in the log and its report
-    if (facts.thrown) throw facts.thrown.error;
+    if (facts.thrown) {
+      deps.page?.over(req);
+      throw facts.thrown.error;
+    }
     const gzip = !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
     const coded: Record<string, string> = { ...(gzip ? { "Content-Encoding": "gzip" } : {}), ...(components?.code[0] && !/^\["load"/m.test(first) ? { "X-Borgo-Code": components.code[0][1] } : {}) };
     const whole = (all: string, more: Record<string, string> = {}) => {
+      deps.page?.over(req);
       const bytes = encoder.encode(all);
       const sent = gzip ? Bun.gzipSync(bytes) : bytes;
       return withCookies(send(req, sent, status, { ...coded, ...more, "Content-Length": String(sent.byteLength) }), set);
@@ -288,12 +295,14 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
       async pull(c) {
         const got = await (ahead ?? lines.next());
         ahead = null;
-        if (got.done) c.close();
+        if (got.done) deps.page?.over(req), c.close();
         else c.enqueue(encoder.encode(redact(got.value)));
       },
       cancel: gone,
     });
-    return withCookies(send(req, gzip ? gzipStream(body) : body, status, coded), set);
+    const answer = withCookies(send(req, gzip ? gzipStream(body) : body, status, coded), set);
+    deps.page?.left(req);
+    return answer;
   }
 
   // The live parts of a kept answer, for the visitor who asks: its guards let them in (server.ts, answerParts)

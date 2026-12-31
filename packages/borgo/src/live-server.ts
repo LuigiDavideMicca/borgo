@@ -9,6 +9,7 @@ import type { KeptIslands } from "./island-server";
 import type { Live } from "./keep";
 import { decodeProps, encodeProps, KeepRefusal } from "./keep-key";
 import { OnlyIfDrawn } from "./only-if-drawn";
+import { apiContexts } from "./api-context";
 import { permissionsContext } from "./permission-context";
 import { isUndecided } from "./undecided";
 
@@ -55,7 +56,7 @@ export function readLiveAsk(text: string): (LiveAsk & { build: string }) | null 
 // the contexts borgo itself provides on every page: a part is given its own of each
 export function borgosContexts(): Set<unknown> {
   const { react: _, ...contexts } = csrfRuntime() ?? { react: null };
-  return new Set<unknown>([...Object.values(contexts), permissionsContext()]);
+  return new Set<unknown>([...Object.values(contexts), permissionsContext(), ...apiContexts()]);
 }
 const contextName = (context: object): string => String((context as Partial<Context<unknown>>).displayName ?? "");
 

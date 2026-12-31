@@ -1526,6 +1526,8 @@ const i18nScript = (language: I18nPayload, nonceAttr: string) =>
 
 export type RenderPageOptions = {
   dev: boolean;
+  // told when the headers of a page have left, and when it is drawn to its end (api-context.ts)
+  page?: { left(req: Request): void; over(req: Request): void };
   // BORGO_ENGINE=2, a page that says hydrate = false: the "use client" boundaries the renderer wrote into the
   // body, asked for once the body is rendered - what the page's script carries, and the entry that hydrates them
   // (server.ts). Absent, or null for a page that drew none: the document ends as it always did
@@ -1857,6 +1859,9 @@ export async function renderPage(
     onError(error) {
       onError(error);
     },
+  }).catch((error) => {
+    options.page?.over(req);
+    throw error;
   });
 
   // filled before anything rendered joins the shell: a slot in rendered
@@ -1901,6 +1906,7 @@ export async function renderPage(
   // a client navigation to a page under another one is the browser's
   const policy = pageCsp.key ? `;window.__BORGO_CSP__=${scriptJson(pageCsp.key)}` : "";
   const end = (): string => {
+    options.page?.over(req);
     if (route.module.hydrate === false) {
       // no props and no client script; islands get their own entry, and a
       // page that rendered none ships no javascript at all
@@ -1960,6 +1966,7 @@ export async function renderPage(
     if (policy) headers.set("Content-Security-Policy", policy);
   } else if (nonce) headers.set("Content-Security-Policy", security!.cspFor(nonce));
   for (const c of apiCookies) headers.append("Set-Cookie", c);
+  options.page?.left(req);
   // gzip only, brotli is too slow for dynamic responses
   const gzip = !dev && !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
   if (gzip) headers.set("Content-Encoding", "gzip");

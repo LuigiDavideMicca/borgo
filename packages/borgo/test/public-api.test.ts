@@ -55,6 +55,8 @@ const ROOT_VALUES = [
   "revalidate",
   "subscribe",
   // 1.3: what a time in the visitor's zone waits for (piazza's F27)
+  // for a component of a server page: an app writes it by hand
+  "useApi",
   "useHydrated",
   // 1.3: a site in more than one language - i18n.ts, and a language switcher
   "defineI18n",

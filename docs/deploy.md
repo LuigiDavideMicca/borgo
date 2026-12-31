@@ -525,7 +525,7 @@ What stays with the proxy: TLS and the http to https redirect - borgo is told th
 
 ## Static export
 
-`borgo export` prerenders every statically exportable page into `dist/site/`: plain HTML next to the built assets, precompressed siblings included. Pages without a loader export as-is; a page with a loader opts in with `export const prerender = true` — its loader runs once, at export time, against a temporary api process, so exporting needs the Go toolchain just like `borgo build` (borgogen runs, a scratch api binary is compiled and booted on an ephemeral port). Dynamic routes list their param sets:
+`borgo export` prerenders every statically exportable page into `dist/site/`: plain HTML next to the built assets, precompressed siblings included. Pages without a loader export as-is; a page with a loader opts in with `export const prerender = true` — its loader runs once, at export time, against a temporary api process, so exporting needs the Go toolchain just like `borgo build` (borgogen runs, a scratch api binary is compiled and booted on an ephemeral port). A page whose component asks the api with [`useApi()`](typed-bridge.md#in-a-server-component) opts in the same way, and is left out, by name, when it does not. Dynamic routes list their param sets:
 
 ```tsx
 import type { PrerenderContext } from "borgo-framework";

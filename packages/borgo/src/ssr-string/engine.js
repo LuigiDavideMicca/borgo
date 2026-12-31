@@ -3013,6 +3013,8 @@ function flushLate(r) {
 // (An answer to a navigation says the scope too: the browser makes the island's root under it, and the ids of a root of
 // another bundle's React start where these do)
 function scoping() { return req !== null && (req.plain || req.wire !== null) && layer === 1; }
+// whether what is being rendered is a client component's, or an island's, which the browser draws too (api-context.ts)
+function inClient() { return req !== null && layer === 2; }
 function withState(r, fn) {
   if (als && als.ambient() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours
@@ -3475,5 +3477,5 @@ function internalsShapeOk() {
 
 // what the renderer keeps between requests, for the tests that hold it bounded
 const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, Left, ServerRegion, ClientBound, Placed, scoping, renderToHtml, wireWord, around, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, Left, ServerRegion, ClientBound, Placed, scoping, inClient, renderToHtml, wireWord, around, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
 }
