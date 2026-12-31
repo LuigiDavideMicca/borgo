@@ -557,7 +557,18 @@ export const unread = (data: unknown, depth = 0, seen = { left: 10_000 }): void 
 };
 
 const withOwn = <T extends object>(ctx: T, change: Partial<T>): T =>
-  Object.defineProperties(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), Object.getOwnPropertyDescriptors(change)) as T;
+  Object.defineProperties(copyOf(ctx), Object.getOwnPropertyDescriptors(change)) as T;
+
+// The contexts whose fields are all plain values: what the server makes for a
+// visitor's own request (plainContext), and the copies of one. Never one an app
+// or a test wrote, nor that of a shared copy, whose fields say when they are read
+const plain = /* @__PURE__ */ new WeakSet<object>();
+export const plainContext = <T extends object>(ctx: T): T => (plain.add(ctx), ctx);
+
+// Copied by descriptor, not spread: a spread reads every getter, and reading
+// country on a shared render is what warns. Where there is none a spread is the
+// same copy, and this runs twice for every page there is
+const copyOf = <T extends object>(ctx: T): T => (plain.has(ctx) ? plainContext({ ...ctx }) : (Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as T));
 
 // A module's guard and loader as one guard: the guard, then the loader told
 // what the guard handed down; a Response from either is the answer, and what
@@ -569,6 +580,8 @@ function gateOf(
   const { guard, loader } = module;
   if ((guard === undefined || guard === null) && !loader) return undefined;
   return async (ctx) => {
+    // (an app's guard has it before it is copied, and may give it a getter)
+    plain.delete(ctx);
     let said: unknown;
     if (guard !== undefined && guard !== null) {
       if (typeof guard !== "function") throw new Error(`the guard export of pages/${file}, or of a layout above it, must be a function [BORGO_E4008]`);
@@ -618,10 +631,9 @@ function ownProps(loaded: Loaded | null | undefined): Loaded {
 }
 
 // each loader its own context: what one does to params is not what the
-// next one reads. Copied by descriptor, not spread: a spread reads every
-// getter, and reading country on a shared render is what warns
+// next one reads
 const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => {
-  const own = Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as LoaderContext<RouteParamValues>;
+  const own = copyOf(ctx);
   own.params = Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
   return own;
 };
@@ -688,7 +700,7 @@ async function passGuards(route: Route, ctx: LoaderContext<RouteParamValues>): P
   // cast, here and below: an app that names its keys in GuardData makes {} no GuardData
   let handed = Object.freeze({ ...(ctx.guarded ?? {}) }) as GuardData;
   const withHanded = () => {
-    const own = Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as LoaderContext<RouteParamValues>;
+    const own = copyOf(ctx);
     own.guarded = handed;
     return own;
   };
@@ -909,6 +921,8 @@ export type Route = {
 const UNRESERVED = /[A-Za-z0-9\-._~]/;
 const HEX = /[0-9a-fA-F]/;
 export function canonicalPath(pathname: string): string {
+  // nearly every address is in its one spelling already
+  if (!/%|\/\/|.\/$/s.test(pathname)) return pathname;
   let out = "";
   for (let i = 0; i < pathname.length; i++) {
     const c = pathname[i]!;

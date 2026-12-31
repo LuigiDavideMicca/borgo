@@ -8,7 +8,7 @@ import { BuildingOf, HOUSES, LastHill, LIVE, Plan, Scene } from "@/components/Sc
 import { Snippet } from "@/components/Snippet";
 import { Team } from "@/components/Team";
 import { PLACES } from "@/components/walls";
-import { EMPTY_PAGE_SLOWER, ENGINE, homeOf, HOMES, HOMES_DAY } from "@/lib/figures";
+import { ENGINE, homeOf, HOMES, HOMES_DAY, SLOWER_WITH_REACT } from "@/lib/figures";
 import { version } from "@/lib/version";
 import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SPONSOR, doc, seo } from "@/lib/site";
 
@@ -28,11 +28,11 @@ export const revalidate = 30;
 
 export async function loader({ api }: LoaderContext) {
   const status = await api("GET /api/status");
-  // the newest run of the benchmarks: how the quickest server of a static file stands to borgo
-  const files = content.getCollection("bench")[0]?.data.scenarios.find((s) => s.id === "static-asset")?.rows;
-  const own = files?.find((r) => r.app === "borgo");
-  const best = files?.[0];
-  return { status, files: own && best && best !== own ? { name: best.label, times: Math.round((best.median / own.median) * 10) / 10 } : null };
+  // the newest run of the benchmarks: how the quickest server of a tiny JSON answer stands to borgo
+  const json = content.getCollection("bench")[0]?.data.scenarios.find((s) => s.id === "hello-json")?.rows;
+  const own = json?.find((r) => r.app === "borgo");
+  const best = json?.[0];
+  return { status, json: own && best && best !== own ? { name: best.label, times: Math.round((best.median / own.median) * 10) / 10 } : null };
 }
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
@@ -112,7 +112,7 @@ const NOT: Array<[need: string, say: ReactNode]> = [
   ["You want users and roles decided for you.", "Cookies, hashing, sign-in and CSRF are provided. The user store, and who may do what, stay in your hands."],
 ];
 
-export default function Home({ status, files }: Props) {
+export default function Home({ status, json }: Props) {
   return (
     <main className="home">
       <section className="hero" aria-labelledby="home-h">
@@ -319,7 +319,7 @@ export default function Home({ status, files }: Props) {
           </ul>
           <p>
             One page of our benchmark app with {ENGINE.connections} connections pushing. The median visitor waits {ENGINE.wait.intarsio.toFixed(1)} ms instead of{" "}
-            {ENGINE.wait.react}. Medians of {ENGINE.rounds} rounds, on one laptop that was busy with other work. <a href={doc("performance", "the-page-renderer")}>The ranges, and the rows where the two are level</a>
+            {ENGINE.wait.react}. Medians of {ENGINE.rounds} rounds, on one idle laptop. <a href={doc("performance", "the-page-renderer")}>The ranges, and 1.7 beside them</a>
           </p>
         </div>
         <div className="weights">
@@ -347,13 +347,13 @@ export default function Home({ status, files }: Props) {
         <div className="slower">
           <h3>Where borgo is slower, or heavier</h3>
           <ul>
-            {files && (
+            {json && (
               <li>
-                <b>Static files.</b> {files.name} serves {files.times} times as many a second in <a href={href("/benchmarks")}>our own runs</a>.
+                <b>Small API answers.</b> {json.name} gives {json.times} times as many a second in <a href={href("/benchmarks")}>our own runs</a>.
               </li>
             )}
             <li>
-              <b>An empty page with one API call.</b> With 8 visitors at once, 2.0 serves about {EMPTY_PAGE_SLOWER}% fewer pages a second than 1.7.
+              <b>2.0 without Intarsio.</b> About {SLOWER_WITH_REACT.page}% fewer pages a second than 1.7, and {SLOWER_WITH_REACT.empty}% fewer when the page has almost nothing in it.
             </li>
             <li>
               <b>Code on the home page.</b> About {OURS.code} kB here once you have scrolled, {homeOf("Astro").load.code} kB at Astro. React is most of it.

@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"net/http"
@@ -77,6 +78,20 @@ type clientCap struct {
 	max  atomic.Int64
 	mu   sync.Mutex
 	held map[string]int64
+	// the requests of a client that wait for a place of its own, in the order
+	// they came (takeWithin); a client nobody waits for is not kept
+	queue map[string]*list.List
+}
+
+// placeAsk is one request for a place of a client: given is closed, under the
+// lock, when the place is its own
+type placeAsk struct {
+	c     *clientCap
+	key   string
+	given chan struct{}
+	at    *list.Element // in the queue; nil once given
+	wake  chan struct{} // told as well, for whoever waits in several queues; may be nil
+	over  bool          // dropped
 }
 
 var clientConnections = func() *clientCap {
@@ -85,7 +100,7 @@ var clientConnections = func() *clientCap {
 }()
 
 func newClientCap(max int64) *clientCap {
-	c := &clientCap{held: map[string]int64{}}
+	c := &clientCap{held: map[string]int64{}, queue: map[string]*list.List{}}
 	c.max.Store(max)
 	return c
 }
@@ -117,40 +132,111 @@ func (c *clientCap) takeKey(key string, max int64) (func(), bool) {
 	}
 	c.held[key]++
 	c.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			c.mu.Lock()
-			if c.held[key]--; c.held[key] <= 0 {
-				delete(c.held, key)
+	return c.givesBack(key), true
+}
+
+// givesBack is what gives one place of a client back, once however often it is
+// called: to the request of that client that has waited longest, and only with
+// none waiting to whoever comes next.
+func (c *clientCap) givesBack(key string) func() {
+	return sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if waiting := c.queue[key]; waiting != nil && c.held[key] <= c.max.Load() {
+			next := waiting.Front().Value.(*placeAsk)
+			next.unqueue()
+			close(next.given) // the place changes hands: held stays as it is
+			select {
+			case next.wake <- struct{}{}:
+			default:
 			}
-			c.mu.Unlock()
-		})
-	}, true
+			return
+		}
+		if c.held[key]--; c.held[key] <= 0 {
+			delete(c.held, key)
+		}
+	})
+}
+
+// ask is take for whoever can wait: the place at once, or a turn in the
+// client's queue. Whoever asks says in the end that it is done with it: with
+// drop, or, once given, with what givesBack returns.
+//
+// In the order they came. A request that only looked again from time to time
+// found its place taken by one that had just arrived, and with more of them at
+// once than the share some never got one: one address with 64 pages in flight
+// had a few in ten thousand answered 503, and others wait most of a second
+// where the median was four milliseconds.
+func (c *clientCap) ask(key string, wake chan struct{}) *placeAsk {
+	a := &placeAsk{c: c, key: key, wake: wake, given: make(chan struct{})}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if max := c.max.Load(); max <= 0 || c.held[key] < max {
+		c.held[key]++
+		close(a.given)
+		return a
+	}
+	if c.queue[key] == nil {
+		c.queue[key] = list.New()
+	}
+	a.at = c.queue[key].PushBack(a)
+	return a
+}
+
+// unqueue takes it out of the queue; the lock is held
+func (a *placeAsk) unqueue() {
+	waiting := a.c.queue[a.key]
+	waiting.Remove(a.at)
+	a.at = nil
+	if waiting.Len() == 0 {
+		delete(a.c.queue, a.key)
+	}
+}
+
+// has says whether the place is its own by now
+func (a *placeAsk) has() bool {
+	select {
+	case <-a.given:
+		return true
+	default:
+		return false
+	}
+}
+
+// drop gives up the turn, or gives back the place that came with it
+func (a *placeAsk) drop() {
+	a.c.mu.Lock()
+	over, waiting := a.over, a.at != nil
+	a.over = true
+	if waiting {
+		a.unqueue()
+	}
+	a.c.mu.Unlock()
+	if !over && !waiting {
+		a.c.givesBack(a.key)()
+	}
 }
 
 // takeWithin is take for a client worth waiting for: another of its requests
 // may end within the time given. False past it, or once the request ended.
 func (c *clientCap) takeWithin(r *http.Request, wait time.Duration) (func(), bool) {
-	if release, ok := c.take(r); ok {
-		return release, true
+	if c.max.Load() <= 0 {
+		return func() {}, true
+	}
+	a := c.ask(ByClient(r), nil)
+	if a.has() {
+		return c.givesBack(a.key), true
 	}
 	over := time.NewTimer(wait)
 	defer over.Stop()
-	again := time.NewTicker(20 * time.Millisecond)
-	defer again.Stop()
-	for {
-		select {
-		case <-again.C:
-			if release, ok := c.take(r); ok {
-				return release, true
-			}
-		case <-over.C:
-			return nil, false
-		case <-r.Context().Done():
-			return nil, false
-		}
+	select {
+	case <-a.given:
+		return c.givesBack(a.key), true
+	case <-over.C:
+	case <-r.Context().Done():
 	}
+	a.drop()
+	return nil, false
 }
 
 // refuse answers 429: it is this client's own count, and its own to lower

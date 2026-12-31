@@ -33,8 +33,9 @@ const WEIGHTS: Record<string, { now: Weight; then: Weight }> = {
   // 1.7.0: 74948; 2.0 before what an app does not use was taken out: 75807
   // (with an island that is live: the loader, what import() is made of, the islands' own file, React - each linked in the
   // document. The 585 B are what it costs that a page like the next one downloads no React; 58 of them are what is said, once,
-  // when React does not come, and 20 that it is asked for again for an island that came near meanwhile)
-  island: { now: { gzip: 75533, files: 4 }, then: { gzip: 74948 + 590, files: 2 + SPLIT + 1 } },
+  // when React does not come, and 20 that it is asked for again for an island that came near meanwhile. 10 more
+  // are the check that a table of islands written for two keys at once is nobody's)
+  island: { now: { gzip: 75543, files: 4 }, then: { gzip: 74948 + 600, files: 2 + SPLIT + 1 } },
   // with visible islands alone, before one is near: React was downloaded here too
   waiting: { now: { gzip: 1757, files: 2 }, then: { gzip: 74948, files: 2 } },
 };

@@ -1805,33 +1805,55 @@ func (i *isr) renderFor(key string, meta *flightMeta, background bool, anon *htt
 	if i.share == nil {
 		return i.render(anon)
 	}
-	take := func(late bool) (release func(), over bool) {
+	// a turn in the queue of every client that waits, those that join meanwhile
+	// too; the first to come is used, and the others are given up
+	asked := map[string]*placeAsk{}
+	wake := make(chan struct{}, 1)
+	defer func() {
+		for _, a := range asked {
+			a.drop()
+		}
+	}()
+	take := func(late bool) (placed, over bool) {
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		for client := range meta.clients {
-			if release, ok := i.share.takeKey(client, i.share.max.Load()); ok {
+			if asked[client] == nil {
+				asked[client] = i.share.ask(client, wake)
+			}
+			if asked[client].has() {
 				meta.placed, meta.clients = true, nil
-				return release, false
+				for other, a := range asked {
+					if other != client {
+						a.drop()
+						delete(asked, other)
+					}
+				}
+				return true, false
 			}
 		}
 		if !late && (background || meta.waiting > 0) {
-			return nil, false
+			return false, false
 		}
 		// given up, and from this moment nobody joins it: whoever asks next has
 		// room of their own, or not, and is not told of the lack of it of these
 		if i.inflight[key] == meta {
 			delete(i.inflight, key)
 		}
-		return nil, true
+		return false, true
 	}
-	for began := time.Now(); ; time.Sleep(shareLook) {
-		release, over := take(time.Since(began) >= shareWait)
-		if release != nil {
-			defer release()
-			return i.render(anon)
+	for began := time.Now(); ; {
+		placed, over := take(time.Since(began) >= shareWait)
+		if placed {
+			return i.render(anon) // its place goes back with asked, above
 		}
 		if over {
 			return 0, nil, "", errRendersBusy
+		}
+		// (woken by the place itself: it is taken from then on, and stands idle until the copy is drawn)
+		select {
+		case <-wake:
+		case <-time.After(shareLook):
 		}
 	}
 }

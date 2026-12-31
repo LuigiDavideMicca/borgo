@@ -7,7 +7,7 @@ import { Corner, Everybody } from "@/components/Kept";
 import { Workshop } from "@/components/Pictures";
 import { Grain, LastHill } from "@/components/Scene";
 import { Snippet } from "@/components/Snippet";
-import { EMPTY_PAGE_SLOWER, ENGINE, PACKAGE } from "@/lib/figures";
+import { EMPTY_SLOWER_WITH_INTARSIO, ENGINE, FASTER_WITH_INTARSIO, PACKAGE, SLOWER_WITH_REACT } from "@/lib/figures";
 import { AUTHOR, AUTHOR_SITE, ISSUES, doc, seo } from "@/lib/site";
 
 const WORDS = "What borgo 2.0 adds, on a page where most of it can be tried: Intarsio, kept pages with a live corner, changes that show at once, a line that loses nothing.";
@@ -144,7 +144,7 @@ export default function NewIn2({ made }: Props) {
           </div>
           </dl>
           <figcaption>
-            One page of our benchmark app, {ENGINE.connections} connections pushing, medians of {ENGINE.rounds} rounds on one busy laptop, {ENGINE.day}.{" "}
+            One page of our benchmark app, {ENGINE.connections} connections pushing, medians of {ENGINE.rounds} rounds on one idle laptop, {ENGINE.day}.{" "}
             <a href={doc("performance", "the-page-renderer")}>Ranges and other loads</a>
           </figcaption>
         </figure>
@@ -344,7 +344,8 @@ export default function NewIn2({ made }: Props) {
             <b>One version of React.</b> Intarsio is checked against 19.3.1. On another, pages go back to <code>react-dom/server</code> until a release names it.
           </li>
           <li>
-            <b>One case got slower.</b> On an empty page with one API call and 8 visitors at once, 2.0 serves about {EMPTY_PAGE_SLOWER}% fewer pages a second.
+            <b>Without Intarsio, 2.0 is slower than 1.7.</b> About {SLOWER_WITH_REACT.page}% fewer pages a second, and {SLOWER_WITH_REACT.empty}% fewer when the page has almost nothing in it: it checks more on every request.
+            With Intarsio a normal page is {FASTER_WITH_INTARSIO}% faster than in 1.7, and an almost empty one {EMPTY_SLOWER_WITH_INTARSIO}% slower.
           </li>
           <li>
             <b>A bigger package.</b> {PACKAGE.now} MB on npm instead of {PACKAGE.before}, and a parser of about {PACKAGE.parser} MB beside it. Neither is sent to the browser.

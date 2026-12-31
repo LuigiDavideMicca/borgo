@@ -6,7 +6,8 @@ import { join } from "node:path";
 
 // The full and the base template of create-borgo, scaffolded, built and started: what whoever does not see the page
 // hears of a form that was refused, where the keyboard is after it, and that a value published by Go is shown as it is.
-// In the project of site-template.e2e.ts, on ports of its own.
+// In the project of site-template.e2e.ts, on ports of its own. `full` and `base` are the apps of who answers no to
+// `use intarsio`; the other two are what create-borgo suggests.
 
 const repo = process.cwd();
 let work = "";
@@ -25,9 +26,10 @@ test.beforeAll(async () => {
   work = mkdtempSync(join(tmpdir(), "borgo-forms-e2e-"));
   run(["bun", "pm", "pack", "--destination", work], join(repo, "packages", "borgo"));
   const tgz = readdirSync(work).find((f) => f.endsWith(".tgz"))!;
-  for (const [template, port] of [["full", 3480], ["base", 3483]] as const) {
-    run(["bun", join(repo, "packages", "create-borgo", "src", "cli.ts"), template, "--template", template, "--no-git", "--no-install"], work);
-    const app = join(work, template);
+  for (const [name, port] of [["full", 3480], ["base", 3535], ["full-intarsio", 3476], ["base-intarsio", 3483]] as const) {
+    const [template, intarsio] = name.split("-");
+    run(["bun", join(repo, "packages", "create-borgo", "src", "cli.ts"), name, "--template", template!, intarsio ? "--intarsio" : "--no-intarsio", "--no-git", "--no-install"], work);
+    const app = join(work, name);
     appendFileSync(join(app, "go.mod"), `\nreplace github.com/LuigiDavideMicca/borgo/v2 => ${repo.replaceAll("\\", "/")}\n`);
     const pkgPath = join(app, "package.json");
     const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
@@ -36,8 +38,8 @@ test.beforeAll(async () => {
     run(["bun", "install"], app);
     run(["go", "mod", "tidy"], app);
     run(["bun", "run", "build"], app);
-    const log = openSync(join(work, `${template}.log`), "a");
-    bases[template] = `http://127.0.0.1:${port}`;
+    const log = openSync(join(work, `${name}.log`), "a");
+    bases[name] = `http://127.0.0.1:${port}`;
     servers.push(
       spawn("bun", ["run", "start"], {
         cwd: app,
@@ -48,8 +50,8 @@ test.beforeAll(async () => {
       }),
     );
     const deadline = Date.now() + 120_000;
-    while (!(await fetch(`${bases[template]}/readyz`).then((r) => r.ok, () => false))) {
-      if (Date.now() > deadline) throw new Error(`the ${template} template never became ready:\n${readFileSync(join(work, `${template}.log`), "utf8")}`);
+    while (!(await fetch(`${bases[name]}/readyz`).then((r) => r.ok, () => false))) {
+      if (Date.now() > deadline) throw new Error(`the app ${name} never became ready:\n${readFileSync(join(work, `${name}.log`), "utf8")}`);
       await new Promise((r) => setTimeout(r, 500));
     }
   }
@@ -65,13 +67,13 @@ test.afterAll(async () => {
   if (work) rmSync(work, { recursive: true, force: true, maxRetries: 5 });
 });
 
-for (const javaScriptEnabled of [true, false]) {
-  test.describe(javaScriptEnabled ? "enhanced" : "with no javascript", () => {
+for (const [app, javaScriptEnabled] of [["full", true], ["full", false], ["full-intarsio", true], ["full-intarsio", false]] as const) {
+  test.describe(`${app}, ${javaScriptEnabled ? "enhanced" : "with no javascript"}`, () => {
     test.use({ javaScriptEnabled });
     test("a refused form is an alert, and the keyboard is brought to it, each time", async ({ page }) => {
       for (const [path, button, words] of [["/login", "Log in", "wrong username or password"], ["/register", "Create account", "username and password required"], ["/", "Add", "give the note a title"]] as const) {
         // (the bundle has run)
-        await page.goto(bases.full + path, { waitUntil: "networkidle" }).catch(() => {});
+        await page.goto(bases[app] + path, { waitUntil: "networkidle" }).catch(() => {});
         const send = page.locator("main").getByRole("button", { name: button });
         for (let time = 0; time < 2; time++) {
           await send.click();
@@ -169,10 +171,18 @@ test("text is taken from the notes form by its own success alone: not by a note 
   await expect(title).toHaveValue("the next one");
 });
 
-test.describe("an accepted note with no javascript", () => {
-  test.use({ javaScriptEnabled: false });
+for (const [app, javaScriptEnabled] of [["full", false], ["full-intarsio", false], ["full-intarsio", true]] as const) test.describe(`${app}, an accepted note ${javaScriptEnabled ? "of a server page" : "with no javascript"}`, () => {
+  test.use({ javaScriptEnabled });
   test("is a redirect: the form is empty, and a reload adds nothing", async ({ page }) => {
-    await page.goto(`${bases.full}/`);
+    await page.goto(`${bases[app]}/`);
+    // refused first: what was typed is still there
+    const details = page.getByRole("textbox", { name: "Details" });
+    if (app === "full-intarsio") {
+      await details.fill("kept");
+      await page.getByRole("button", { name: "Add" }).click();
+      await expect(page.getByRole("alert")).toHaveText("give the note a title");
+      await expect(details).toHaveValue("kept");
+    }
     await page.getByRole("textbox", { name: "Title" }).fill("plain");
     await page.getByRole("button", { name: "Add" }).click();
     const plain = page.locator(".notes li span", { hasText: "plain" });
@@ -180,13 +190,19 @@ test.describe("an accepted note with no javascript", () => {
     await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("");
     await page.reload();
     await expect(plain).toHaveCount(1);
+    await expect(details).toHaveValue("");
+    // (the other page takes a note away with its code)
+    if (app === "full-intarsio") {
+      await page.getByRole("button", { name: "Remove plain" }).click();
+      await expect(plain).toHaveCount(0);
+    }
   });
 });
 
-test("the base template shows what Go publishes as it was written, and its greeting is read out", async ({ page }) => {
-  await page.goto(`${bases.base}/live`);
+for (const app of ["base", "base-intarsio"]) test(`the ${app} app shows what Go publishes as it was written, and its greeting is read out`, async ({ page }) => {
+  await page.goto(`${bases[app]}/live`);
   await expect(page.locator(".hint")).toHaveText(/^Go api up for (\d+m)?\d+s$/);
-  await page.goto(`${bases.base}/hello/you`);
+  await page.goto(`${bases[app]}/hello/you`);
   await page.getByRole("textbox", { name: "Your name" }).fill("Ada");
   await page.getByRole("button", { name: "Greet" }).click();
   await expect(page.getByRole("status")).toContainText("Ada");

@@ -219,24 +219,24 @@ export default function Intarsio() {
         <div>
           <h3>Pages in a second, more is better</h3>
           <ul className="ranges">
-            <Row own name="Intarsio" median={ENGINE.pages.intarsio} range={ENGINE.pages.intarsioRange} end={5600} />
-            <Row name="react-dom/server" median={ENGINE.pages.react} range={ENGINE.pages.reactRange} end={5600} />
+            <Row own name="Intarsio" median={ENGINE.pages.intarsio} range={ENGINE.pages.intarsioRange} end={9000} />
+            <Row name="react-dom/server" median={ENGINE.pages.react} range={ENGINE.pages.reactRange} end={9000} />
           </ul>
         </div>
         <div>
           <h3>Median wait in milliseconds, less is better</h3>
           <ul className="ranges">
-            <Row own name="Intarsio" median={ENGINE.wait.intarsio} range={ENGINE.wait.intarsioRange} end={34} />
-            <Row name="react-dom/server" median={ENGINE.wait.react} range={ENGINE.wait.reactRange} end={34} />
+            <Row own name="Intarsio" median={ENGINE.wait.intarsio} range={ENGINE.wait.intarsioRange} end={12} />
+            <Row name="react-dom/server" median={ENGINE.wait.react} range={ENGINE.wait.reactRange} end={12} />
           </ul>
         </div>
         <p>
           The mark is the median of {ENGINE.rounds} rounds, the bar goes from the slowest round to the fastest. One page of our benchmark app,{" "}
-          {ENGINE.connections} connections, {ENGINE.day}, on {ENGINE.machine}. The laptop was busy with other work, which is why the bars are long.
+          {ENGINE.connections} connections, {ENGINE.day}, on {ENGINE.machine}. Nothing else was running.
         </p>
         <p>
-          <b>At half that load the two are level</b>: the slowest request in a thousand takes {ENGINE.halfLoad.react.toFixed(1)} ms with one and {ENGINE.halfLoad.intarsio} ms with the
-          other. If your server is mostly idle, or your pages wait for a slow database, you will not feel the engine.{" "}
+          <b>At half that load the two are level</b>: the median visitor waits {ENGINE.halfLoad.react} ms with <code>react-dom/server</code> and {ENGINE.halfLoad.intarsio} ms with
+          Intarsio. If your server is mostly idle, or your pages wait for a slow database, you will not feel the engine.{" "}
           <a href={doc("performance", "the-page-renderer")}>Every load we measured</a>
         </p>
       </section>

@@ -281,7 +281,25 @@ New in 1.7, and one unless `BORGO_RENDER_PROCESSES` says otherwise. On the examp
 
 Since 2.0 `borgo start` can render pages with [borgo's own renderer](architecture.md#the-page-renderer), which is called Intarsio, and with `react-dom/server` only the pages it does not take. It is opt-in: [`borgo build --intarsio`, or one line of `package.json`](intarsio.md#turn-it-on), turns it on, and without it (or with `BORGO_SSR=react`) every page is `react-dom/server`'s, as in 1.x. That stays the default until what the renderer costs a boot and what it does to the slowest requests under load are settled on more than the one machine below. `BORGO_SSR_STATIC=1` adds the static-segment transform, which is not the default; the last paragraphs of this section say why with its numbers.
 
-borgo's rule for the change was that no page gets slower in any measure, so every row below has three columns and their ranges. All of it on one machine, with the load generator beside the server and other work running on it at the time: an 11th Gen Intel Core i7-1165G7 (4 cores, 8 threads), 32 GB, Windows 11 Pro, Bun 1.5.0, React 19.3.1, oha 1.15.0. The page is the bench app's `/page` (`bench/apps/borgo`, a 2.4 kB document: a nav, twenty rows, one hydrated component); the three servers run side by side from one build and take turns, round by round. A figure is the median of 27 rounds — three sessions of nine — with the lowest and the highest round in parentheses. Read the ranges before the medians: on a machine that is doing other things, one round in ten is an outlier for all three.
+What 2.0 costs and gains against 1.7, on the finished 2.0 and an idle laptop, 31 December 2026: one app written the 1.x way, built by 1.7.0 and by 2.0, the servers side by side and taking turns, 15 rounds of six seconds, the median with the lowest and the highest round in parentheses. A second server of 1.7 ran beside the first, and came out within 1% of its pages a second.
+
+| through the front | 1.7 | 2.0, `react-dom/server` | 2.0, Intarsio |
+|---|---|---|---|
+| `/page` (2.5 kB), 64 connections pushing: pages per second | 6,206 (6,000–6,296) | 5,945 (5,864–6,051) | 8,008 (7,870–8,255) |
+| median latency | 10.1 ms (10.0–10.5) | 10.3 ms (10.1–10.5) | 7.8 ms (7.4–7.9) |
+| 99th percentile | 13.5 ms (13.2–16.1) | 15.8 ms (15.4–16.4) | 11.6 ms (11.2–12.0) |
+| 99.9th percentile | 20.8 ms (20.0–22.2) | 18.0 ms (16.9–20.2) | 12.9 ms (12.4–16.3) |
+| `/page`, 3,114 a second offered, half of what 1.7 carries: median | 2.2 ms (2.1–2.3) | 2.3 ms (2.3–2.4) | 2.4 ms (2.3–2.4) |
+| 99th percentile | 6.9 ms (6.5–8.0) | 7.6 ms (7.0–8.5) | 5.8 ms (5.6–6.1) |
+| 99.9th percentile | 11.2 ms (8.0–25.1) | 10.5 ms (8.6–28.5) | 8.7 ms (7.0–16.5) |
+| a page with one api call and nothing else, 8 connections: pages per second | 7,881 (7,669–9,410) | 6,920 (6,602–7,924) | 7,631 (7,412–8,793) |
+| 99th percentile | 2.7 ms (2.4–2.8) | 3.5 ms (3.3–3.7) | 2.7 ms (2.4–2.8) |
+
+- **With Intarsio 2.0 serves 29% more normal pages a second than 1.7**, and the slowest visitors wait less.
+- **Without it, 2.0 is slower than 1.7**: about 4% on a normal page, and 13% on a page with almost nothing in it. That is 7 to 26 millionths of a second a page, the price of the checks 2.0 makes for each request (whose it is, how many a client address may have at once, what a visitor who left still has running). The more a page draws the less it weighs, and a page served from the cache never pays it.
+- **With Intarsio a page with almost nothing in it is about level**, 3% under.
+
+The renderers alone, before the release: when it was chosen, every row was measured three ways, with the transform as the third. All of it on one machine, with the load generator beside the server and other work running on it at the time: an 11th Gen Intel Core i7-1165G7 (4 cores, 8 threads), 32 GB, Windows 11 Pro, Bun 1.5.0, React 19.3.1, oha 1.15.0. The page is the bench app's `/page` (`bench/apps/borgo`, a 2.4 kB document: a nav, twenty rows, one hydrated component); the three servers run side by side from one build and take turns, round by round. A figure is the median of 27 rounds — three sessions of nine — with the lowest and the highest round in parentheses. Read the ranges before the medians: on a machine that is doing other things, one round in ten is an outlier for all three, and all of them are slower than on the idle one above.
 
 | `/page`, through the front | `BORGO_SSR=react` (the default) | `BORGO_SSR=borgo` | with `BORGO_SSR_STATIC=1` |
 |---|---|---|---|
@@ -306,7 +324,7 @@ borgo's rule for the change was that no page gets slower in any measure, so ever
 
 The fixed loads are offered whether or not the last request has come back, and the latencies are counted from the moment a request was due, so a server that falls behind shows it. What the table says:
 
-- **One render thread serves two thirds more pages**, and the median page is back in 12 ms where it took 20 with 64 connections waiting.
+- **On a busy machine one render thread serves two thirds more pages** (on the idle one above, a third more), and the median page is back in 12 ms where it took 20 with 64 connections waiting.
 - **At every load `react-dom/server` can carry, the tail is at or under its own — and at half load that is as far as these numbers go.** In the table the 99th percentile is lower in each of the four rows, by a quarter at low load and by a factor of five where `react-dom/server` is at its limit and this renderer is not yet; the 99.9th is lower in three and level in one (26.1 ms against 26.0, at half load). Because half load is where the two are closest, it was measured twice more, the default against `BORGO_SSR=react` alone, with rounds of eight seconds, while the machine was busier still (its 99th percentiles were five to ten times the table's, for both). Over all five sessions, 45 rounds a cell, `react-dom/server` → the default:
 
   | offered | median | 99th | 99.9th | rounds in which the renderer's 99th was the lower |

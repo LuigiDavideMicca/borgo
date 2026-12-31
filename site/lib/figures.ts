@@ -5,17 +5,17 @@
 
 /** one page of the benchmark app, drawn by react-dom/server and by Intarsio: docs/performance.md, "The page renderer" */
 export const ENGINE = {
-  day: "24 December 2026",
+  day: "31 December 2026",
   connections: 64,
-  rounds: 27,
+  rounds: 15,
   // pages a second, and what the median visitor waits, in milliseconds; the
   // lowest and the highest round beside each
-  pages: { react: 2856, intarsio: 4748, reactRange: [1732, 3255], intarsioRange: [2103, 5314] },
-  wait: { react: 20.5, intarsio: 12.0, reactRange: [19.2, 32.2], intarsioRange: [11.2, 19.4] },
+  pages: { react: 5945, intarsio: 8008, reactRange: [5864, 6051], intarsioRange: [7870, 8255] },
+  wait: { react: 10.3, intarsio: 7.8, reactRange: [10.1, 10.5], intarsioRange: [7.4, 7.9] },
   // the slowest visitor in a hundred, milliseconds
-  p99: { react: 49.8, intarsio: 37.0 },
-  // at half the load react-dom/server can carry, the slowest request in a thousand
-  halfLoad: { react: 26.0, intarsio: 26.1 },
+  p99: { react: 15.8, intarsio: 11.6 },
+  // at half the load, what the median visitor waits
+  halfLoad: { react: 2.3, intarsio: 2.4 },
   machine: "an i7-1165G7 laptop with 32 GB, Windows 11, Bun 1.5.0, React 19.3.1",
 } as const;
 
@@ -38,8 +38,12 @@ export const HOMES: readonly Home[] = [
 ];
 export const homeOf = (name: string): Home => HOMES.find((home) => home.name === name)!;
 
-/** an empty page with one API call, 8 visitors at once: how many fewer pages a second 2.0 serves than 1.7, in percent */
-export const EMPTY_PAGE_SLOWER = 3;
+/** how many fewer pages a second 2.0 serves than 1.7 with react-dom/server, in percent: a normal page, and one with an API call and almost nothing else */
+export const SLOWER_WITH_REACT = { page: 4, empty: 13 } as const;
+/** the same almost empty page, drawn by Intarsio */
+export const EMPTY_SLOWER_WITH_INTARSIO = 3;
+/** how many more normal pages a second than 1.7, drawn by Intarsio, in percent */
+export const FASTER_WITH_INTARSIO = 29;
 
 /** a server page with one small client component, in kB as they are sent (Brotli), 31 December 2026: docs/client-navigation.md, "use client" in a server page */
 export const SENT = {

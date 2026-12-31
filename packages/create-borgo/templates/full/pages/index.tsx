@@ -73,7 +73,7 @@ export default function Home({
         {notes.map((n) => (
           <li key={n.id}>
             <span>{n.title}</span>
-            <button type="button" onClick={() => remove(n.id)}>✕</button>
+            <button type="button" onClick={() => remove(n.id)} aria-label={`Remove ${n.title}`}>✕</button>
           </li>
         ))}
       </ul>

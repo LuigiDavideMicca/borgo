@@ -44,7 +44,8 @@ export function permissionsOf(scope: (asked: string) => PermissionScope): GivenP
       });
     },
   };
-  for (const one of Object.values(given)) Object.assign(one, { toJSON });
+  // (written out: this runs for every page there is, and most never ask)
+  (given.can as { toJSON?: unknown }).toJSON = (given.canEach as { toJSON?: unknown }).toJSON = (given.denied as { toJSON?: unknown }).toJSON = toJSON;
   // (typed by the actions the app declares, where they are written)
   return given as unknown as GivenPermissions;
 }
