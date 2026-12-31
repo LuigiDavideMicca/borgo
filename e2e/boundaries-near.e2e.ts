@@ -64,7 +64,7 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   // without a box: nothing the window could be near to
   "components/Banner.tsx": client('export function Banner() { const [on, set] = useState(false); useEffect(() => set(true), []); return <div id="banner" style={{ display: on ? "block" : "none" }}>banner</div>; }'),
   "components/Styled.tsx": client('export function Styled() { useEffect(() => void (document.title = "styled is here"), []); return <style>{"h1{color:navy}"}</style>; }'),
-  "components/Many.tsx": client('export function Many() { const [all, set] = useState(["a"]); const [n, again] = useState(0); return <><select id="many" multiple value={all} onChange={(e) => set([...e.target.selectedOptions].map((one) => one.value))}><option>a</option><option>b</option><option>c</option></select><button id="more" onClick={() => again(n + 1)}>more {n}</button><u>{all.join()}</u></>; }'),
+  "components/Many.tsx": client('import { useLayoutEffect } from "react";\nexport function Many() { const [all, set] = useState(["a"]); const [n, again] = useState(0); const [m, soon] = useState(0); useLayoutEffect(() => soon(1), []); return <><select id="many" data-n={m} multiple value={all} onChange={(e) => set([...e.target.selectedOptions].map((one) => one.value))}><option>a</option><option>b</option><option>c</option></select><button id="more" onClick={() => again(n + 1)}>more {n}</button><u>{all.join()}</u></>; }'),
   "components/Bare.tsx": client('export function Bare() { useEffect(() => void (document.title = "bare is here"), []); return null; }'),
   "components/Wrong.tsx": client('export function Wrong() { useEffect(() => console.error("wrong once it is live"), []); return <b>wrong</b>; }'),
   "lib/kept.tsx": 'import { keep } from "borgo-framework/keep";\nimport { Count } from "../components/Count";\nexport const Card = keep("card", { revalidate: 3600 }, () => <div className="card"><Count text="card" /></div>);\n',
@@ -183,6 +183,15 @@ const hold = async (page: Page) => {
   await page.route(/\/assets\/b-(?!wait)/, (route) => held.then(() => route.continue().catch(() => {})));
   return () => free();
 };
+
+// React waits for its turn, as in a browser that is busy: what is done meanwhile is done between its download and its start
+const busy = (page: Page) =>
+  page.addInitScript(() => {
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (this: MessagePort, ...said: unknown[]) {
+      setTimeout(() => post.apply(this, said as [unknown]), 300);
+    };
+  });
 
 test.describe("a build", () => {
   let app: App;
@@ -318,6 +327,7 @@ test.describe("a build", () => {
       const letters = "abcdefghijklmnopqrstuvwxyz0123456789";
       for (const wait of [0, 100, 200, 300, 400]) {
         const page = await there.newPage();
+        if (wait > 200) await busy(page);
         await page.route(/\/assets\/b-(?!wait)/, async (route) => (await new Promise((done) => setTimeout(done, 250 + wait)), route.continue()));
         await page.goto(`${bases.intarsio}/slow`);
         await page.locator("#slow").focus();
@@ -368,6 +378,7 @@ test.describe("a build", () => {
   });
 
   test("a letter typed in an island that is live, while the page around it is taken over, is heard once", async ({ page }) => {
+    await busy(page);
     await page.route(/\/assets\/b-slow-/, async (route) => (await new Promise((done) => setTimeout(done, 700)), route.continue()));
     await page.goto(`${bases.intarsio}/slow`);
     await expect.poll(() => isLive(page, "typed")).toBe(true);
