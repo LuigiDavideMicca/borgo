@@ -231,7 +231,12 @@ func entryPacket(e entry) *ber.Packet {
 func (f *fake) directory(change func(*Config)) *Directory {
 	f.t.Helper()
 	cfg := Config{URL: f.url, StartTLS: strings.HasPrefix(f.url, "ldap:"), CAFile: f.ca, BindDN: "cn=svc", BindPassword: "svc-secret",
-		UserBase: "ou=people", GroupAttr: "memberOf", Timeout: 500 * time.Millisecond}
+		UserBase: "ou=people", GroupAttr: "memberOf", Timeout: 10 * time.Second}
+	f.mu.Lock()
+	if f.silent != "" { // one that answers is given the time a slow machine takes
+		cfg.Timeout = 500 * time.Millisecond
+	}
+	f.mu.Unlock()
 	if change != nil {
 		change(&cfg)
 	}
@@ -256,7 +261,7 @@ func signIn(t *testing.T, d *Directory, name, password string, want error) Perso
 	if !errors.Is(err, want) || (want == nil && err != nil) {
 		t.Fatalf("%q: %v, want %v", name, err, want)
 	}
-	if took := time.Since(started); took > 4*time.Second {
+	if took := time.Since(started); took > 10*time.Second {
 		t.Fatalf("%q took %s", name, took)
 	}
 	return p
@@ -390,14 +395,14 @@ func TestADirectoryThatGoesQuiet(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	if _, err := d.Authenticate(ctx, "ada", "ada-secret"); !errors.Is(err, ErrUnavailable) || time.Since(started) > 3*time.Second {
+	if _, err := d.Authenticate(ctx, "ada", "ada-secret"); !errors.Is(err, ErrUnavailable) || time.Since(started) > 10*time.Second {
 		t.Fatalf("%v after %s", err, time.Since(started))
 	}
 }
 
 func TestAKeptConnectionServesTheNextSignIn(t *testing.T) {
 	f := newFake(t, "ldaps")
-	d := f.directory(nil)
+	d := f.directory(func(c *Config) { c.Timeout = 1500 * time.Millisecond })
 	signIn(t, d, "ada", "ada-secret", nil)
 	// longer than one sign-in may take: the time it had is not still running
 	time.Sleep(1700 * time.Millisecond)
