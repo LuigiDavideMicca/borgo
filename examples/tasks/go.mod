@@ -6,7 +6,7 @@ require (
 	github.com/LuigiDavideMicca/borgo/imagecodec/v2 v2.0.0 // x-release-please-version
 	github.com/LuigiDavideMicca/borgo/v2 v2.0.0 // x-release-please-version
 	github.com/glebarez/sqlite v1.11.0
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	gorm.io/gorm v1.31.2
 )
 
@@ -23,7 +23,7 @@ require (
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/ncruces/go-strftime v1.2.2 // indirect
+	github.com/ncruces/go-strftime v1.3.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
 	golang.org/x/image v0.49.0 // indirect
