@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type APIResponse, type Page, type Response } from "@playwright/test";
-import { remove } from "./page";
+import { hydrated, remove } from "./page";
 
 // the access log of a server of its own, read while a browser uses the
 // example: what each request was, as the log says it, for the requests the
@@ -105,7 +105,7 @@ test("a page load, its files, a hover, a click, a link, back, and a form, each a
   const load = await page.goto(base + "/");
   expect(await recordOf(load!)).toMatchObject({ kind: "document", method: "GET", path: "/", route: "/", status: 200 });
   expect(await recordOf(await file)).toMatchObject({ kind: "asset", status: 200 });
-  await page.waitForTimeout(300);
+  await hydrated(page);
 
   // a form sent in place: the action, then the page's props again at the same
   // address, which is no new page on screen and no view
@@ -168,7 +168,7 @@ test("a page load, its files, a hover, a click, a link, back, and a form, each a
 
 test("a link to a page that ships no javascript is a page load", async ({ page }) => {
   await page.goto(base + "/");
-  await page.waitForTimeout(300);
+  await hydrated(page);
   const load = asked(page, (u) => u.pathname === "/about" && !u.search);
   await page.locator('nav a[href="/about"]').dispatchEvent("click");
   await expect(page.locator("h1")).toHaveText("About");
@@ -179,7 +179,7 @@ test("a link to a page that ships no javascript is a page load", async ({ page }
 // address: that page is now on screen there, and is a view
 test("a form that answers with another page in place is a view", async ({ page }) => {
   await page.goto(base + "/slow");
-  await page.waitForTimeout(300);
+  await hydrated(page);
   const action = asked(page, (u, m) => m === "POST" && u.pathname === "/contact");
   const viewed = asked(page, (u) => u.pathname === "/contact" && query(u, "__borgo") === "view");
   await page.evaluate(() => {

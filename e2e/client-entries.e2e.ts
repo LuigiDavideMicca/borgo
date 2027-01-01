@@ -296,7 +296,10 @@ test.describe("borgo dev", () => {
 
   test("an edit to an entry rebuilds it and reloads the page that loads it", async ({ page }) => {
     test.setTimeout(120_000);
+    // (the channel the word of an edit comes by: one made before it is open is lost)
+    const channel = page.waitForResponse((res) => new URL(res.url()).pathname === "/__borgo/dev");
     await page.goto(base + "/");
+    await channel;
     await expect(page.getByTestId("vanilla-button")).toHaveText("vanilla 0");
     // dev maps the entry inline: the browser's tools show client/vanilla.ts
     const src = await page.locator('script[data-borgo-entry="vanilla"]').getAttribute("src");

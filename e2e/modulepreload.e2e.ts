@@ -1,21 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
+import { hold, hydrated } from "./page";
 
 // Before 1.4 a cold load fetched the document, then the entry, then what the
 // entry imports, and only once the runtime had run did import() ask for the
 // page's chunk. The document now names those chunks in modulepreload links,
-// and the browser fetches them beside the entry. Measured here with every
-// script answered 150 ms late, as on a slow link: when the page's chunk has
-// arrived, against the same document with its links taken out, which is the
-// document 1.3 sent.
-const LATE = 150;
-
-// when the last of the scripts the page needs to hydrate had arrived, in ms
-// from the start of the navigation
-const neededArrived = async (page: Page, needed: string[], strip: boolean) => {
-  await page.route("**/assets/*.js", async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, LATE));
-    await route.continue();
-  });
+// and the browser fetches them beside the entry. Seen here with no script
+// answered at all: what is asked for then waits for none of them. Against the
+// same document with its links taken out, which is the document 1.3 sent.
+const open = async (page: Page, strip: boolean) => {
+  const scripts = await hold(page, "**/assets/*.js");
+  const asked: string[] = [];
+  page.on("request", (request) => /\/assets\/[^/]+\.js$/.test(new URL(request.url()).pathname) && asked.push(new URL(request.url()).pathname));
   if (strip) {
     await page.route("**/", async (route) => {
       if (route.request().resourceType() !== "document") return route.continue();
@@ -24,17 +19,9 @@ const neededArrived = async (page: Page, needed: string[], strip: boolean) => {
       await route.fulfill({ response: res, body, headers: { ...res.headers(), "content-length": String(Buffer.byteLength(body)) } });
     });
   }
-  await page.goto("/");
-  const arrived = () =>
-    page.evaluate((urls) => {
-      const ends = urls.map((url) => {
-        const entry = performance.getEntriesByName(new URL(url, location.href).href)[0] as PerformanceResourceTiming | undefined;
-        return entry && entry.responseEnd > 0 ? entry.responseEnd : null;
-      });
-      return ends.every((end) => end !== null) ? Math.max(...(ends as number[])) : null;
-    }, needed);
-  await expect.poll(arrived, { timeout: 15_000 }).not.toBeNull();
-  return (await arrived())!;
+  await page.goto("/", { waitUntil: "commit" });
+  await scripts.asked;
+  return { asked, scripts };
 };
 
 test("the page's chunks are fetched beside the entry, not after it", async ({ browser, request }) => {
@@ -47,19 +34,23 @@ test("the page's chunks are fetched beside the entry, not after it", async ({ br
     expect(`${url} ${res.status()} ${res.headers()["cache-control"]}`).toBe(`${url} 200 public, max-age=31536000, immutable`);
   }
 
-  const times: Record<string, number[]> = { "with the links": [], "without them (1.3)": [] };
-  for (let i = 0; i < 3; i++) {
-    for (const [name, strip] of [["with the links", false], ["without them (1.3)", true]] as const) {
-      const context = await browser.newContext();
-      const page = await context.newPage();
-      times[name].push(await neededArrived(page, links, strip));
-      await context.close();
+  const entry = /<script type="module"[^>]* src="(\/assets\/[^"]+\.js)"/.exec(html)![1]!;
+  for (const strip of [false, true]) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const { asked, scripts } = await open(page, strip);
+    if (!strip) await expect.poll(() => links.filter((url) => !asked.includes(url!)), { message: "named, and not asked for beside the entry" }).toEqual([]);
+    else {
+      await expect.poll(() => asked).toContain(entry);
+      await page.waitForTimeout(500);
+      expect(asked, "without the links only the entry is asked for").toEqual([entry]);
     }
+    // and with the scripts answered the page is live, either way
+    await scripts.go();
+    await hydrated(page);
+    for (const url of links) expect(asked).toContain(url);
+    await context.close();
   }
-  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[1];
-  console.log(`the page's scripts arrived, ${LATE} ms per script: ${Object.entries(times).map(([k, v]) => `${k} ${median(v).toFixed(0)} ms`).join(", ")}`);
-  // one round trip of the scripts saved at least
-  expect(median(times["with the links"])).toBeLessThan(median(times["without them (1.3)"]) - LATE / 2);
 });
 
 test("a page with hydrate = false names no script to preload", async ({ request }) => {

@@ -144,6 +144,8 @@ test("component edits fast-refresh and keep state", async ({ page }) => {
 test("css edits hot-swap without a reload", async ({ page }) => {
   await page.goto(base + "/hydration");
   await page.evaluate(() => ((window as any).__stayed = true));
+  // (an edit made before the channel is open is lost)
+  await page.waitForFunction(() => (window as any).__borgoDevConnected, undefined, { timeout: 30_000 });
 
   writeFileSync(cssFile, originals.get(cssFile)! + "\nh1 { letter-spacing: 3px; }\n");
   await expect

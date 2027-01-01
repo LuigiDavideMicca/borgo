@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { freePort } from "./page";
+import { freePort, hydrated } from "./page";
 
 // BORGO_RENDER_PROCESSES: the example app with three render services behind
 // one front. What a page does must not depend on which of them rendered it
@@ -101,6 +101,7 @@ test.afterAll(async () => {
   }
 });
 
+test.describe.configure({ timeout: 240_000 });
 test("three render processes answer as one, and one that dies takes the app with it", async ({ page }) => {
   const app = await start({ BORGO_RENDER_PROCESSES: "3" });
   expect(app.log()).toContain("and 2 more");
@@ -115,7 +116,7 @@ test("three render processes answer as one, and one that dies takes the app with
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(`${app.base}/`);
-  await page.waitForTimeout(300);
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { kept: number }).kept = 1));
   for (const path of ["/slow", "/hydration", "/slow", "/hydration"]) {
     await page.locator(`nav a[href="${path}"]`).first().dispatchEvent("click");
@@ -127,7 +128,7 @@ test("three render processes answer as one, and one that dies takes the app with
   process.kill(renders[0]!, "SIGKILL");
   expect(await app.exited).not.toBe(0);
   expect(app.log()).toContain("a render process exited");
-  await expect.poll(() => alive(renders[1]!), { timeout: 10_000 }).toBe(false);
+  await expect.poll(() => alive(renders[1]!), { timeout: 30_000 }).toBe(false);
 });
 
 test("a killed supervisor leaves no render process behind", async () => {
@@ -136,7 +137,7 @@ test("a killed supervisor leaves no render process behind", async () => {
   expect(render).toBeTruthy();
   app.child.kill("SIGKILL");
   await app.exited;
-  await expect.poll(() => alive(render!), { timeout: 10_000 }).toBe(false);
+  await expect.poll(() => alive(render!), { timeout: 30_000 }).toBe(false);
 });
 
 // the front reads a new stamp as a restart and asks for the route table

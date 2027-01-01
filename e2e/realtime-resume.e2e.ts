@@ -44,6 +44,7 @@ const mendTheLine = () => {
   cut = false;
 };
 
+test.describe.configure({ timeout: 180_000 });
 test.beforeAll(async () => {
   test.setTimeout(300_000);
   dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-resume-"));

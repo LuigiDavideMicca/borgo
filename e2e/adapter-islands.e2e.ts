@@ -502,11 +502,11 @@ for (const [name, served, launch] of [["chromium", () => react, null], ["chromiu
       expect(await table.locator("#put").innerText()).toBe("");
 
       // on a page react hydrates borgo writes none, and none is read
-      const hydrated = await fresh();
-      await putIn(hydrated, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script><a id="__BORGO_ROUTE__"></a><a id="__borgoIslands"></a>`);
-      await hydrated.goto(`${base}/hydrated`);
-      await clicks(hydrated, "Vue", 2);
-      expect(await hydrated.locator("#put").innerText()).toBe("");
+      const whole = await fresh();
+      await putIn(whole, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script><a id="__BORGO_ROUTE__"></a><a id="__borgoIslands"></a>`);
+      await whole.goto(`${base}/hydrated`);
+      await clicks(whole, "Vue", 2);
+      expect(await whole.locator("#put").innerText()).toBe("");
     } finally {
       await browser?.close();
     }

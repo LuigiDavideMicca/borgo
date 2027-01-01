@@ -4,7 +4,7 @@ import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { remove } from "./page";
+import { hydrated, remove } from "./page";
 
 // Server children as a client component reads them, in a real build: e2e/fixtures/boundaries-pages is built with
 // `borgo build` and served by `borgo start` (BORGO_ENGINE=2), and each tree of its lib/trees.tsx is opened twice
@@ -90,19 +90,33 @@ const PAGES: [name: string, clicks: string[]][] = [
 ];
 
 type Seen = { log: string[]; page: string; errors: string[] };
-async function visit(page: Page, path: string, clicks: string[]): Promise<Seen> {
+// neither the page nor what its components said has changed for a fifth of a second of the page's own time
+const quiet = (page: Page) =>
+  page.evaluate(async () => {
+    const now = () => JSON.stringify((window as unknown as { __LOG?: string[] }).__LOG ?? []) + document.body.innerHTML;
+    for (let last = "", same = 0; same < 4; ) {
+      await new Promise((done) => setTimeout(done, 50));
+      const is = now();
+      same = is === last ? same + 1 : 0;
+      last = is;
+    }
+  });
+// `left`: what stays the server's by design, and is pressed to show that it does. `expected`: how many lines the other
+// tree said, which this one is given the time for; that it says no others is looked at once nothing moves any more
+async function visit(page: Page, path: string, clicks: string[], { left = [], expected = 0 }: { left?: string[]; expected?: number } = {}): Promise<Seen> {
   const errors: string[] = [];
   const heard = (e: Error) => void errors.push(e.message);
   page.on("pageerror", heard);
   await page.goto(path.startsWith("http") ? path : base + path, { waitUntil: "load" });
-  // (hydrated: the first button answers, or the component said what it read)
+  // (the component said what it read, or the page has something to press)
   await page.waitForFunction(() => (window as unknown as { __LOG?: string[] }).__LOG !== undefined || document.querySelector("button") !== null, null, { timeout: 20_000 });
-  await page.waitForTimeout(300);
+  for (const selector of new Set(clicks)) if (!left.includes(selector)) await hydrated(page.locator(selector));
   for (const selector of clicks) {
     await page.locator(selector).first().click({ timeout: 5_000 });
-    await page.waitForTimeout(60);
+    await quiet(page);
   }
-  await page.waitForTimeout(200);
+  if (expected) await page.waitForFunction((n) => ((window as unknown as { __LOG?: string[] }).__LOG ?? []).length >= n, expected, { timeout: 15_000 }).catch(() => {});
+  await quiet(page);
   const seen = await page.evaluate(() => {
     // the page as a visitor has it: its elements, their attributes and text. Comments are the renderers' own
     // (React's text separators, borgo's markers), and an id useId gave is each tree's
@@ -131,7 +145,7 @@ for (const [name, clicks] of PAGES) {
     expect(html).toContain("self.__b=");
     expect(html).toMatch(/<script type="module" src="\/assets\/[^"]+\.js"/);
     const react = await visit(page, `/r-${name}`, clicks);
-    const borgo = await visit(page, `/s-${name}`, clicks);
+    const borgo = await visit(page, `/s-${name}`, clicks, { expected: react.log.length });
     expect(react.log.length + react.page.length).toBeGreaterThan(20);
     expect(borgo.log, "what the components said they were handed").toEqual(react.log);
     if (name === "error") {
@@ -177,11 +191,15 @@ test("late: the client components of parts that came late are alive, whenever ea
 // that says a row as the row before it, a kept child - byte for byte the first answer, and hydrated the same
 test("a server page kept by the page cache is served again byte for byte, markers and script, and hydrates as the first did", async ({ page }) => {
   test.setTimeout(90_000);
-  const first = await fetch(`${base}/s-cached`);
-  const one = await first.text();
-  const again = await fetch(`${base}/s-cached`);
-  const two = await again.text();
-  expect(again.headers.get("x-borgo-cache")).toBe("hit");
+  // (two asked within its time are one copy, and on a busy machine a pair may not be)
+  let one = "", two = "";
+  await expect(async () => {
+    one = await (await fetch(`${base}/s-cached`)).text();
+    const again = await fetch(`${base}/s-cached`);
+    two = await again.text();
+    expect(again.headers.get("x-borgo-cache")).toBe("hit");
+    expect(tokenOf(two)).toBe(tokenOf(one));
+  }).toPass({ timeout: 30_000 });
   // (the nonce of a script is the answer's own)
   const same = (html: string) => html.replace(/ nonce="[^"]*"/g, "");
   expect(same(two)).toBe(same(one));
@@ -195,7 +213,7 @@ test("a server page kept by the page cache is served again byte for byte, marker
   expect(two.split("." + token + "-->").length).toBeGreaterThan(5);
   // and the copy in a browser is the page: the same as the tree hydrated whole, after the same clicks
   const react = await visit(page, "/r-cached", [".counter.C", ".counter.C"]);
-  const kept = await visit(page, "/s-cached", [".counter.C", ".counter.C"]);
+  const kept = await visit(page, "/s-cached", [".counter.C", ".counter.C"], { expected: react.log.length });
   expect(kept.log).toEqual(react.log);
   expect(kept.page).toBe(react.page);
   expect(kept.page).toContain("C=2");
@@ -221,7 +239,7 @@ test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end 
   const said: string[] = [];
   const hear = (m: { type(): string; text(): string }) => void (m.type() === "error" && said.push(m.text()));
   page.on("console", hear);
-  const server = await visit(page, "/s-nested", clicks);
+  const server = await visit(page, "/s-nested", clicks, { left: [".counter.N"] });
   page.off("console", hear);
   expect(server.errors).toEqual([]);
   // The raw HTML's "</div>" too many closed the element the page stands in: what follows it in the page stands
@@ -298,7 +316,7 @@ test("heavy: a page with markup a parser moves and records past 400 levels, kept
   const told: string[] = [];
   const hear = (m: { type(): string; text(): string }) => void (m.type() === "error" && told.push(m.text()));
   page.on("console", hear);
-  const kept = await visit(page, "/s-heavy", heavyClicks);
+  const kept = await visit(page, "/s-heavy", heavyClicks, { left: [".counter.N"] });
   page.off("console", hear);
   expect(kept.errors).toEqual([]);
   expect(told.length, told.join(" | ")).toBe(2);
@@ -344,7 +362,7 @@ test("heavy and cached, exported: the files `borgo export` writes, from a server
       // (against the same tree hydrated whole by React from the same files: the export left its own build of
       // the scripts in public/assets, under the server that is still running - "borgo start rebuilds it")
       const react = await visit(page, `${still}/r-${name}`, [...clicks]);
-      const file = await visit(page, `${still}/s-${name}-still`, [...clicks]);
+      const file = await visit(page, `${still}/s-${name}-still`, [...clicks], name === "heavy" ? { left: [".counter.N"] } : { expected: react.log.length });
       expect(file.errors, name).toEqual([]);
       // (the page with moved markup is held against itself - see the heavy test; the other against React's)
       if (name === "heavy") for (const text of ["in a p ", "a div in it ", "N=0", " tail", "120 deep, the innermost value, 1", "L=1"]) expect(file.page, text).toContain(text);

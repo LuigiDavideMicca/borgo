@@ -7,6 +7,8 @@ import { expectStayed, openMarked, startDev, type DevSession } from "./dev-sessi
 // What a session of borgo dev meets in a day beside the save of a file: a
 // window open over the page while its layout is edited, a package upgraded, a
 // branch switched, a second borgo dev started in the same folder
+// (a rebuild is waited for thirty seconds and more, and some of these wait for several)
+test.describe.configure({ timeout: 240_000 });
 let dev: DevSession;
 const put = (dir: string, file: string, text: string) => (mkdirSync(join(dir, file, ".."), { recursive: true }), writeFileSync(join(dir, file), text));
 const lib = (dir: string, version: string, body: string) => {
