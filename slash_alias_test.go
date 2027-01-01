@@ -68,7 +68,7 @@ func TestAnEncodedSlashCannotGoAroundTheApiGuardOnAnyPort(t *testing.T) {
 	renderer := httptest.NewServer(routerLikeRenderer())
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(Middleware(adminMux()), frontOptions{trusted: trustAll, app: denyAdmin()}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(Middleware(adminMux()), frontOptions{trusted: trustAll, app: denyAdmin()}, u, testInternalKey, testRenderWait))
 	t.Cleanup(front.Close)
 	alone := httptest.NewServer(apiOnlyHandler(nil, 1<<20, denyAdmin(), adminMux(), nil))
 	t.Cleanup(alone.Close)
@@ -124,7 +124,7 @@ func TestAPageIsNotShadowedWhileTheRouteTableIsUnread(t *testing.T) {
 	}))
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, assets: newAssetIndex(root, buildOutputs{}, false)}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, assets: newAssetIndex(root, buildOutputs{}, false)}, u, testInternalKey, testRenderWait)
 	if w := agreementGet(front, "/news"); w.Body.String() != "<html>the page</html>" {
 		t.Fatalf("/news with no route table: %d %q", w.Code, w.Body.String())
 	}
@@ -144,7 +144,7 @@ func TestTheRenderIsToldTheSchemeTheKeyWasBuiltOn(t *testing.T) {
 	}))
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait)
 	for sent, want := range map[string]string{"HTTPS, http": "https", "gopher": "http", "http": "http"} {
 		req := httptest.NewRequest("GET", "http://app.example/x", nil)
 		req.Header.Set("X-Forwarded-Proto", sent)
@@ -181,7 +181,7 @@ func TestTheApiIsCountedUnderItsPatternBehindMiddleware(t *testing.T) {
 	renderer := httptest.NewServer(routerLikeRenderer())
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(Middleware(adminMux()), frontOptions{trusted: trustAll, metrics: counters}, u, testInternalKey, time.Second)
+	front := newFrontHandler(Middleware(adminMux()), frontOptions{trusted: trustAll, metrics: counters}, u, testInternalKey, testRenderWait)
 	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://app.example/api/public", nil))
 	w := httptest.NewRecorder()
 	front.ServeHTTP(w, httptest.NewRequest("GET", "http://app.example/metrics", nil))

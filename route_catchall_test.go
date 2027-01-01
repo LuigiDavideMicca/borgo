@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 type catchAllFixture struct {
@@ -110,7 +109,7 @@ func TestCatchAllPagesAreCachedAndNamedByTheFront(t *testing.T) {
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
 	isr := newIsr(nil, nil, func(string) {})
-	h := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: isr}, u, testInternalKey, time.Second)
+	h := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: isr}, u, testInternalKey, testRenderWait)
 	get := func(target string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", "http://app.example"+target, nil))

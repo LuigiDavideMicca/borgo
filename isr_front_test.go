@@ -96,7 +96,7 @@ func TestFrontServesSharedPagesFromItsCache(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait)
 
 	get := func(path, cookie string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "http://app.example"+path, nil)
@@ -211,7 +211,7 @@ func TestFrontRendersASessionWithoutATokenItsOwnPage(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	for _, csrf := range []bool{true, false} {
-		front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {}), csrf: csrf}, u, testInternalKey, time.Second)
+		front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {}), csrf: csrf}, u, testInternalKey, testRenderWait)
 		get := func(cookie string) string {
 			req := httptest.NewRequest("GET", "http://app.example/news", nil)
 			req.Header.Set("Cookie", cookie)
@@ -244,7 +244,7 @@ func TestFrontNeverFollowsARedirectFromTheRenderService(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait)
 
 	req := httptest.NewRequest("GET", "http://app.example/guarded", nil)
 	req.Header.Set("Cookie", "borgo_session=abc")
@@ -276,7 +276,7 @@ func TestFrontKeysTheCacheOnTheCanonicalPath(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait)
 	ask := func(p string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		front.ServeHTTP(w, httptest.NewRequest("GET", "http://app.example"+p, nil))
@@ -324,7 +324,7 @@ func TestFrontLabelsPagesByPatternAndKeepsItsOwnEndpoints(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	counters := newMetrics(time.Now())
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, metrics: counters}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, metrics: counters}, u, testInternalKey, testRenderWait)
 	get := func(p string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		front.ServeHTTP(w, httptest.NewRequest("GET", "http://app.example"+p, nil))
@@ -355,7 +355,7 @@ func TestFrontLabelsPagesByPatternAndKeepsItsOwnEndpoints(t *testing.T) {
 		t.Errorf("the front's own endpoints were counted:\n%s", out)
 	}
 	// metrics off: /metrics is nothing, not a page
-	off := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second)
+	off := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait)
 	w = httptest.NewRecorder()
 	off.ServeHTTP(w, httptest.NewRequest("GET", "http://app.example/metrics", nil))
 	if w.Code != 404 || strings.Contains(w.Body.String(), "own /metrics") {
@@ -375,7 +375,7 @@ func TestFrontKeysTheCacheOnTheHost(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait)
 
 	get := func(host string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "http://"+host+"/news", nil)
@@ -442,7 +442,7 @@ func TestAnAliasDoesNotTurnOffTheCacheForTheCanonicalPage(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait)
 
 	get := func(target string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "http://app.example"+target, nil)
@@ -455,7 +455,7 @@ func TestAnAliasDoesNotTurnOffTheCacheForTheCanonicalPage(t *testing.T) {
 	for _, alias := range []string{"/news/", "/news//", "/news/.", "/x/../news"} {
 		svc.canonicalised = 0
 		pages = newIsr(nil, nil, func(string) {})
-		front = newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+		front = newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait)
 
 		// the alias itself: the visitor asked for a spelling that is not the
 		// page's, and the render service's redirect is the honest answer
@@ -500,7 +500,7 @@ func TestASharedRenderCarriesNoPeer(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	req := httptest.NewRequest("GET", "http://app.example/news", nil)
 	req.RemoteAddr = "203.0.113.7:5151"
 	req.Header.Set(peerHeader, "6.6.6.6:4")
@@ -528,7 +528,7 @@ func TestThePublicPortDropsAClientsPeerHeader(t *testing.T) {
 	renderer := fakeRenderer(t, &rendered)
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(Middleware(api), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second)
+	front := newFrontHandler(Middleware(api), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait)
 	req := httptest.NewRequest("GET", "/api/peer", nil)
 	req.Header.Set(peerHeader, "6.6.6.6:4")
 	front.ServeHTTP(httptest.NewRecorder(), req)
@@ -671,7 +671,7 @@ func TestACachedPagesOwnScriptsCarryTheNonceOfEachResponse(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	scriptRe := regexp.MustCompile(`<script\b[^>]*>`)
 	seen := map[string]bool{}
 	for i, want := range []string{"miss", "hit", "hit"} {
@@ -722,7 +722,7 @@ func TestACardIsOneCopyWhateverTheHost(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait)
 	get := func(host, target string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "http://"+host+target, nil)
 		req.Host = host
@@ -781,7 +781,7 @@ func benchCachedPage(b *testing.B, target string, nonced bool) {
 	front := newFrontHandler(apiUnderTest(), frontOptions{
 		security: &securityConfig{enabled: true, csp: cspDefault, hstsValue: hstsValue},
 		trusted:  trustAll, csrf: true, isr: newIsr(nil, nil, func(string) {}), maxBody: defaultMaxBody,
-	}, u, testInternalKey, time.Second)
+	}, u, testInternalKey, testRenderWait)
 	r := httptest.NewRequest("GET", target, nil)
 	r.RemoteAddr = "127.0.0.1:50000"
 	b.ReportAllocs()

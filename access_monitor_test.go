@@ -52,7 +52,7 @@ func TestMetricsIsLoggedAsMetricsBesideARootParameter(t *testing.T) {
 	u, _ := url.Parse(renderer.URL)
 	front := newFrontHandler(apiUnderTest(), frontOptions{
 		access: true, trusted: trustAll, metrics: newMetrics(time.Now()),
-	}, u, testInternalKey, time.Second)
+	}, u, testInternalKey, testRenderWait)
 	// the tables are read by the first request that could be a page
 	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/react", nil))
 	buf := captured(t)

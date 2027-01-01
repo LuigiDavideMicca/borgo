@@ -60,7 +60,7 @@ func kindFront(t *testing.T, app *appMiddleware) http.Handler {
 		access: true, trusted: trustAll, app: app, ws: ws,
 		metrics: newMetrics(time.Now()), assets: newAssetIndex(root, buildOutputs{}, false),
 		apiPatterns: []string{"GET /api/hello", "POST /api/tasks"},
-	}, renderer, testInternalKey, time.Second)
+	}, renderer, testInternalKey, testRenderWait)
 	// the tables are read by the first request that could be a page
 	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/blog/warm", nil))
 	return front
@@ -178,7 +178,7 @@ func TestAnAPIServedAloneSaysWhatEachRequestWas(t *testing.T) {
 func TestAViewNoteIsAnsweredWithoutARender(t *testing.T) {
 	buf := captured(t)
 	var renders int32
-	front := newFrontHandler(apiUnderTest(), frontOptions{access: true, trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{access: true, trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, testRenderWait)
 	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/blog/warm", nil))
 	atomic.StoreInt32(&renders, 0)
 	buf.Reset()

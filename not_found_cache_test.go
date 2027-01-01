@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // Every address no page answers is a render of the app's 404 page: five
@@ -71,7 +70,7 @@ func (n *notFoundRenderer) count() int32 { return atomic.LoadInt32(&n.renders) }
 
 func TestA404PageThatDeclaresRevalidateIsKeptAndGivenToEveryAddressNoPageAnswers(t *testing.T) {
 	renderer := newNotFoundRenderer(t, map[string]any{"seconds": 60})
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {}), cdn: true}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {}), cdn: true}, renderer.url, testInternalKey, testRenderWait)
 	hostGet(t, front, "GET", "app.example", "/")
 	first := hostGet(t, front, "GET", "app.example", "/wp-login.php?x=secret-of-the-first")
 	if first.Code != http.StatusNotFound || !strings.Contains(first.Body.String(), "no page here") {
@@ -137,7 +136,7 @@ func TestA404PageThatDeclaresRevalidateIsKeptAndGivenToEveryAddressNoPageAnswers
 
 func TestA404PageThatDeclaresNothingIsRenderedEveryTimeAsBefore(t *testing.T) {
 	renderer := newNotFoundRenderer(t, nil)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	hostGet(t, front, "GET", "app.example", "/")
 	before := renderer.count()
 	for i := range 5 {
@@ -154,7 +153,7 @@ func TestA404PageThatDeclaresNothingIsRenderedEveryTimeAsBefore(t *testing.T) {
 func TestTheKept404IsOnePerSiteAndPerTheme(t *testing.T) {
 	renderer := newNotFoundRenderer(t, map[string]any{"seconds": 60, "theme": "system"})
 	site := bootSites(t, nil)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{site: site, isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{site: site, isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	get := func(host, target, cookie string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", target, nil)
 		r.Host = host
@@ -221,7 +220,7 @@ func TestAKept404ThatSetsACookieIsNotKept(t *testing.T) {
 	}))
 	defer server.Close()
 	u, _ := url.Parse(server.URL)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	hostGet(t, front, "GET", "app.example", "/")
 	for i := range 3 {
 		if w := hostGet(t, front, "GET", "app.example", fmt.Sprintf("/gone-%d", i)); w.Header().Get("X-Borgo-Cache") == "hit" || w.Code != http.StatusNotFound {

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // docs/design/security-tests.md, group 5: an address reaches the file or the
@@ -57,7 +56,7 @@ func hostileTree(t *testing.T) (root string) {
 func pathsFront(t *testing.T, renderer *securityRenderer) (*httptest.Server, string) {
 	t.Helper()
 	root := hostileTree(t)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{assets: newAssetIndex(root, buildOutputs{}, false), security: &securityConfig{enabled: true, csp: cspDefault}}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{assets: newAssetIndex(root, buildOutputs{}, false), security: &securityConfig{enabled: true, csp: cspDefault}}, renderer.url, testInternalKey, testRenderWait)
 	server := httptest.NewServer(front)
 	t.Cleanup(server.Close)
 	// the tables are read by a first page
@@ -172,7 +171,7 @@ func TestAGuardedFileIsGuardedUnderEveryNameTheDiskAnswersTo(t *testing.T) {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "forbidden", http.StatusForbidden) })
 	}}
 	renderer := newSecurityRenderer(t)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{app: guard, assets: newAssetIndex(root, buildOutputs{}, false)}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{app: guard, assets: newAssetIndex(root, buildOutputs{}, false)}, renderer.url, testInternalKey, testRenderWait)
 	server := httptest.NewServer(front)
 	defer server.Close()
 	rawGet(t, server.URL, "/")

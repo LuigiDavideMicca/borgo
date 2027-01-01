@@ -17,6 +17,10 @@ import (
 
 const testInternalKey = "0123456789abcdef0123456789abcdef"
 
+// testRenderWait is the time a render has in a test that is not about that
+// time: long, or a machine that stands still for a second is a 504
+const testRenderWait = 30 * time.Second
+
 // a renderer that records what reached it and answers with a marker
 func fakeRenderer(t *testing.T, seen *http.Header) *httptest.Server {
 	t.Helper()
@@ -67,7 +71,7 @@ func frontWith(t *testing.T, renderer *httptest.Server, opts frontOptions) http.
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newFrontHandler(apiUnderTest(), opts, u, testInternalKey, time.Second)
+	return newFrontHandler(apiUnderTest(), opts, u, testInternalKey, testRenderWait)
 }
 
 func TestFrontAnswersApiInProcess(t *testing.T) {
@@ -538,7 +542,7 @@ func TestFrontCountsThePublicBodyAgainstMaxBody(t *testing.T) {
 		writeJSON(w, 200, body)
 	})
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(Middleware(api), frontOptions{maxBody: 64, trusted: trustAll}, u, testInternalKey, time.Second)
+	front := newFrontHandler(Middleware(api), frontOptions{maxBody: 64, trusted: trustAll}, u, testInternalKey, testRenderWait)
 
 	small := httptest.NewRequest("POST", "/api/echo", strings.NewReader(`{"a":"b"}`))
 	small.Header.Set("Content-Type", "application/json")
@@ -694,7 +698,7 @@ func TestTheHandshakeCarriesTheSecurityHeadersToo(t *testing.T) {
 	front := httptest.NewServer(newFrontHandler(
 		apiUnderTest(),
 		frontOptions{trusted: trustAll, security: security},
-		u, testInternalKey, time.Second,
+		u, testInternalKey, testRenderWait,
 	))
 	defer front.Close()
 
@@ -756,19 +760,19 @@ func TestTheSharedRenderHonoursTheOperatorsDeadline(t *testing.T) {
 			select {
 			case <-r.Context().Done():
 				close(cut)
-			case <-time.After(5 * time.Second):
+			case <-time.After(20 * time.Second):
 			}
 			return
 		}
 		atomic.AddInt32(&own, 1)
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(2500 * time.Millisecond)
 		io.WriteString(w, "streamed</html>")
 	}))
 	defer renderer.Close()
 	cut = make(chan struct{})
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, 200*time.Millisecond)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, 2*time.Second)
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "http://app.example/slow", nil)
@@ -778,7 +782,7 @@ func TestTheSharedRenderHonoursTheOperatorsDeadline(t *testing.T) {
 	// the shared render was abandoned at the operator's deadline, not at 30s
 	select {
 	case <-cut:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("the shared render was not cut at the deadline the front was given")
 	}
 	// and the visitor still gets their page: their own render streams for
@@ -807,7 +811,7 @@ func TestASharedRenderNoticesTheRenderServiceRestarting(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait)
 	get := func(p string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "http://app.example"+p, nil)
 		req.Host = "app.example"

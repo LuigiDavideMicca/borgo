@@ -40,7 +40,7 @@ func TestTheFrontDoesNotBufferAStream(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	// registered after front.Close so it runs BEFORE it: closing the front
 	// waits for the proxied request, which waits on this. The other order
@@ -103,7 +103,7 @@ func TestTheFrontNeitherAsksForNorInflatesACoding(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait)
 
 	// a client that asked for no coding: the render service must not be asked
 	w := httptest.NewRecorder()
@@ -138,7 +138,7 @@ func TestAProxiedEventStreamEndsOnShutdown(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 
 	res, err := http.Get(front.URL + "/events")

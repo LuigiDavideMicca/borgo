@@ -36,7 +36,7 @@ func TestEveryKindOfAnswerLeavesWithTheSecurityHeaders(t *testing.T) {
 	front := newFrontHandler(api, frontOptions{
 		security: security, site: site, isr: newIsr(nil, nil, func(string) {}), assets: newAssetIndex(root, buildOutputs{}, false),
 		metrics: newMetrics(time.Now()), maxRenders: 64,
-	}, renderer.url, testInternalKey, time.Second)
+	}, renderer.url, testInternalKey, testRenderWait)
 	hostGet(t, front, "GET", "react.example", "/news")
 	answers := []struct {
 		what, method, host, target string

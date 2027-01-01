@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // docs/design/security-tests.md, group 3: a copy the front keeps for
@@ -95,7 +94,7 @@ const secretOfOne = "s3cret-of-one-visitor"
 // they are given is the same.
 func TestNoHeaderOrCookieOfAVisitorIsInACopyForEverybody(t *testing.T) {
 	renderer := newEchoRenderer(t, cachedRoutes)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	personal := []string{
 		"Cookie", "session=" + secretOfOne + "; borgo_csrf=" + secretOfOne + "; cart=" + secretOfOne,
 		"Authorization", "Bearer " + secretOfOne,
@@ -152,7 +151,7 @@ func TestNoHeaderOrCookieOfAVisitorIsInACopyForEverybody(t *testing.T) {
 // makes none of its own.
 func TestAThemeOrALanguageThatIsNoneChoosesTheDefaultsCopy(t *testing.T) {
 	renderer := newEchoRenderer(t, cachedRoutes)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	askWith(front, "/themed")
 	before := atomic.LoadInt32(&renderer.renders)
 	for _, cookie := range []string{
@@ -209,7 +208,7 @@ func TestAThemeOrALanguageThatIsNoneChoosesTheDefaultsCopy(t *testing.T) {
 // the page's copy nor marked as one a cache may keep.
 func TestACopyIsOneAddressAndNoOtherSpellingOfIt(t *testing.T) {
 	renderer := newEchoRenderer(t, cachedRoutes)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {}), cdn: true}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {}), cdn: true}, renderer.url, testInternalKey, testRenderWait)
 	askWith(front, "/news")
 	askWith(front, "/account", "Cookie", "session="+secretOfOne)
 	// spellings of /news: the copy, by a redirect to its one name, and nothing else
@@ -258,7 +257,7 @@ func TestACopyIsOneAddressAndNoOtherSpellingOfIt(t *testing.T) {
 func TestAnAnswerThatIsSomebodysIsNeverKept(t *testing.T) {
 	renderer := newEchoRenderer(t, cachedRoutes)
 	renderer.setCookie = "session=fresh-for-one; Path=/"
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {}), cdn: true}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {}), cdn: true}, renderer.url, testInternalKey, testRenderWait)
 	for i := range 4 {
 		w := askWith(front, "/news")
 		if w.Header().Get("X-Borgo-Cache") == "hit" {
@@ -274,7 +273,7 @@ func TestAnAnswerThatIsSomebodysIsNeverKept(t *testing.T) {
 	}
 	// the page that is kept says what it varies on, and nothing it does not
 	plain := newEchoRenderer(t, cachedRoutes)
-	front = newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, plain.url, testInternalKey, time.Second)
+	front = newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, plain.url, testInternalKey, testRenderWait)
 	askWith(front, "/news")
 	w := askWith(front, "/news", "Accept-Encoding", "gzip")
 	vary := strings.Split(strings.ReplaceAll(strings.Join(w.Header().Values("Vary"), ","), " ", ""), ",")
@@ -295,7 +294,7 @@ func TestAnAnswerThatIsSomebodysIsNeverKept(t *testing.T) {
 // and given to every https visitor after.
 func TestACopyAskedThroughAMirrorIsRenderedForTheSchemeItIsKeyedOn(t *testing.T) {
 	renderer := newEchoRenderer(t, cachedRoutes)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	r := httptest.NewRequest("GET", "/news", nil)
 	r.Host = "app.example"
 	r.RemoteAddr = "198.51.100.9:0"

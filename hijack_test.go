@@ -496,7 +496,7 @@ func TestATakenConnectionIsRecordedOnce(t *testing.T) {
 	u, _ := url.Parse(renderer.URL)
 	front := httptest.NewServer(newFrontHandler(Middleware(api), frontOptions{
 		trusted: trustAll, access: true, metrics: counters, apiPatterns: []string{"GET /api/tunnel"},
-	}, u, testInternalKey, time.Second))
+	}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	if got := exchange(t, front.URL, "GET /api/tunnel HTTP/1.1\r\nHost: app.test\r\n\r\n"); got != takenGreeting {
 		t.Fatalf("the wire carried %q", got)
@@ -540,7 +540,7 @@ func TestTheRelayIsNotCountedAsAHandlersHijack(t *testing.T) {
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, ws: relay, metrics: counters}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, ws: relay, metrics: counters}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	p := dialWSRaw(t, front.URL, []byte("GET /ws?topics=a HTTP/1.1\r\nHost: app.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"))
@@ -863,7 +863,7 @@ func TestNoCheckBeforeTheHandlerIsSkippedByAHijack(t *testing.T) {
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(Middleware(api), frontOptions{csrf: true, app: app, maxBody: 1 << 20}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(Middleware(api), frontOptions{csrf: true, app: app, maxBody: 1 << 20}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	host := strings.TrimPrefix(front.URL, "http://")
 	refused := map[string]string{

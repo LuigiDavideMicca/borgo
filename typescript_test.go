@@ -302,7 +302,8 @@ func TestTypeScriptRoutesLeaveThePagesTheirPlaces(t *testing.T) {
 			codes <- w.Code
 		})
 	}
-	time.Sleep(300 * time.Millisecond)
+	// two hold theirs, and the other ten were turned away
+	waitFor(t, func() bool { return held.Load() == 2 && len(codes) == 10 }, "ten of the twelve to be answered")
 	for range 4 {
 		if w := tsGet(front, "/a-page"); w.Code != 200 {
 			t.Errorf("a page beside them: %d", w.Code)
@@ -338,7 +339,7 @@ func TestTheCountersNameARouteOfTypeScript(t *testing.T) {
 func TestAnAppWithoutTypeScriptRoutesHasNoLane(t *testing.T) {
 	typeScriptRoutes.Clear()
 	u, _ := url.Parse("http://127.0.0.1:1")
-	newFrontHandler(apiUnderTest(), frontOptions{}, u, testInternalKey, time.Second)
+	newFrontHandler(apiUnderTest(), frontOptions{}, u, testInternalKey, testRenderWait)
 	if typeScript.Load() != nil {
 		t.Error("a lane was made")
 	}
@@ -364,7 +365,8 @@ func TestOneClientLeavesTheOthersAPlaceOfTheLane(t *testing.T) {
 	for range 32 {
 		all.Go(func() { from("203.0.113.1:1") })
 	}
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, func() bool { return asked.Load() >= 16 }, "the requests of one client to take their places")
+	time.Sleep(300 * time.Millisecond) // and the others, which are to take none
 	if n := asked.Load(); n != 16 {
 		t.Errorf("one client holds %d of 32 places, want 16", n)
 	}
@@ -529,7 +531,7 @@ func TestTheLanesConnectionsAreNotThePages(t *testing.T) {
 	}
 	ask(32, "/api/open/%d")
 	ask(64, "/page/%d")
-	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline) && (routes.Load() < 32 || pages.Load() < 64); {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline) && (routes.Load() < 32 || pages.Load() < 64); {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if r, p := routes.Load(), pages.Load(); r != 32 || p != 64 {

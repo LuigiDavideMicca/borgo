@@ -89,7 +89,7 @@ func everyDoorFront(t *testing.T, renderer *securityRenderer, site bootSite, api
 	return newFrontHandler(api, frontOptions{
 		trusted: nil, site: site, isr: newIsr(nil, nil, func(string) {}), ws: ws,
 		assets: newAssetIndex(root, buildOutputs{}, false), vitals: newVitalsBook(), metrics: newMetrics(time.Now()),
-	}, renderer.url, testInternalKey, time.Second)
+	}, renderer.url, testInternalKey, testRenderWait)
 }
 
 // 1a. A name no site answers under is refused at the door, whatever was asked
@@ -210,7 +210,7 @@ func TestNoHeaderBesideTheHostSelectsASite(t *testing.T) {
 	}
 	for _, trusted := range [][]*net.IPNet{nil, trustAll} {
 		site := bootSites(t, nil)
-		front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trusted, site: site, isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+		front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trusted, site: site, isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 		ask := func(host string, headers map[string]string, target string) *httptest.ResponseRecorder {
 			r := httptest.NewRequest("GET", target, nil)
 			r.Host = host
@@ -348,7 +348,7 @@ func TestACopyKeptOnDiskIsItsSitesAfterARestart(t *testing.T) {
 	site := bootSites(t, nil)
 	boot := func() http.Handler {
 		pages := newIsr(nil, &isrPersist{dir: dir, buildID: "b"}, func(string) {})
-		return newFrontHandler(http.NotFoundHandler(), frontOptions{site: site, isr: pages}, renderer.url, testInternalKey, time.Second)
+		return newFrontHandler(http.NotFoundHandler(), frontOptions{site: site, isr: pages}, renderer.url, testInternalKey, testRenderWait)
 	}
 	front := boot()
 	if w := hostGet(t, front, "GET", "react.example", "/news"); !strings.Contains(w.Body.String(), "site=react") {

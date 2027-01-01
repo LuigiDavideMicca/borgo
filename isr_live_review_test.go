@@ -67,7 +67,7 @@ func turnedFront(t *testing.T, persist *isrPersist) (*turnedService, *isr, func(
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, persist, func(string) {})
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, 3*time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, testRenderWait))
 	t.Cleanup(front.Close)
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return s, pages, func(path string) (int, string) {
@@ -191,7 +191,7 @@ func TestASharedRenderIsToldNothingOfWhoAsked(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	for _, who := range []string{"ada", "bob"} {
-		front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, 3*time.Second))
+		front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait))
 		req, _ := http.NewRequest("GET", front.URL+"/", nil)
 		req.Host = "app.example"
 		for _, name := range []string{"User-Agent", "Accept", "Accept-Language", "Cookie", "Authorization", "Referer", "Via", "X-Real-Ip", "Forwarded", "X-Forwarded-For", "Cf-Ipcountry", "Sec-Ch-Ua", "Dnt", "Tracestate", "X-Request-Id", "X-Any", sessionHeader, localsHeader, countryHeader, languageHeader, siteHeader, tenantHeader, pageHeader, peerHeader, liveHeader} {

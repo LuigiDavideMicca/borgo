@@ -172,7 +172,7 @@ func TestTheFrontStatesTheCountryToTheRenderServiceAndTheAPI(t *testing.T) {
 	renderer := fakeRenderer(t, &rendered)
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(Middleware(api), frontOptions{trusted: conf.trusted, country: conf}, u, testInternalKey, time.Second)
+	front := newFrontHandler(Middleware(api), frontOptions{trusted: conf.trusted, country: conf}, u, testInternalKey, testRenderWait)
 
 	for _, tc := range []struct {
 		peer, cf, forged, want string
@@ -309,7 +309,7 @@ func TestTheCountryIsNeverOnAResponse(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	conf := &countryConfig{header: "Cf-Ipcountry", trusted: trustAll}
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, country: conf}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, country: conf}, u, testInternalKey, testRenderWait)
 	r := httptest.NewRequest(http.MethodGet, "/about", nil)
 	r.Header.Set("CF-IPCountry", "IT")
 	w := httptest.NewRecorder()

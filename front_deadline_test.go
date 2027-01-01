@@ -427,14 +427,14 @@ func TestAHandlerSlowBetweenReadsDoesNotCutItsClient(t *testing.T) {
 		first := make([]byte, 64<<10)
 		n, err := io.ReadFull(r.Body, first)
 		if err == nil {
-			time.Sleep(400 * time.Millisecond)
+			time.Sleep(3 * time.Second)
 			var rest int64
 			rest, err = io.Copy(io.Discard, r.Body)
 			n += int(rest)
 		}
 		got <- outcome{n, err}
 	})))
-	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Config.ReadTimeout = 2 * time.Second
 	srv.Start()
 	defer srv.Close()
 	const size = 256 << 10

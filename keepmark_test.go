@@ -134,7 +134,7 @@ func TestOnlyTheRenderServiceAsksForAFill(t *testing.T) {
 	}))
 	defer renderer.Close()
 	at, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(handler, frontOptions{trusted: trustAll}, at, testInternalKey, time.Second)
+	front := newFrontHandler(handler, frontOptions{trusted: trustAll}, at, testInternalKey, testRenderWait)
 	for _, path := range []string{"/api/x", "/page"} {
 		r := httptest.NewRequest("GET", path, nil)
 		r.Header.Set(fillHeader, "-")

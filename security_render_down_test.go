@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -18,41 +19,45 @@ func TestTheFrontLeavesWhenTheRenderServiceStaysDown(t *testing.T) {
 	// a test before this one may have ended in a shutdown, and one that is
 	// draining is not watched
 	cleanReadiness(t)
-	var state atomic.Value
-	state.Store("reachable")
-	probe := func() string { return state.Load().(string) }
-	exited := make(chan string, 1)
-	stop := make(chan struct{})
-	defer close(stop)
-	go watchRenderDown(probe, 200*time.Millisecond, 10*time.Millisecond, stop, func(why string) { exited <- why })
+	// on a clock of its own: what is measured is the length of two outages, and
+	// a machine that stands still would make two short ones into a long one
+	synctest.Test(t, func(t *testing.T) {
+		var state atomic.Value
+		state.Store("reachable")
+		probe := func() string { return state.Load().(string) }
+		exited := make(chan string, 1)
+		stop := make(chan struct{})
+		defer close(stop)
+		go watchRenderDown(probe, 200*time.Millisecond, 10*time.Millisecond, stop, func(why string) { exited <- why })
 
-	// reachable: nothing happens, however long
-	select {
-	case why := <-exited:
-		t.Fatalf("left while the render service answered: %s", why)
-	case <-time.After(400 * time.Millisecond):
-	}
-	// down for less than the time, then back: the clock starts again
-	state.Store("down")
-	time.Sleep(100 * time.Millisecond)
-	state.Store("reachable")
-	time.Sleep(60 * time.Millisecond)
-	state.Store("down")
-	time.Sleep(120 * time.Millisecond)
-	select {
-	case why := <-exited:
-		t.Fatalf("left after two short outages that were not one long one: %s", why)
-	default:
-	}
-	// down for the whole time: it leaves, once, and says why
-	select {
-	case why := <-exited:
-		if !strings.Contains(why, "BORGO_RENDER_DOWN_EXIT") || !strings.Contains(why, "render service") {
-			t.Errorf("the reason: %q", why)
+		// reachable: nothing happens, however long
+		select {
+		case why := <-exited:
+			t.Fatalf("left while the render service answered: %s", why)
+		case <-time.After(400 * time.Millisecond):
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the render service stayed down and the front stayed")
-	}
+		// down for less than the time, then back: the clock starts again
+		state.Store("down")
+		time.Sleep(100 * time.Millisecond)
+		state.Store("reachable")
+		time.Sleep(60 * time.Millisecond)
+		state.Store("down")
+		time.Sleep(120 * time.Millisecond)
+		select {
+		case why := <-exited:
+			t.Fatalf("left after two short outages that were not one long one: %s", why)
+		default:
+		}
+		// down for the whole time: it leaves, once, and says why
+		select {
+		case why := <-exited:
+			if !strings.Contains(why, "BORGO_RENDER_DOWN_EXIT") || !strings.Contains(why, "render service") {
+				t.Errorf("the reason: %q", why)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the render service stayed down and the front stayed")
+		}
+	})
 }
 
 // a render service that has not answered yet is starting, not hung: a first
@@ -85,7 +90,7 @@ func TestTheTimeARenderServiceMayStayDownIsTheOperatorsToSay(t *testing.T) {
 	// unset: no front watches anything
 	renderer := httptest.NewServer(http.NotFoundHandler())
 	defer renderer.Close()
-	if w := hostGet(t, newFrontHandler(http.NotFoundHandler(), frontOptions{}, newSecurityRenderer(t).url, testInternalKey, time.Second), "GET", "app.example", "/healthz"); w.Code == 0 {
+	if w := hostGet(t, newFrontHandler(http.NotFoundHandler(), frontOptions{}, newSecurityRenderer(t).url, testInternalKey, testRenderWait), "GET", "app.example", "/healthz"); w.Code == 0 {
 		t.Error("unreachable")
 	}
 }

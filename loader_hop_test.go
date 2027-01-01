@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 	"testing"
-	"time"
 )
 
 func listMux() *http.ServeMux {
@@ -69,7 +68,7 @@ func TestTheInternalListenerAnswersALoaderUncompressed(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	// the front is handed the same routes behind the same middleware
-	public := newFrontHandler(Middleware(listMux()), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second)
+	public := newFrontHandler(Middleware(listMux()), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait)
 	publicAsk := func(accept string) *httptest.ResponseRecorder { return ask(public, accept, false) }
 	if w = publicAsk("gzip, deflate, br"); w.Header().Get("Content-Encoding") != "gzip" || gunzip(t, w.Body.Bytes()) != string(want) {
 		t.Errorf("the public port to a browser: Content-Encoding %q", w.Header().Get("Content-Encoding"))
