@@ -230,6 +230,8 @@ It is `jobs.SchemaUpgrade` on Postgres and `jobs.SchemaUpgradeSQLite` on SQLite,
 
 **`Counts` tells a job that waits from one that is due.** A job whose `run_at` is in the future was counted as `ready`; it is now `scheduled`, if it never ran, or `retrying`, if a run of it failed and the next one waits. A dashboard or an alert that reads `ready` as "everything not yet run" adds the two, and `waiting` in an app that enqueues jobs after others; one that reads it as "the backlog a worker could take now" has become right. Nothing fails where it is not changed: a number is smaller, and an alert on it stays quiet. `bunx borgo upgrade` names each line that reads `"ready"` of it, in Go and in the pages (`2.0/jobs-counts`). The rows did not change: both are `state = 'ready'` in the table, and a query of yours on `state` reads what it read.
 
+**`jobs.Dead` has a `Tenant`.** A struct of your own with the fields `Dead` had in 1.x, and a conversion of one into the other - `DeadJob(d)` - stops compiling: give yours `Tenant string` after its `Key`, or write the fields out. `bunx borgo upgrade` names the line (`2.0/jobs-dead`).
+
 ### New packages
 
 Four packages beside the core, each to import or not: the root package imports none of them, and an app that uses none carries none. All are provisional - usable, and still free to change in a minor with a note here - and all are the standard library alone.

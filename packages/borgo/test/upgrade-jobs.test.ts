@@ -1,5 +1,5 @@
 // What 2.0 changed in package jobs and no compiler, or only the compiler,
-// says: the states Counts tells apart.
+// says: the states Counts tells apart, and the field jobs.Dead gained.
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,5 +62,37 @@ describe("2.0/jobs-counts", () => {
     expect(await found("2.0/jobs-counts", { "api/work.go": go("var q *jobs.Queue", "", 'func is(state string) bool { return state == "ready" || state == "running" }') })).toEqual([]);
     rmSync(root, { recursive: true, force: true });
     expect(await found("2.0/jobs-counts", { "api/x.go": 'package api\n\nfunc is(s stats) bool { return s.Counts(1)["ready"] }\n' })).toEqual([]);
+  });
+});
+
+describe("2.0/jobs-dead", () => {
+  const FIELDS = ['\tID        int64     `json:"id"`', "\tKind, Key string", "\t// how many runs", "\tAttempts  int", "", '\tLastError string `json:"lastError"`', "\tCreatedAt time.Time // and", "\tDiedAt    time.Time"];
+  const dead = (fields: string[], use = "\t\tout = append(out, DeadJob(d))") => go("type DeadJob struct {", ...fields, "}", "", "func all(ctx context.Context, q *jobs.Queue) (out []DeadJob) {", "\tdead, _ := q.Dead(ctx, 50)", "\tfor _, d := range dead {", use, "\t}", "\treturn out", "}");
+  const lineOf = (text: string, word: string) => text.slice(0, text.indexOf(word)).split("\n").length;
+
+  test("a conversion to a struct with the fields of 1.x is named, with both ways out", async () => {
+    const text = dead(FIELDS);
+    const all = await found("2.0/jobs-dead", { "api/work.go": text });
+    expect(at(all)).toEqual([`manual api/work.go:${lineOf(text, "DeadJob(d)")}`]);
+    expect(all[0]!.message).toContain(`api/work.go:9`);
+    expect(all[0]!.message).toContain("Tenant string");
+  });
+
+  test("the struct in a type block and the conversion in another file of the app", async () => {
+    const types = ["package views", "", 'import "time"', "", "type (", "\tDeadJob struct {", ...FIELDS, "\t}", ")", ""].join("\n");
+    const work = go("func one(d jobs.Dead) views.DeadJob { return views.DeadJob(d) }", "", "func back(d views.DeadJob) { _ = jobs.Dead(d) }");
+    expect(at(await found("2.0/jobs-dead", { "views/types.go": types, "api/work.go": work }))).toEqual(["manual api/work.go:9", "manual api/work.go:11"]);
+  });
+
+  test("closed by either way out, and never opened by what compiles", async () => {
+    for (const text of [
+      dead([...FIELDS.slice(0, 2), "\tTenant string", ...FIELDS.slice(2)]),
+      dead(FIELDS, "\t\tout = append(out, DeadJob{ID: d.ID, Kind: d.Kind, Key: d.Key})"),
+      dead(["\tID int64", "\tKind string"], "\t\tout = append(out, DeadJob(d.ID))"),
+      go("type DeadJob jobs.Dead", "", "func one(d jobs.Dead) DeadJob { return DeadJob(d) }"),
+    ]) {
+      expect(await found("2.0/jobs-dead", { "api/work.go": text })).toEqual([]);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
