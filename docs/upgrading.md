@@ -206,6 +206,10 @@ Not breaks, and nothing to do for them:
 
 ### Data to migrate
 
+**Before this step, the way back.** An app that runs its migrations at the start cannot go back to its 1.x release once 2.0 has run one. 1.x's `migrate` refuses a database that records a file it does not have - `migrate: the database was migrated by a newer build` (`migrate.ErrAhead`) - and the app does not start. Two things bring it back: a backup taken before the deploy, which loses what was written since, or a bridge release, which loses nothing.
+
+A **bridge release** is the app still on 1.x with one thing more: the migration files the 2.0 release brings, the same bytes under the same names. Deploy it first. It applies them, and 1.x goes on working on the table below as it did. Then deploy 2.0, which finds nothing left to apply; if it has to go, the bridge starts on the same database. It holds for as long as 2.0 has run no migration the bridge lacks, so keep others out of that first release: a file of the app's own that 1.x code cannot live with, and the migrations of a package, which are recorded as `<package>/<file>` and 1.x has no place for.
+
 **The `borgo_jobs` table gains two columns and a table beside it.** An app that uses [package `jobs`](jobs.md) runs these statements, in a migration of its own, **before** it deploys 2.0:
 
 ```sql
