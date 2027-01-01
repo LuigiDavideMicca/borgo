@@ -84,16 +84,17 @@ func TestASignedAddressChangedIsRefusedByTheBucket(t *testing.T) {
 	if code, body, _ := get("GET", addr); code != 200 || body != "mine" {
 		t.Errorf("the file after all that: %d %q", code, body)
 	}
-	// and it ends: a second, then nothing
-	brief, err := s.SignedURL(ctx, "signed/mine.txt", time.Second, SignOptions{})
+	// and it ends: five seconds, then nothing. Not one: the date it is signed
+	// with has no fractions, and the one second could be over already
+	brief, err := s.SignedURL(ctx, "signed/mine.txt", 5*time.Second, SignOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if code, _, _ := get("GET", brief); code != 200 {
-		t.Fatalf("an address of a second, at once: %d", code)
+		t.Fatalf("an address of five seconds, at once: %d", code)
 	}
-	time.Sleep(2500 * time.Millisecond)
+	time.Sleep(6500 * time.Millisecond)
 	if code, body, _ := get("GET", brief); code == 200 {
-		t.Errorf("an address of a second, after it: %d %q", code, body)
+		t.Errorf("an address of five seconds, after them: %d %q", code, body)
 	}
 }
