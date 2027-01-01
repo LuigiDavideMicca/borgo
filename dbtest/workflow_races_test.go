@@ -518,6 +518,7 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
+		machine := stallsOf(t, b, db)
 		start(t, q)
 		// ready, and due in an hour: due now, the queue at times had claimed it
 		// before the Cancel below, which then has nothing to cancel
@@ -528,11 +529,14 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 		}
 		// a second down the chain and the settle it is at; under the race
 		// detector that one alone was seen to take most of another
-		atMost := 5 * time.Second
+		atMost := 2 * time.Second
+		if b.name == "sqlite" {
+			atMost = 5 * time.Second // nothing says there when the disk stood still
+		}
 		if raceOn {
 			atMost = 10 * time.Second
 		}
-		if took := time.Since(t0); took > atMost {
+		if took := machine.without(t0); took > atMost {
 			t.Fatalf("Cancel of the head of a chain of %d returned after %v", n, took)
 		}
 		// while the cascade goes on, a job of another kind is run as at any other
@@ -540,8 +544,10 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 		// 237 ms was the longest of 1,600 waits measured. The race detector makes
 		// a settle some thirty times slower, and the turn as much rarer: what is
 		// held to there is that the job is run, and long before the chain is over
-		// and the disk may stand still for a second or two
-		patience := 5 * time.Second
+		patience := time.Second
+		if b.name == "sqlite" {
+			patience = 5 * time.Second // the disk may stand still for a second or two
+		}
 		if raceOn {
 			patience = 10 * time.Second
 		}
@@ -550,7 +556,7 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 			t1 := time.Now()
 			q.Enqueue(ctx, db, "other", strconv.Itoa(i), "")
 			for others.Load() == before {
-				if time.Since(t1) > patience {
+				if machine.without(t1) > patience {
 					t.Fatalf("a job of another kind waited more than %v during the cascade (%d dead of %d)", patience, count(db, "state = 'dead'"), n-1)
 				}
 				time.Sleep(5 * time.Millisecond)

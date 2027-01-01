@@ -518,7 +518,7 @@ func TestTheReaperKeepsItsTimeBesideALongCascade(t *testing.T) {
 		// hundred times its own
 		n := 4000
 		if b.name == "sqlite" && !raceOn {
-			n = 15000
+			n = 20000
 		}
 		tx, _ := db.Begin()
 		var prev, head int64
@@ -563,7 +563,13 @@ func TestTheReaperKeepsItsTimeBesideALongCascade(t *testing.T) {
 		}
 		late := machine.without(t0)
 		t.Logf("given back %v after its hold had run out, Reap = 1s; %d of %d were still to be cancelled then, %d now", late.Round(10*time.Millisecond), left, n, count(db, "waiting = 1"))
-		if late > 10*time.Second {
+		atMost := 3 * time.Second
+		if b.name == "sqlite" {
+			// nothing says there when the disk stood still; what is left of
+			// the chain takes nine
+			atMost = 6 * time.Second
+		}
+		if late > atMost {
 			t.Errorf("given back %v after, Reap = 1s: the reaper waited for the passes over the chain", late.Round(10*time.Millisecond))
 		}
 	})
