@@ -50,7 +50,11 @@ const step: Step = {
       }
     }
     const types = app.read(".borgo/api-types.d.ts");
-    if (types !== null && app.exists("api") && /^\s*"[A-Z]+ \/[^"]*": \{/m.test(types) && !/^\s*"[A-Z]+ \/[^"]*": \{[^\n]*\berrors: /m.test(types)) {
+    // an app whose routes refuse with nothing borgogen can read has no errors
+    // in its types, whoever wrote them: what 2.0 alone writes is in the file
+    // beside them, which the same run writes for every app
+    const by2 = /\.ExpectMounted\(/.test(app.read("api/borgo.gen.go") ?? "");
+    if (!by2 && types !== null && app.exists("api") && /^\s*"[A-Z]+ \/[^"]*": \{/m.test(types) && !/^\s*"[A-Z]+ \/[^"]*": \{[^\n]*\berrors: /m.test(types)) {
       found.push({
         file: ".borgo/api-types.d.ts",
         line: 1,
