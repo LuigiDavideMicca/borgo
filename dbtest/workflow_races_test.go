@@ -294,12 +294,18 @@ func TestNothingRunsEarlyUnderRetriesCancelsAndDiscards(t *testing.T) {
 				moved, deadline = now, time.Now().Add(20*time.Second)
 			}
 			var run, due, stuck int
-			db.QueryRow(`select count(*) from borgo_jobs where state = 'running'`).Scan(&run)
-			db.QueryRow(`select count(*) from borgo_jobs where state = 'ready' and waiting = 0`).Scan(&due)
-			db.QueryRow(`select count(*) from borgo_jobs j where j.waiting = 1 and j.state = 'ready' and (
+			// in one statement: asked one after the other, a job claimed between the
+			// first and the second is in neither, and ends before the third is acted on
+			if err := db.QueryRow(`select
+			  (select count(*) from borgo_jobs where state = 'running'),
+			  (select count(*) from borgo_jobs where state = 'ready' and waiting = 0),
+			  (select count(*) from borgo_jobs j where j.waiting = 1 and j.state = 'ready' and (
 			     not exists (select 1 from borgo_job_deps d where d.job_id = j.id)
 			  or exists (select 1 from borgo_job_deps d left join borgo_jobs a on a.id = d.after_id
-			              where d.job_id = j.id and (a.id is null or a.state in ('done', 'dead'))))`).Scan(&stuck)
+			              where d.job_id = j.id and (a.id is null or a.state in ('done', 'dead')))))`).Scan(&run, &due, &stuck); err != nil {
+				last = err.Error()
+				continue
+			}
 			last = fmt.Sprintf("running=%d due=%d stuck=%d", run, due, stuck)
 			if run == 0 && due == 0 && stuck == 0 {
 				quiet = true
