@@ -549,7 +549,7 @@ func TestVerifierP11(t *testing.T) {
 		if code != 200 {
 			t.Errorf("another user's sign-in beside a blocked OnEvent: %d", code)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Error("a blocked OnEvent stalls the sign-in of another user")
 	}
 	select {

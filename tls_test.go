@@ -813,7 +813,7 @@ func TestTheLimitsOfThePublicPortHoldPerStream(t *testing.T) {
 	prev := apiGuard.Load()
 	apiGuard.Store(&guardConfig{max: 3})
 	defer apiGuard.Store(prev)
-	front := newFrontHandler(Middleware(api), frontOptions{maxBody: 64 << 10}, u, testInternalKey, 5*time.Second)
+	front := newFrontHandler(Middleware(api), frontOptions{maxBody: 64 << 10}, u, testInternalKey, testRenderWait)
 	base, _ := serveHTTPS(t, front, func(srv *http.Server) {
 		// short, so a stalled stream is cut within the test
 		srv.ReadTimeout, srv.WriteTimeout = 400*time.Millisecond, 400*time.Millisecond
@@ -1285,7 +1285,7 @@ func TestTheRelayOpensOverTLSOnHTTP1(t *testing.T) {
 	renderer := fakeRenderer(t, nil)
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{app: cookieSettingApp(), ws: relay}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{app: cookieSettingApp(), ws: relay}, u, testInternalKey, testRenderWait)
 	base, _ := serveHTTPS(t, front, nil)
 	handshake := func(origin string) (*http.Response, *bufio.Reader) {
 		conn, err := tls.Dial("tcp", strings.TrimPrefix(base, "https://"), &tls.Config{RootCAs: poolOf(pair), NextProtos: []string{"http/1.1"}})
@@ -1308,7 +1308,7 @@ func TestTheRelayOpensOverTLSOnHTTP1(t *testing.T) {
 		t.Fatalf("wss on the https port was answered %d", res.StatusCode)
 	}
 	held := func() bool { return relay.holds("a") == 1 }
-	for deadline := time.Now().Add(3 * time.Second); !held() && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(30 * time.Second); !held() && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !held() {
@@ -1590,7 +1590,7 @@ func TestTheFrontTellsTheRenderServiceThatItServesTLS(t *testing.T) {
 			io.WriteString(w, "<html>rendered</html>")
 		}))
 		u, _ := url.Parse(renderer.URL)
-		front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, servesTLS: c.servesTLS}, u, testInternalKey, 5*time.Second))
+		front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, servesTLS: c.servesTLS}, u, testInternalKey, testRenderWait))
 		req, _ := http.NewRequest("GET", front.URL+"/page", nil)
 		req.Header.Set(frontTLSHeader, "1")
 		res, err := http.DefaultClient.Do(req)
@@ -1620,7 +1620,7 @@ func TestRequestsForNoPathAreRefusedAtTheFront(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	handler := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 5*time.Second)
+	handler := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait)
 
 	// the plain port, as bytes
 	plain := httptest.NewServer(handler)

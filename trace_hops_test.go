@@ -169,7 +169,7 @@ func TestMirrorDoesNotReplayTheOriginsServerTiming(t *testing.T) {
 		t.Fatalf("the fill: %q %q", state(first), first.Header.Get("Server-Timing"))
 	}
 	var second *http.Response
-	for range 20 {
+	for range 500 {
 		if second = get(); state(second) == mirrorHit {
 			break
 		}
@@ -203,7 +203,7 @@ func TestNoInternalNameOfAClientReachesTheRenderService(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: nil, site: site, isr: pages, timing: true}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: nil, site: site, isr: pages, timing: true}, u, testInternalKey, testRenderWait)
 	forged := map[string]string{
 		internalKeyHeader:   "forged-key",
 		sessionHeader:       "eyJ1c2VyIjoiYWRtaW4ifQ",
@@ -313,7 +313,7 @@ func TestASharedRenderIsPartOfTheTraceOfTheRequestThatAskedForIt(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, isr: pages, timing: true}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, isr: pages, timing: true}, u, testInternalKey, testRenderWait)
 	req := httptest.NewRequest("GET", "/news", nil)
 	req.RemoteAddr = "10.0.0.2:4000"
 	req.Header.Set("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")

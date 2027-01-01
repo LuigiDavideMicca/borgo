@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"net"
@@ -59,8 +60,20 @@ func TestTheBannerNamesTheAddressListenedOn(t *testing.T) {
 			ln.Close()
 		}
 		out := printed(t, func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			go func() {
+				// the line is said before the port answers
+				for i := 0; i < 300 && ctx.Err() == nil; i++ {
+					if conn, err := net.Dial("tcp", net.JoinHostPort(cmp.Or(c.host, "127.0.0.1"), port)); err == nil {
+						conn.Close()
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				time.Sleep(50 * time.Millisecond)
+				cancel()
+			}()
 			if err := ServeContext(ctx); err != nil {
 				t.Error(err)
 			}

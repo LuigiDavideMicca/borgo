@@ -50,11 +50,11 @@ func TestPoolConnWaitsOnlySoLongForAConnection(t *testing.T) {
 	}
 	// given back, the connection is the next caller's, and it outlives the wait
 	held.Close()
-	conn, err := PoolConn(context.Background(), db, 50*time.Millisecond)
+	conn, err := PoolConn(context.Background(), db, 2*time.Second)
 	if err != nil {
 		t.Fatalf("a free pool gave %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
+	time.Sleep(2100 * time.Millisecond)
 	if err := conn.Raw(func(any) error { return nil }); err != nil {
 		t.Errorf("the connection ended with the wait: %v", err)
 	}

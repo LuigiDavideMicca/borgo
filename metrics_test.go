@@ -197,18 +197,21 @@ func TestObserveRequestsUnwrapsForTheResponseController(t *testing.T) {
 // second served pages with no language, redirect or trailing slash meanwhile
 func TestPolicySourceAsksAgainAtOnceAfterAQuickRefusal(t *testing.T) {
 	var fetches int32
-	p := &policySource{fetch: func() (string, []policyEntry, []redirectRule, error) {
+	now := time.Now()
+	p := &policySource{now: func() time.Time { return now }, fetch: func() (string, []policyEntry, []redirectRule, error) {
 		if atomic.AddInt32(&fetches, 1) == 1 {
 			return "", nil, nil, errors.New("connection refused")
 		}
 		return "b1", []policyEntry{{pattern: "/x"}}, nil, nil
 	}}
+	asked := time.Now()
 	captureLog(t, func() {
 		if _, _, ok := p.lookupPattern("/x"); ok {
 			t.Error("a table was found from a refused fetch")
 		}
 	})
-	time.Sleep(50 * time.Millisecond)
+	// it is remembered for as long as it took, and on a slow machine a refusal is slow
+	now = now.Add(time.Since(asked))
 	if _, pattern, ok := p.lookupPattern("/x"); !ok || pattern != "/x" {
 		t.Errorf("the render service answers and the table is not read: ok=%v pattern=%q fetches=%d", ok, pattern, fetches)
 	}
