@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -39,7 +40,14 @@ func hit(h http.HandlerFunc, remote string) *httptest.ResponseRecorder {
 }
 
 // Limit: so many per key in a window, then 429 with the wait, then again
+//
+// On a clock that moves only when the test sleeps: on the machine's the window
+// could end between the third request and the fourth
 func TestLimitAnswers429PastTheCountAndLetsTheNextWindowIn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { limitAnswers429(t) })
+}
+
+func limitAnswers429(t *testing.T) {
 	served := 0
 	h := Limit(3, 150*time.Millisecond, nil)(func(w http.ResponseWriter, r *http.Request) { served++ })
 	for i := 0; i < 3; i++ {
