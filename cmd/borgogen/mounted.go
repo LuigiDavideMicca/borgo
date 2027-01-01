@@ -161,7 +161,13 @@ func collectMounted(root string, cfg *packages.Config, api *packages.Package) []
 		return nil
 	}
 	sources := []*packages.Package{api}
-	if mains, err := packages.Load(cfg, "."); err == nil && len(mains) == 1 && mains[0].TypesInfo != nil {
+	mains, err := packages.Load(cfg, ".")
+	if err != nil {
+		// go was stopped, not the app wrong: without main.go what it mounts
+		// would be missing, and nothing of it refused
+		fail("main.go could not be read for the packages it mounts: %v", err)
+	}
+	if len(mains) == 1 && mains[0].TypesInfo != nil {
 		// errors in it are not refused here: go build says them, and what
 		// is needed of it is its calls
 		sources = append(sources, mains[0])
