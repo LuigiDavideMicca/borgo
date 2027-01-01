@@ -280,10 +280,19 @@ func TestNothingRunsEarlyUnderRetriesCancelsAndDiscards(t *testing.T) {
 		close(stop)
 		wg.Wait()
 		// quiet: nothing running, nothing due, and nothing waiting that a settle would move
-		var last string
-		deadline := time.Now().Add(20 * time.Second)
+		// - within twenty seconds of the last thing that moved: three queues over
+		// one file on a loaded disk are at what is left for longer than that, and
+		// a job that is forgotten moves nothing
+		var last, moved string
+		began := time.Now()
+		deadline := began.Add(20 * time.Second)
 		quiet := false
-		for time.Now().Before(deadline) {
+		for time.Now().Before(deadline) && time.Since(began) < 3*time.Minute {
+			var now string
+			db.QueryRow(`select cast(count(*) as text) || ' ' || cast(sum(attempts) as text) || ' ' || cast(max(updated_at) as text) from borgo_jobs`).Scan(&now)
+			if now != moved {
+				moved, deadline = now, time.Now().Add(20*time.Second)
+			}
 			var run, due, stuck int
 			db.QueryRow(`select count(*) from borgo_jobs where state = 'running'`).Scan(&run)
 			db.QueryRow(`select count(*) from borgo_jobs where state = 'ready' and waiting = 0`).Scan(&due)
