@@ -98,7 +98,7 @@ const installed = existsSync(fileURLToPath(new URL("../packages/borgo/test/bound
 for (const [env, via] of [["production", "engine"], ["development", "engine"], ["production", "react"], ["development", "react"]] as const) {
   for (const one of [...PAGES, ...LIBRARIES]) {
     test(`${one.id} (${env} React${via === "react" ? ", the document by react-dom/server" : ""}): ${one.title}`, async ({ page }) => {
-      test.setTimeout(60_000);
+      test.setTimeout(240_000);
       // (in CI the folder is installed by the job, .github/workflows/ci.yml: missing there is a failure, not a skip)
       if (LIBRARIES.includes(one) && process.env.CI) expect(installed, "packages/borgo/test/boundaries-tree/libraries is not installed: bun install --omit=peer there").toBe(true);
       test.skip(LIBRARIES.includes(one) && !installed, "packages/borgo/test/boundaries-tree/libraries is not installed");

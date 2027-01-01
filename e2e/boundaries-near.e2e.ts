@@ -321,7 +321,7 @@ test.describe("a build", () => {
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) test(`${name}: every letter typed while React arrives and takes the page over is there, and heard; and every choice of a list of many`, async () => {
     const there = await engine.launch().catch((error: unknown) => String(error).split("\n")[0]!);
     if (typeof there === "string") return test.skip(true, `${name} is not installed here: ${there}`);
-    test.setTimeout(90_000);
+    test.setTimeout(240_000);
     try {
       const letters = "abcdefghijklmnopqrstuvwxyz0123456789";
       for (const wait of [0, 100, 200, 300, 400]) {

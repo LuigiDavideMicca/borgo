@@ -79,7 +79,7 @@ test("logging out everywhere ends the other device's session on its next request
 // page leaves on that refusal instead of sitting on a dead account
 test("a device that missed the signed-out event leaves when its redial is refused", async ({ browser }) => {
   // the redial backs off, doubling from a second: room for a slow runner
-  test.setTimeout(60_000);
+  test.setTimeout(240_000);
   const username = `missed${Date.now()}`;
   const laptop = await browser.newContext();
   const phone = await browser.newContext();

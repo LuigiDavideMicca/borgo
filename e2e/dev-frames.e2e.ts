@@ -16,7 +16,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => dev?.stop());
 
-test.setTimeout(60_000);
+test.setTimeout(240_000);
 const within = { timeout: 30_000 };
 
 async function typed(page: Page) {

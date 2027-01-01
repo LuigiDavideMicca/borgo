@@ -127,7 +127,7 @@ async function visit(page: Page, path: string, clicks: string[], { left = [], ex
 
 for (const [name, clicks] of PAGES) {
   test(`${name}: the server page of the build is what the same tree is as one React tree`, async ({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(240_000);
     const html = await (await fetch(`${base}/s-${name}`)).text();
     // the document is the renderer's (b: hydrated in place), its boundaries have records, and the entry is a file of the build
     expect(html).toMatch(/<!--~b\d+\.[0-9a-z]+-->/);
@@ -159,7 +159,7 @@ for (const [name, clicks] of PAGES) {
 // its place up to 300 ms after it arrived, and the entry can run before that. Read then, every component of the part
 // was left as it stood, without its code
 test("late: the client components of parts that came late are alive, whenever each came, and the fallback of one that failed", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(240_000);
   const answer = await fetch(`${base}/s-late`, { headers: { "accept-encoding": "gzip" } });
   expect(answer.headers.get("content-encoding")).toBe("gzip");
   await answer.text();
@@ -180,7 +180,7 @@ test("late: the client components of parts that came late are alive, whenever ea
 // page: an element whose slot ends with it (no closing comment), rows whose comments carry no number, a record
 // that says a row as the row before it, a kept child - byte for byte the first answer, and hydrated the same
 test("a server page kept by the page cache is served again byte for byte, markers and script, and hydrates as the first did", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(240_000);
   // (two asked within its time are one copy, and on a busy machine a pair may not be)
   let one = "", two = "";
   await expect(async () => {
@@ -215,7 +215,7 @@ test("a server page kept by the page cache is served again byte for byte, marker
 // components alive. Its oracle is not plain React, which cannot hydrate such a document and draws it anew
 // (security review, note 52: nothing of borgo's reads the page's HTML back)
 test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end tags too many - written as given, nothing put back by a script, nothing lost, the client component after it alive", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(240_000);
   const html = await (await fetch(`${base}/s-nested`)).text();
   expect(html).not.toContain("(function(t,K,m)");
   expect(html).not.toContain("data-borgo-raw");

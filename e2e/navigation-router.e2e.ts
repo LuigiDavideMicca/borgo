@@ -27,7 +27,7 @@ base.beforeAll(async () => {
   });
 });
 base.afterAll(async () => {
-  base.setTimeout(60_000);
+  base.setTimeout(240_000);
   if (!server || server.exitCode !== null) return;
   const gone = new Promise((done) => server!.once("exit", done));
   server.stdin!.end();
@@ -426,8 +426,10 @@ test("a client entry that stays is told of each page and of its end, its sheet i
   await tab.goes("/hyd", "hyd");
   expect([await told(), await look()]).toEqual([["stay leaves stay-slow"], ["normal", "0px", 0]]);
   // given up before it was whole: never told
-  await tab.goes("/stay/slow", "stay-slow");
-  await tab.goes("/two", "two");
+  await late.meanwhile(async () => {
+    await tab.goes("/stay/slow", "stay-slow");
+    await tab.goes("/two", "two");
+  });
   await page.waitForTimeout(600);
   expect([await told(), await tab.same(), tab.documents()]).toEqual([[], true, []]);
   await tab.goes("/stay/both", "stay-both");

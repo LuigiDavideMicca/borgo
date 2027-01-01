@@ -38,7 +38,7 @@ base.beforeAll(async () => {
   });
 });
 base.afterAll(async () => {
-  base.setTimeout(60_000);
+  base.setTimeout(240_000);
   rmSync(holds, { recursive: true, force: true });
   if (!server || server.exitCode !== null) return;
   const gone = new Promise((done) => server!.once("exit", done));

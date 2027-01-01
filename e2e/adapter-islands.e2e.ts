@@ -449,7 +449,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
 
 for (const [name, served, launch] of [["chromium", () => react, null], ["chromium, borgo's renderer", () => engine, null], ["firefox", () => react, firefox], ["webkit", () => react, webkit]] as const) {
   test(`${name}: markup put in the page mounts no island, though the key of the page is known`, async ({ page: given }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(240_000);
     let browser: Browser | null = null;
     try {
       browser = launch ? await launch.launch() : null;

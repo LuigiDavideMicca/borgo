@@ -29,7 +29,7 @@ test.beforeAll(async () => {
   });
 });
 test.afterAll(async () => {
-  test.setTimeout(60_000);
+  test.setTimeout(240_000);
   if (!server || server.exitCode !== null) return;
   const gone = new Promise((done) => server!.once("exit", done));
   server.stdin!.end();

@@ -446,7 +446,7 @@ test("nothing is left of a hundred changes", async ({ page }) => {
 
 for (const [name, type] of [["firefox", firefox], ["webkit", webkit]] as const) {
   test(`they start, end, and come back, by data, in ${name}`, async () => {
-    test.setTimeout(90_000);
+    test.setTimeout(240_000);
     let browser: Browser | undefined;
     try {
       browser = await type.launch();

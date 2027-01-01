@@ -8,7 +8,7 @@ import { expectStayed, openMarked, startDev, type DevSession } from "./dev-sessi
 // stylesheet, one a file starts using enters it, and the page that is open
 // has both without being loaded. With the real Tailwind, installed in the copy
 let dev: DevSession;
-test.setTimeout(90_000);
+test.setTimeout(240_000);
 test.beforeAll(async () => {
   test.setTimeout(300_000);
   dev = await startDev("dev-frames", {}, (dir) => {

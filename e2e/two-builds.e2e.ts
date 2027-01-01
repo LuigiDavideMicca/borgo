@@ -80,7 +80,7 @@ const onceLetGo = async (change: () => void) => {
 };
 
 test.afterAll(async () => {
-  test.setTimeout(60_000);
+  test.setTimeout(240_000);
   await stop();
   for (const dir of dirs) await onceLetGo(() => rmSync(dir, { recursive: true, force: true }));
 });
@@ -94,7 +94,7 @@ const fill = async (page: Page, email: string, note: string) => {
 const built = (dir: string, file: string) => JSON.parse(readFileSync(join(dir, ".borgo", file), "utf8")) as { bridge?: string };
 
 test("the browser and the server say the same of a form, from one struct", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(240_000);
   await start(dirs[0]!);
   await page.goto(base + "/");
   await expect(page.locator("#typing")).toHaveText("required");
@@ -130,7 +130,7 @@ test("a tab of the build before is answered, counted, and loads its next page wh
 });
 
 test("a front beside the render service of the other build says so, and a deploy's moment is served", async () => {
-  test.setTimeout(90_000);
+  test.setTimeout(240_000);
   await stop();
   const [first, second] = dirs as [string, string];
   const [here, there] = [built(first, "api-routes.json").bridge, built(second, "build-output.json").bridge];

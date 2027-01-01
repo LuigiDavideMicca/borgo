@@ -233,13 +233,17 @@ export function byLine(tab: Tab = {}) {
   // (`of`: what the runtime gives the reader, with something of it changed)
   const { files = {}, spent = 0, of = (kit) => kit, ...more } = tab as { files?: Record<string, unknown>; spent?: number; of?: (kit: any) => any };
   const file = (name: string) => files[name] as string;
+  let drawn = false, over = false;
+  const shown = () => ((drawn = true), (more as { shown?: () => void }).shown?.());
   const done = (async () => {
     const [entry, client] = (await Promise.all([load("/file/entry.js"), load("/file/nav.js")])) as [Entry, { navigate: Navigate }];
     const kit = of(entry.nav[2]()) as { flushSync: (f: () => void) => void };
     // (`spent`: how much of the stack is in use already where React is asked to draw)
     const at = Math.floor(spent && spent * room());
-    await client.navigate(spent ? { ...kit, flushSync: (f: () => void) => void down(at, () => kit.flushSync(f)) } : kit, source, { build: "b", held: new Map(Object.entries(files)), csrf: () => "token", file, signal: stop.signal, load: (why: string, page: boolean, e?: Error) => (said.push(`load ${why} ${page}`), (one.error = e?.stack)), go: (at: string) => said.push("go " + at), ...more });
+    await client.navigate(spent ? { ...kit, flushSync: (f: () => void) => void down(at, () => kit.flushSync(f)) } : kit, source, { build: "b", held: new Map(Object.entries(files)), csrf: () => "token", file, signal: stop.signal, load: (why: string, page: boolean, e?: Error) => (said.push(`load ${why} ${page}`), (one.error = e?.stack)), go: (at: string) => said.push("go " + at), ...more, shown });
   })();
+  const ends = () => void (over = true);
+  done.then(ends, ends);
   const one = {
     said,
     done,
@@ -250,6 +254,8 @@ export function byLine(tab: Tab = {}) {
     feed: async (line: unknown) => {
       if (!one.cancelled) to.enqueue(new TextEncoder().encode(typeof line === "string" ? line : JSON.stringify(line) + "\n"));
       await new Promise((r) => setTimeout(r, 4));
+      // (the page's own line: until the page is this one's, or is not to be. Who clicks before that clicks on the one before it)
+      if (Array.isArray(line) && line[0] === "n") for (let i = 0; i < 600 && !drawn && !over && !said.length && !one.cancelled && !stop.signal.aborted; i++) await new Promise((r) => setTimeout(r, 5));
     },
     end: async () => {
       if (!one.cancelled) to.close();

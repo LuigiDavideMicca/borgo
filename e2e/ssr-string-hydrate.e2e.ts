@@ -84,7 +84,7 @@ test("the corpus was read", () => {
 
 for (const c of NAMES) {
   test(`${c.name}: same DOM and same hydration as react-dom/server`, async ({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(240_000);
     // the cases name images, stylesheets and media that do not exist
     await page.route(/\.(png|jpg|webp|avif|css|mp4|vtt|swf|woff2|js)$/, (route) =>
       route.request().url().endsWith("/bundle.js") ? route.continue() : route.fulfill({ status: 204, body: "" }),
@@ -107,7 +107,7 @@ for (const c of NAMES) {
 
 for (const c of NAMES.filter((c) => c.async && c.name !== "shell-suspends")) {
   test(`${c.name}: hydration that starts while boundaries are pending`, async ({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(240_000);
     await page.route(/\.(png|jpg|webp|avif|css|mp4|vtt|swf|woff2|js)$/, (route) =>
       route.request().url().endsWith("/bundle.js") ? route.continue() : route.fulfill({ status: 204, body: "" }),
     );

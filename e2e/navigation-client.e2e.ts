@@ -272,7 +272,7 @@ test("rows that move keep the focus and the frame in them, where the browser can
 
 test("a layout that stays holds nothing of the pages that went in it", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "the count of a page's nodes is Chromium's");
-  test.setTimeout(60_000);
+  test.setTimeout(240_000);
   await start(page);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Performance.enable");

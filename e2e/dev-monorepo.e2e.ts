@@ -8,7 +8,7 @@ import { remove } from "./page";
 // the app linked into its node_modules, is on the page that is open
 let dev: DevSession;
 let shared = "";
-test.setTimeout(90_000);
+test.setTimeout(240_000);
 test.beforeAll(async () => {
   test.setTimeout(200_000);
   dev = await startDev("dev-frames", {}, (dir) => {

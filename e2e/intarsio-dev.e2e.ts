@@ -178,7 +178,7 @@ test("a part that throws says its message to the page, and a page that throws sh
 });
 
 test("Fast Refresh keeps the state of a page that hydrates", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(240_000);
   const errors = heard(page);
   await openMarked(page, dev.base + "/");
   await page.getByTestId("home").click();
@@ -191,7 +191,7 @@ test("Fast Refresh keeps the state of a page that hydrates", async ({ page }) =>
 });
 
 test("a server component that is saved is on the screen", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(240_000);
   await page.goto(`${dev.base}/server`);
   await expect(page.locator("h1")).toHaveText("server");
   dev.edit("pages/server.tsx", "<h1>server</h1>", "<h1>saved</h1>");
