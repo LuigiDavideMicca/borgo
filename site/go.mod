@@ -17,4 +17,4 @@ require (
 )
 
 // to develop against a local borgo checkout instead, uncomment:
-// replace github.com/LuigiDavideMicca/borgo => ../path/to/borgo
+// replace github.com/LuigiDavideMicca/borgo/v2 => ../path/to/borgo
