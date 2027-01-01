@@ -1,6 +1,6 @@
 // The app of e2e/navigation-over.e2e.ts: server pages shown over another one, in a slot of a layout they share
 import { navigationForms } from "./navigation-forms";
-import { navigationRouterFiles } from "./navigation-router-app";
+import { after, navigationRouterFiles } from "./navigation-router-app";
 
 const data = "export const hydrate = false;\n";
 const loader = 'import type { LoaderContext } from "borgo-framework";\n';
@@ -9,7 +9,7 @@ const link = (to: string, name = to) => `<a href="${to}" data-to="${name}">${nam
 const page = (name: string, body = "", head = "") => `${head}export default function Page(props: any) {\n  return <main data-page="${name}"><h1>${name}</h1>${body}</main>;\n}\n`;
 const over = (name: string, body = "", head = "") => `${head}export default function Over(props: any) {\n  return <div data-over="${name}"><h2>${name}</h2>${body}</div>;\n}\n`;
 const tasks = 'export const loader = async ({ api, params }: LoaderContext) => {\n  const mine = api as any;\n  return { id: (params as any).id ?? "", tasks: (await mine("GET /api/tasks")) as Record<string, boolean> };\n};\n';
-const after = "const after = (ms: number) => new Promise((done) => setTimeout(done, ms));\n";
+
 const part = (ms: number) => `import { Suspense } from "react";\n${after}async function Part() {\n  await after(${ms});\n  return <p id="part"><Counter name="part" /></p>;\n}\n`;
 const slot = "export default function Layout({ children, modal }: any) {\n  return <section>{children}<aside id=\"slot\" style={{ position: \"fixed\", top: 0, right: 0, background: \"#fff\" }}>{modal}</aside></section>;\n}\n";
 const nothing = "export default () => null;\n";

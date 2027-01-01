@@ -5,15 +5,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, type Page, type Request } from "@playwright/test";
+import { aheadOn, door, hold, hydrated } from "./page";
 
 const program = fileURLToPath(new URL("../packages/borgo/test/navigation-client/served.ts", import.meta.url));
 const given = process.env.BORGO_E2E_ROUTER;
+// the parts that come later, and the loaders that take long, wait for what is done here
+const late = door("router");
 let server: ChildProcess | undefined;
 let app: { base: string; build: string };
 
 base.beforeAll(async () => {
   base.setTimeout(240_000);
-  server = spawn("bun", [program, ...(given ? [given] : [])], { env: { ...process.env, BORGO_SERVED_APP: "router", NODE_ENV: "production", BORGO_HOST: "127.0.0.1" }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  server = spawn("bun", [program, ...(given ? [given] : [])], { env: { ...process.env, BORGO_SERVED_APP: "router", NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_E2E_HOLD: late.file }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   app = await new Promise((resolve, reject) => {
     let out = "";
     server!.stdout!.on("data", (d: Buffer) => {
@@ -36,7 +39,10 @@ class Tab {
   asked: { kind: "document" | "nav" | "props" | "view"; path: string; ahead: boolean }[] = [];
   wrong: string[] = [];
   why: string[] = [];
+  // comes to a link, and its page has been asked for ahead
+  ahead: ReturnType<typeof aheadOn>;
   constructor(readonly page: Page) {
+    this.ahead = aheadOn(page);
     page.on("request", (request: Request) => {
       const url = new URL(request.url());
       if (url.origin !== app.base) return;
@@ -74,7 +80,14 @@ class Tab {
     await this.shows(name);
   }
   count = (name: string, n: number) => expect(this.page.locator(`[data-counter="${name}"]`)).toContainText(`${name} ${n}`);
-  press = (name: string) => this.page.locator(`[data-counter="${name}"]`).click();
+  // how often a page was asked for, in whatever way
+  times = (path: string) => this.asked.filter((one) => one.path === path).length;
+  press = (name: string) => this.clicks(`[data-counter="${name}"]`);
+  ring = (name = "") => this.clicks(name ? `[data-bell="${name}"]` : "[data-bell]");
+  private async clicks(what: string) {
+    await hydrated(this.page.locator(what));
+    await this.page.locator(what).click();
+  }
   scroll = () => this.page.evaluate(() => Math.round(scrollY));
   focus = () => this.page.evaluate(() => document.activeElement?.tagName);
   said = () => this.page.evaluate(() => document.getElementById("borgo-announcer")?.textContent ?? null);
@@ -95,14 +108,20 @@ test("a page by data is one the tab has shown, or that was come to before it was
   await tab.goes("/two", "two");
   expect([await tab.same(), tab.documents(), tab.data(), tab.why]).toEqual([false, ["/two"], [], ["cold"]]);
   await tab.open("/", true);
+  // (clicked as the request ahead leaves: that is no head start)
+  await page.evaluate(() => {
+    const ask = self.fetch;
+    self.fetch = ((...of: Parameters<typeof fetch>) => {
+      if (new Headers(of[1]?.headers).has("X-Borgo-Prefetch")) queueMicrotask(() => document.querySelector<HTMLElement>('[data-to="/two"]')!.click());
+      return ask(...of);
+    }) as typeof fetch;
+  });
   await over("/two");
-  await page.waitForTimeout(80);
-  await tab.goes("/two", "two");
+  await tab.shows("two");
   expect([await tab.same(), tab.documents()]).toEqual([false, ["/two"]]);
   // come to: by data, and from then on without that
   await tab.open("/", true);
-  await over("/two");
-  await page.waitForTimeout(250);
+  await tab.ahead(page.locator('[data-to="/two"]'), () => over("/two"));
   await tab.goes("/two", "two");
   await tab.goes("/", "home");
   // (and says which templates it has, which do not come again)
@@ -229,8 +248,10 @@ test("scroll: the top, a hash, and where each entry was left - again once a part
   await tab.at("/tall#deep");
   await expect(tab.page.locator("#deep")).toBeInViewport();
   await tab.goes("/two", "two");
-  await tab.goes("/tall#later", "tall");
-  expect(await tab.scroll()).toBe(0);
+  await late.meanwhile(async () => {
+    await tab.goes("/tall#later", "tall");
+    expect(await tab.scroll()).toBe(0);
+  });
   await expect(tab.page.locator("#later")).toBeInViewport();
   // the page is short until its part comes
   await tab.goes("/late", "late");
@@ -239,16 +260,21 @@ test("scroll: the top, a hash, and where each entry was left - again once a part
   await tab.page.waitForTimeout(150);
   const left = await tab.scroll();
   await tab.goes("/two", "two");
-  await tab.page.goBack();
-  await tab.shows("late");
-  expect(await tab.scroll()).toBeLessThan(left);
+  await late.meanwhile(async () => {
+    await tab.page.goBack();
+    await tab.shows("late");
+    expect(await tab.scroll()).toBeLessThan(left);
+  });
   await expect(tab.page.locator("#part")).toBeVisible();
   await expect.poll(tab.scroll).toBe(left);
   // ...but not if the visitor has scrolled meanwhile
   await tab.goes("/two", "two");
-  await tab.page.goBack();
-  await tab.shows("late");
-  await tab.page.evaluate(() => scrollTo(0, 100));
+  await late.meanwhile(async () => {
+    await tab.page.goBack();
+    await tab.shows("late");
+    // (and the page has been told of it)
+    await tab.page.evaluate(() => (scrollTo(0, 100), new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))));
+  });
   await expect(tab.page.locator("#part")).toBeVisible();
   await tab.page.waitForTimeout(200);
   expect(await tab.scroll()).toBe(100);
@@ -373,10 +399,12 @@ test("a client entry that stays is told of each page and of its end, its sheet i
   expect([await told(), await look()]).toEqual([["stay runs", "stay /stay/a stay-a"], ["3px", "0px", 1]]);
   // read again: the page is the same, and its entry begins again with it
   await tab.press("stay-a");
+  await hydrated(page.locator("[data-go]"));
   await page.locator("[data-go]").click();
   await tells(["stay leaves stay-a", "stay /stay/a stay-a"]);
   await tab.press("stay-a");
   const n = await page.locator("[data-counter]").textContent();
+  await hydrated(page.locator("[data-go]"));
   await page.locator("[data-go]").click();
   await tells(["stay leaves stay-a", "stay /stay/a stay-a"]);
   expect([await page.locator("[data-counter]").textContent(), await look()]).toEqual([n, ["3px", "0px", 1]]);
@@ -415,16 +443,13 @@ test("an entry that comes by data first is told once, and not of a page that has
   await expect.poll(told).toEqual(["stay runs", "stay /stay/a stay-a"]);
   await page.waitForTimeout(100);
   expect(await told()).toHaveLength(2);
-  await page.route(/assets\/stay-[^/]*\.js/, async (route) => {
-    await new Promise((done) => setTimeout(done, 400));
-    await route.continue();
-  });
+  const stays = await hold(page, /assets\/stay-[^/]*\.js/);
   await tab.open("/two");
   const file = page.waitForResponse(/assets\/stay-[^/]*\.js/);
-  const asked = page.waitForRequest(/assets\/stay-[^/]*\.js/);
   await tab.goes("/stay/a", "stay-a");
-  await asked;
+  await stays.asked;
   await tab.goes("/two", "two");
+  await stays.go();
   await file;
   await expect.poll(told).toEqual(["stay runs"]);
   await page.waitForTimeout(100);
@@ -533,16 +558,17 @@ test("clicks one after the other: the last one's page is shown, and the others a
   for (const from of ["/", "/hyd"]) {
     await tab.open(from);
     gone.length = 0;
-    await tab.click("/slow");
-    await tab.page.waitForTimeout(100);
-    await tab.click("/slowhyd");
-    // (its first answer says that it is another kind of page, and only then its data is asked for)
-    await expect.poll(() => tab.asked.some((one) => one.path === "/slowhyd" && one.kind === "props")).toBe(true);
-    await tab.page.waitForTimeout(100);
-    await tab.click("/slow2");
-    await tab.page.waitForTimeout(100);
-    await tab.click("/two");
-    await tab.shows("two");
+    await late.meanwhile(async () => {
+      await tab.click("/slow");
+      await expect.poll(() => tab.times("/slow")).toBe(1);
+      await tab.click("/slowhyd");
+      // (its first answer says that it is another kind of page, and only then its data is asked for)
+      await expect.poll(() => tab.asked.some((one) => one.path === "/slowhyd" && one.kind === "props")).toBe(true);
+      await tab.click("/slow2");
+      await expect.poll(() => tab.times("/slow2")).toBe(1);
+      await tab.click("/two");
+      await tab.shows("two");
+    });
     await tab.page.waitForTimeout(900);
     await tab.shows("two");
     await tab.at("/two");
@@ -557,9 +583,13 @@ test("clicks one after the other: the last one's page is shown, and the others a
     await tab.shows("slow");
     await tab.page.goBack();
     await tab.shows(from === "/" ? "home" : "hyd");
-    await tab.click("/slow2");
-    await tab.page.waitForTimeout(80);
-    await tab.page.goForward();
+    await late.meanwhile(async () => {
+      const [slow, slow2] = [tab.times("/slow"), tab.times("/slow2")];
+      await tab.click("/slow2");
+      await expect.poll(() => tab.times("/slow2")).toBe(slow2 + 1);
+      await tab.page.goForward();
+      await expect.poll(() => tab.times("/slow")).toBe(slow + 1);
+    });
     await tab.shows("slow");
     await tab.page.waitForTimeout(900);
     await tab.shows("slow");
@@ -571,21 +601,27 @@ test("a click while parts still wait: they go on coming until the next page is t
   tab.page.on("requestfailed", (request) => gone.push(new URL(request.url()).pathname));
   for (const from of ["/", "/hyd"]) {
     await tab.open(from);
-    await tab.goes("/late", "late");
-    await expect(tab.page.locator("#waits")).toBeVisible();
-    await tab.click("/slow");
-    // (asked at every frame: it is there for a fifth of a second)
-    const part = await tab.page.waitForFunction(() => document.querySelector("#part [data-counter]") && document.querySelector("main")!.dataset.page);
-    expect(await part.jsonValue()).toBe("late");
+    const slow = await hold(tab.page, /\/slow\?.*__borgo=/);
+    await late.meanwhile(async () => {
+      await tab.goes("/late", "late");
+      await expect(tab.page.locator("#waits")).toBeVisible();
+      await tab.click("/slow");
+      await slow.asked;
+    });
+    await expect(tab.page.locator("#part [data-counter]")).toBeVisible();
+    await tab.shows("late");
+    await slow.go();
     await tab.shows("slow");
     expect(gone).toEqual([]);
     // (the server is told: what the parts wait for runs for nobody)
     for (const [to, name] of [["/hyd", "hyd"], ["/two", "two"]] as const) {
-      await tab.goes("/late", "late");
-      await tab.goes(to, name);
-      // (at once, and not when the part is there half a second later)
-      await tab.page.waitForTimeout(100);
-      expect(gone.splice(0)).toEqual(["/late"]);
+      await late.meanwhile(async () => {
+        await tab.goes("/late", "late");
+        await tab.goes(to, name);
+        // (while the part is still to come, and not when it is there)
+        await expect.poll(() => gone).toEqual(["/late"]);
+      });
+      gone.length = 0;
     }
     await tab.page.waitForTimeout(900);
     expect([await tab.page.locator("#part").count(), await tab.same(), tab.documents()]).toEqual([0, true, []]);
@@ -666,7 +702,9 @@ test("a sign-out by apiFetch in this tab, from a client component, an island or 
       await tab.goes(to, name);
       // (the page may be the one that was there: drawn again by now)
       await page.waitForTimeout(150);
-      if (name === "isle") for (let i = 0; i < 6; i++) await page.locator("[data-bell]").click();
+      if (name === "isle") for (let i = 0; i < 6; i++) await tab.ring();
+      // (the press below is made by script, and has to be heard)
+      await hydrated(page.locator(name === "isle" ? "[data-bell]" : "[data-sign]"));
       await page.mouse.move(1, 1);
       tab.asked = [];
       await page.locator('[data-to="/who"]').hover();
@@ -706,6 +744,7 @@ const marks = (page: Page, selectors: string[]) => page.evaluate((all) => all.ma
 const kept = (page: Page, selectors: string[]) => page.evaluate((all) => all.filter((s) => (document.querySelector(s) as any)?.kept === s), selectors);
 const IN = ["#in", "[data-side]", "[data-side-typed]", "#find", "#box"];
 async function use(page: Page) {
+  await hydrated(page.locator("[data-side]"));
   await page.locator("[data-side]").click();
   await page.locator("[data-side-typed]").fill("in the component");
   await page.locator("#find").fill("typed");
@@ -843,9 +882,8 @@ test("islands: live in every page they come in, and gone with it", async ({ tab 
     await tab.open(from);
     for (let i = 0; i < 2; i++) {
       await tab.goes("/isle", "isle");
-      const bell = tab.page.locator('[data-bell="isle"]');
-      await bell.click();
-      await expect(bell).toHaveText("Hello 1");
+      await tab.ring("isle");
+      await expect(tab.page.locator('[data-bell="isle"]')).toHaveText("Hello 1");
       await tab.goes(i ? "/hyd" : "/two", i ? "hyd" : "two");
     }
     expect([from, await tab.same()]).toEqual([from, true]);
@@ -855,7 +893,7 @@ test("islands: live in every page they come in, and gone with it", async ({ tab 
 test("a page of islands alone is the start of a tab like any other, and a page is at its top at once where scrolling is animated", async ({ tab }) => {
   await tab.open("/isles");
   await tab.page.addStyleTag({ content: "html { scroll-behavior: smooth }" });
-  await tab.page.locator("[data-bell]").click();
+  await tab.ring();
   await expect(tab.page.locator("[data-bell]")).toHaveText("Hello 1");
   const down = () => tab.page.evaluate(() => (scrollTo({ top: 1500, behavior: "instant" }), scrollY));
   for (let i = 0; i < 2; i++) {
@@ -871,7 +909,7 @@ test("a page of islands alone is the start of a tab like any other, and a page i
     // (the page itself again: read once more, and at its top)
     await tab.click("/isles");
     await expect.poll(tab.scroll).toBe(0);
-    await tab.page.locator("[data-bell]").click();
+    await tab.ring();
     await expect(tab.page.locator("[data-bell]")).toHaveText("Hello 1");
   }
   expect([await tab.same(), tab.documents()]).toEqual([true, []]);
@@ -1089,31 +1127,36 @@ test("between hydrated pages too a page is at its top, or where it was left, at 
 });
 
 test("the islands of a hydrated page stay its own when a page with islands was asked for and given up", async ({ tab }) => {
-  await tab.page.route(/islands-client/, async (route) => {
-    await new Promise((done) => setTimeout(done, 300));
-    await route.continue();
-  });
+  const held = await hold(tab.page, /islands-client/);
   await tab.open("/hyd2");
   const bells = () => tab.page.evaluate(() => (self as any).bells);
   await expect.poll(bells).toBe(1);
   const file = tab.page.waitForResponse(/islands-client/);
-  await tab.click("/isle");
-  await tab.page.waitForRequest(/islands-client/);
-  await tab.click("/slow");
-  await file;
-  await tab.page.waitForTimeout(150);
-  await tab.shows("hyd2");
-  expect(await bells()).toBe(1);
+  await late.meanwhile(async () => {
+    await tab.click("/isle");
+    await held.asked;
+    await tab.click("/slow");
+    await held.go();
+    await file;
+    await tab.page.waitForTimeout(150);
+    await tab.shows("hyd2");
+    expect(await bells()).toBe(1);
+  });
   await tab.shows("slow");
   await tab.goes("/isle", "isle");
-  await tab.page.locator('[data-bell="isle"]').click();
+  await tab.ring("isle");
   await expect(tab.page.locator('[data-bell="isle"]')).toHaveText("Hello 1");
 });
 test("a form of a hydrated page answered after a page by data has taken its place: that page is read again, and stays", async ({ tab }) => {
   await tab.open("/hyd2");
+  await hydrated(tab.page);
+  const form = await hold(tab.page, (url) => url.pathname === "/hyd2");
   await tab.page.locator('[name="b"]').click();
+  await form.asked;
   await tab.goes("/two", "two");
-  await tab.page.waitForTimeout(700);
+  await form.go();
+  await expect.poll(() => tab.data()).toEqual(["/two", "/two"]);
+  await tab.page.waitForTimeout(300);
   await tab.shows("two");
   expect([tab.documents(), await tab.same(), tab.data()]).toEqual([[], true, ["/two", "/two"]]);
   await tab.press("two");
@@ -1127,6 +1170,7 @@ class Tasks {
   constructor(readonly tab: Tab) {}
   toggle = async (id: string, how = "") => {
     await this.tab.page.evaluate((how) => void (document.body.dataset.how = how), how);
+    await hydrated(this.tab.page.locator(`[data-task="${id}"]`));
     await this.tab.page.locator(`[data-task="${id}"]`).click();
   };
   shown = async () => (await this.tab.page.locator("[data-task]").allTextContents()).join();
@@ -1153,8 +1197,11 @@ test("a mutation on a page by data: the change is shown, the page is read again 
   tab.asked = [];
   // (the field keeps the focus: the page is changed under who writes)
   await page.locator("#note").focus();
+  const sent = await hold(page, /\/api\/tasks\/one/);
   await page.evaluate(() => (document.querySelector('[data-task="one"]') as HTMLElement).click());
+  await sent.asked;
   expect([await tasks.shown(), await tasks.stored()]).toEqual(["one true,two false", NONE]);
+  await sent.go();
   await expect(page.locator("#stored")).toHaveText(ONE);
   await tasks.still();
   expect([await tasks.shown(), tab.data(), tab.documents(), await tab.same(), await tab.scroll()]).toEqual(["one true,two false", ["/tasks"], [], true, 120]);
@@ -1170,6 +1217,7 @@ test("a mutation on a page by data: the change is shown, the page is read again 
   expect([tab.data(), tab.documents()]).toEqual([["/tasks"], []]);
   // the same page by its own word
   await tasks.empty();
+  await hydrated(page.locator('[data-go=""]'));
   await page.locator('[data-go=""]').click();
   await expect(page.locator("#stored")).toHaveText(NONE);
   await tab.count("tasks", 1);
@@ -1253,10 +1301,17 @@ test("a mutation and a navigation: the page that was asked for before the answer
   await tab.open("/");
   await tab.goes("/tasks", "tasks");
   tab.asked = [];
-  // (the loader of the next page runs before the change is stored, and is held up for longer than that takes)
-  await tasks.toggle("one", "slow");
-  await page.waitForTimeout(300);
-  await tab.click("/tasksslow");
+  // (the next page is asked for before the change is sent, and answered after the change is)
+  let sent = await hold(page, /\/api\/tasks\/one/);
+  await late.meanwhile(async () => {
+    await tasks.toggle("one");
+    await sent.asked;
+    await tab.click("/tasksslow");
+    await expect.poll(() => tab.data()).toEqual(["/tasksslow"]);
+    const stored = page.waitForResponse(/\/api\/tasks\/one/);
+    await sent.go();
+    await stored;
+  });
   await tab.shows("tasksslow");
   await expect(page.locator("#stored")).toHaveText(ONE);
   await expect.poll(() => tab.data()).toEqual(["/tasksslow", "/tasksslow"]);
@@ -1271,10 +1326,13 @@ test("a mutation and a navigation: the page that was asked for before the answer
   expect([tab.data(), tab.documents(), await tab.same()]).toEqual([["/tasksslow", "/two"], [], true]);
   // a change belongs to its page: another one of the same component starts from the server's word
   await tab.goes("/tasks", "tasks");
-  await tasks.toggle("one", "slow");
+  sent = await hold(page, /\/api\/tasks\/one/);
+  await tasks.toggle("one");
+  await sent.asked;
   expect(await tasks.shown()).toBe("one true,two false");
   await tab.goes("/tasks2", "tasks2");
   expect(await tasks.shown()).toBe("one false,two false");
+  await sent.go();
   await expect(page.locator("#stored")).toHaveText(ONE);
 });
 
@@ -1283,15 +1341,19 @@ test("a slot that waits shows its Loading, and where it waits again what it show
   const now = () => page.evaluate(() => [document.querySelector("main")!.dataset.page, document.getElementById("loading")?.textContent, document.getElementById("drawn")?.textContent.replace(/\d+/, ""), (document.getElementById("in-side") as HTMLInputElement | null)?.value]);
   const drawn = () => page.locator("#drawn").textContent();
   await tab.open("/");
-  await tab.goes("/seg/a", "seg-a");
-  expect(await now()).toEqual(["seg-a", "loading", undefined, undefined]);
+  await late.meanwhile(async () => {
+    await tab.goes("/seg/a", "seg-a");
+    expect(await now()).toEqual(["seg-a", "loading", undefined, undefined]);
+  });
   await expect(page.locator("#drawn")).toBeVisible();
   expect(await now()).toEqual(["seg-a", undefined, "drawn ", ""]);
   await page.locator("#in-side").fill("typed");
   await tab.press("side");
   const first = await drawn();
-  await tab.goes("/seg/b", "seg-b");
-  expect([await now(), await drawn()]).toEqual([["seg-b", undefined, "drawn ", "typed"], first]);
+  await late.meanwhile(async () => {
+    await tab.goes("/seg/b", "seg-b");
+    expect([await now(), await drawn()]).toEqual([["seg-b", undefined, "drawn ", "typed"], first]);
+  });
   await expect(page.locator("#drawn")).not.toHaveText(first!);
   expect(await now()).toEqual(["seg-b", undefined, "drawn ", "typed"]);
   await tab.count("side", 1);
@@ -1369,6 +1431,10 @@ test("a view transition that begins while a page is still being laid out, and a 
   for (let i = 0; i < 6; i++) {
     // a transition, and at once a page that is not to be cut
     await page.evaluate(async () => {
+      // (it runs for as long as the page takes to come)
+      const long = new CSSStyleSheet();
+      long.replaceSync("::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 20s !important }");
+      document.adoptedStyleSheets = [long];
       const go = async (to: string, name: string) => {
         document.querySelector<HTMLElement>(`[data-to="${to}"]`)!.click();
         for (let i = 0; i < 1000 && !document.querySelector(`main[data-page="${name}"]`); i++) await new Promise((r) => setTimeout(r, 2));
@@ -1377,10 +1443,10 @@ test("a view transition that begins while a page is still being laid out, and a 
       await go("/vt/b", "vt-b");
       await go("/long", "long");
       (self as any).cut = document.documentElement.matches(":active-view-transition") && document.querySelectorAll('[style*="content-visibility"]').length;
+      document.adoptedStyleSheets = [];
     });
-    // (0: one ran, and nothing was cut under it. false: on a busy machine it had ended before it was looked at)
+    // (0: one ran, and nothing was cut under it. false: none ran when it was looked at)
     cuts.push(await page.evaluate(() => (self as any).cut));
-    expect(cuts.filter((cut) => cut !== false && cut > 0)).toEqual([]);
     await tab.press("long");
     await page.waitForTimeout(400);
     // the page is cut, and the app begins one of its own on it
@@ -1397,7 +1463,7 @@ test("a view transition that begins while a page is still being laid out, and a 
     await tab.press("long");
     await tab.goes("/vt/off", "vt-off");
   }
-  expect(cuts).toContain(0);
+  expect(cuts).toEqual([0, 0, 0, 0, 0, 0]);
   expect([await tab.same(), tab.documents()]).toEqual([true, []]);
 });
 
@@ -1460,54 +1526,80 @@ test("an answer older than a change does not take the change off the screen, and
   await tab.open("/");
   await tab.goes("/tasks", "tasks");
   // (revalidate(): answered at once by the server, and held up until after the change)
-  let first = true;
+  let first = true, read = () => {}, open = () => {}, given = () => {};
+  const isRead = new Promise<void>((done) => (read = done)), isOpen = new Promise<void>((done) => (open = done)), isGiven = new Promise<void>((done) => (given = done));
   await page.route("**/tasks?__borgo=nav*", async (route) => {
     if (!first) return route.continue();
     first = false;
     const response = await route.fetch();
-    await page.waitForTimeout(500);
-    await route.fulfill({ response });
+    read();
+    await isOpen;
+    // (the page may have given it up meanwhile)
+    await route.fulfill({ response }).catch(() => {});
+    given();
   });
   await page.evaluate(() => {
     const seen: string[] = ((self as any).seen = []);
     new MutationObserver(() => seen.push(document.querySelector('[data-task="one"]')!.textContent!)).observe(document.querySelector("main")!, { subtree: true, childList: true, characterData: true });
   });
+  await hydrated(page.locator('[data-go=""]'));
   await page.locator('[data-go=""]').click();
-  await page.waitForTimeout(100);
+  await isRead;
+  const changed = page.waitForResponse((one) => /\/api\/tasks\/one/.test(one.url()));
   await tasks.toggle("one");
+  await changed;
+  await page.waitForTimeout(100);
+  open();
+  await isGiven;
   await expect(page.locator("#stored")).toHaveText(ONE);
-  expect([...new Set(await page.evaluate(() => (self as any).seen as string[]))]).toEqual(["one true"]);
+  await page.waitForTimeout(150);
+  // (what the button said, one thing after the other)
+  const seen = () => page.evaluate(() => ((self as any).seen as string[]).filter((one, i, all) => one !== all[i - 1]));
+  expect(await seen()).toEqual(["one true"]);
   // taken by the server, whose next word is that nothing changed: that is what is shown
+  await page.evaluate(() => void ((self as any).seen.length = 0));
   await tasks.toggle("one", "lost");
-  await expect.poll(tasks.shown).toBe("one false,two false");
-  await expect.poll(tasks.shown).toBe("one true,two false");
+  await expect.poll(seen).toEqual(["one false", "one true"]);
+  expect(await tasks.shown()).toBe("one true,two false");
   // the page on screen has none of what changed, and the one on its way may have
   tab.asked = [];
   await page.evaluate(() => void (document.body.dataset.how = "slowother"));
-  await page.locator("[data-plain]").click();
-  // (asked before the change is stored, 600 ms after the click, and there after it)
-  await page.waitForTimeout(100);
-  await tab.click("/untaggedslow");
+  // (asked before the change is stored, and there after it)
+  const sent = await hold(page, /\/api\/tasks\/two/);
+  await late.meanwhile(async () => {
+    await hydrated(page.locator("[data-plain]"));
+    await page.locator("[data-plain]").click();
+    await sent.asked;
+    await tab.click("/untaggedslow");
+    await expect.poll(() => tab.data()).toEqual(["/untaggedslow"]);
+    const stored = page.waitForResponse(/\/api\/tasks\/two/);
+    await sent.go();
+    await stored;
+  });
   await tab.shows("untaggedslow");
   await expect.poll(() => tab.data()).toEqual(["/untaggedslow", "/untaggedslow"]);
 });
 
 test("revalidate() of a page whose server is not there leaves it; navigate() goes by data", async ({ tab }) => {
   await tab.open("/");
+  await hydrated(tab.page.locator('[data-go="/two"]'));
   await tab.page.locator('[data-go="/two"]').click();
   await tab.shows("two");
   expect([await tab.same(), tab.data()]).toEqual([true, ["/two"]]);
   await tab.goes("/hyd", "hyd");
   await tab.goes("/", "home");
+  await hydrated(tab.page.locator('[data-go="/two"]'));
   await tab.page.locator('[data-go="/two"]').click();
   await tab.shows("two");
   expect(await tab.same()).toBe(true);
   await tab.goes("/", "home");
   await tab.press("home");
   tab.asked = [];
+  await hydrated(tab.page.locator('[data-go=""]'));
   await tab.page.locator('[data-go=""]').click();
   await expect.poll(() => tab.data()).toEqual(["/"]);
   await tab.page.route("**/?__borgo=nav*", (route) => route.abort());
+  await hydrated(tab.page.locator('[data-go=""]'));
   await tab.page.locator('[data-go=""]').click();
   await expect.poll(() => tab.data()).toEqual(["/", "/"]);
   await tab.page.waitForTimeout(200);
@@ -1633,10 +1725,13 @@ test("a page the browser kept: what was fetched ahead is gone, what was on its w
     await tab.click("/who");
     await expect(page.locator("#who")).toHaveText("ada");
     // a click whose answer was on its way
-    await tab.click("/slow");
-    await page.waitForTimeout(80);
-    await left();
-    await back();
+    await late.meanwhile(async () => {
+      const before = tab.times("/slow");
+      await tab.click("/slow");
+      await expect.poll(() => tab.times("/slow")).toBe(before + 1);
+      await left();
+      await back();
+    });
     await page.waitForTimeout(900);
     await tab.shows("who");
     await tab.goes("/two", "two");
@@ -1663,7 +1758,7 @@ test("a page the browser kept: what was fetched ahead is gone, what was on its w
       setTimeout(() => {
         stop();
         for (const type of ["pagehide", "pageshow"]) dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
-      }, 800);
+      }, 2500);
     });
     seen.observe(document, { childList: true, subtree: true });
   });
@@ -1684,6 +1779,7 @@ test("a page that is kept, with parts of its visitor, is there from its copy, an
   await tab.open("/shop/a");
   await tab.goes("/shop/b", "shop-b");
   await tab.goes("/shop/a", "shop-a");
+  await hydrated(page.locator('[data-as="ada"]'));
   await page.locator('[data-as="ada"]').click();
   await expect(page.locator("body")).toHaveAttribute("data-as", "ada");
   // somebody else now, whose first page is a document
@@ -1692,16 +1788,18 @@ test("a page that is kept, with parts of its visitor, is there from its copy, an
   // (the first page by data takes the document's place whole: what is kept is from there on)
   await tab.goes("/shop/b", "shop-b");
   await tab.goes("/shop/a", "shop-a");
+  await hydrated(page.locator("[data-side]"));
   await page.locator("[data-side]").click();
   await page.locator("[data-side-typed]").fill("typed");
-  const from = await page.evaluate(() => performance.now());
-  await tab.goes("/shop/b", "shop-b");
-  // before the loader could have answered; what is ready is there with the page, and what is not has its fallback
-  expect(await page.evaluate((from) => performance.now() - from, from)).toBeLessThan(390);
-  expect([await text("hello"), (await text("basket"))?.startsWith("basket of ada"), await text("tardy")]).toEqual(["hello ada", true, "wait"]);
+  // while its loader could not answer; what is ready is there with the page, and what is not has its fallback
+  await late.meanwhile(async () => {
+    await tab.goes("/shop/b", "shop-b");
+    expect([await text("hello"), (await text("basket"))?.startsWith("basket of ada"), await text("tardy")]).toEqual(["hello ada", true, "wait"]);
+  });
   await expect(page.locator("#tardy")).toHaveText("late for ada");
   // an island of a part is as live as another
   const bell = page.locator('#basket [data-bell="shop-b"]');
+  await hydrated(bell);
   await bell.click();
   await expect(bell).toContainText("1");
   await tab.press("shop-b");

@@ -3,9 +3,9 @@
 // the islands of e2e/fixtures/adapter-islands and pages written here, built and served as it is deployed.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { expect, firefox, test, webkit, type Browser, type Page } from "@playwright/test";
+import { freePort, remove } from "./page";
 
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
@@ -60,15 +60,6 @@ const FILES: Record<string, string> = {
   "pages/photos/(@modal)/(.)[id].tsx": 'import { Island } from "borgo-framework";\nexport default () => <div id="over"><h2>over</h2><Island name="InSvelte" props={{ text: "over" }} /></div>;\n',
 };
 
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const one = createServer();
-    one.once("error", reject);
-    one.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const { port } = one.address() as AddressInfo;
-      one.close(() => resolve(port));
-    });
-  });
 const run = (args: string[]) => {
   const done = spawnSync(args[0]!, args.slice(1), { cwd: dir, encoding: "utf8", windowsHide: true, timeout: 300_000, env: ENV });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
@@ -100,7 +91,7 @@ test.afterAll(async () => {
     else server.kill("SIGINT");
     await gone;
   }
-  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await remove(dir);
 });
 
 class Tab {
@@ -134,7 +125,7 @@ class Tab {
   }
   // an island is there once a click counts. Whether it did is read in the page, in the task after it: an island that is up has
   // answered by then, however busy the machine, and one that is not lost the click - so none is ever counted twice
-  async counts(text: string, from = 0) {
+  async counts(text: string, from = 0, by = 1) {
     const button = this.page.locator("[data-borgo-island] button").filter({ hasText: new RegExp(`^${text} \\d+$`) });
     await expect(async () => {
       const said = await button.evaluate(async (el: HTMLElement) => {
@@ -145,7 +136,7 @@ class Tab {
       }, undefined, { timeout: 1000 });
       expect(said).not.toBe(`${text} ${from}`);
     }).toPass({ timeout: 10_000 });
-    await expect(button).toHaveText(`${text} ${from + 1}`);
+    await expect(button).toHaveText(`${text} ${from + by}`);
   }
   said = () => this.page.evaluate(() => (self as any).live as string[]);
   clean() {
@@ -475,8 +466,7 @@ test("a tab of the build before loads the document of a page whose island change
   run(["bun", cli, "build"]);
   run(["bun", cli, "reload"]);
   await tab.go("/");
-  await page.locator("main .vue").click();
-  await expect(page.locator("main .vue")).toHaveText("home 7");
+  await tab.counts("home", 0, 7);
   expect([tab.documents, tab.why, tab.wrong]).toEqual([["/"], ["build"], []]);
 });
 

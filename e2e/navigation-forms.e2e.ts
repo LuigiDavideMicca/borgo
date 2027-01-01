@@ -254,15 +254,17 @@ test("a control that stands outside its form goes with it: the form is another o
       for (const el of document.querySelectorAll<HTMLTextAreaElement>("textarea")) el.value = "mine";
       for (const el of document.querySelectorAll<HTMLInputElement>("[type=checkbox]")) el.checked = true;
     });
-    await tab.goes(`/forms/outside?id=${id}`);
-    // before the late form is there, and after: what is typed in between stays
-    await expect(page.locator("[data-id]")).toHaveText(id);
-    expect(await seen()).toEqual(empty);
-    // (what a component of the new form writes in it is of this address, and stays)
-    await expect(page.locator("[name=draft]")).toHaveValue("draft of " + id);
-    expect(await page.evaluate(() => (self as any).drafts)).toBe(id === "2" ? 2 : 3);
-    await page.locator("textarea[form=waited]").fill("early");
-    expect(await waited.count()).toBe(0);
+    await meanwhile(async () => {
+      await tab.goes(`/forms/outside?id=${id}`);
+      // before the late form is there, and after: what is typed in between stays
+      await expect(page.locator("[data-id]")).toHaveText(id);
+      expect(await seen()).toEqual(empty);
+      // (what a component of the new form writes in it is of this address, and stays)
+      await expect(page.locator("[name=draft]")).toHaveValue("draft of " + id);
+      expect(await page.evaluate(() => (self as any).drafts)).toBe(id === "2" ? 2 : 3);
+      await page.locator("textarea[form=waited]").fill("early");
+      expect(await waited.count()).toBe(0);
+    });
     await expect(waited).toHaveValue(id);
     expect(await seen()).toEqual(empty.map((one) => (one === "waited=" ? "waited=early" : one)));
     expect(await page.evaluate(() => ["above", "keyed", "waited", "stays"].map((one) => String(new FormData(document.getElementById(one) as HTMLFormElement).get("id"))))).toEqual(Array(4).fill(id));
@@ -276,9 +278,11 @@ test("a part shows that it waits when a control of a form outside is in it, thou
   const sends = () => tab.page.evaluate(() => [...new FormData(document.getElementById("far") as HTMLFormElement)].join(" "));
   await tab.page.locator("#far textarea").fill("mine");
   expect(await sends()).toBe("note,mine id,1");
-  await tab.goes("/forms/far?id=2");
-  await expect(tab.page.locator("main i")).toHaveText("waits");
-  expect(await sends()).toBe("note,");
+  await meanwhile(async () => {
+    await tab.goes("/forms/far?id=2");
+    await expect(tab.page.locator("main i")).toHaveText("waits");
+    expect(await sends()).toBe("note,");
+  });
   await tab.is("2");
   expect(await sends()).toBe("note, id,2");
   expect(tab.documents).toBe(0);
@@ -330,8 +334,10 @@ test("a part with a shadow root in it waits at another address", async ({ tab })
   await tab.is("1");
   await expect.poll(async () => Object.keys(await apart(tab)).length).toBe(4);
   await apart(tab, true);
-  await tab.goes("/forms/rooted?id=2");
-  await expect(tab.page.locator("main i")).toHaveText("waits");
+  await meanwhile(async () => {
+    await tab.goes("/forms/rooted?id=2");
+    await expect(tab.page.locator("main i")).toHaveText("waits");
+  });
   await tab.is("2");
   await expect.poll(async () => Object.values(await apart(tab)).filter((one) => one !== "1minesecretfile" && one !== "1mine")).toEqual(["2", "2", "2", "2"]);
   expect(tab.documents).toBe(0);
