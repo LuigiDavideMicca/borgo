@@ -36,10 +36,11 @@ const (
 	noLiveHeader = "X-Borgo-No-Live"
 	// on the answer for parts: the headers middleware.ts added, by name
 	liveAddedHeader = "X-Borgo-Live-Added"
-	// how long the page waits, in all, for parts to stand in their places: from
-	// the request, or from the word of its guards
-	liveInPlace = 100 * time.Millisecond
 )
+
+// how long the page waits, in all, for parts to stand in their places: from
+// the request, or from the word of its guards. A var for the tests alone
+var liveInPlace = 100 * time.Millisecond
 
 type livePage struct {
 	Build string `json:"build"`

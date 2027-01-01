@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -195,52 +196,54 @@ func TestAnInvalidationNamesTheKeysItAlwaysNamed(t *testing.T) {
 // at once: a render each, of the one page everybody shares, at the moment
 // there is no room for any
 func TestIsrTheRenderLimitDoesNotSendEveryVisitorToARenderOfTheirOwn(t *testing.T) {
-	var busy atomic.Bool
-	busy.Store(true)
-	var asked atomic.Int32
-	began, release := make(chan struct{}), make(chan struct{})
-	i := newIsr(func(r *http.Request) (int, http.Header, string, error) {
-		asked.Add(1)
-		if busy.Load() {
-			close(began)
-			<-release
-			return 0, nil, "", errRendersBusy
+	synctest.Test(t, func(t *testing.T) {
+		var busy atomic.Bool
+		busy.Store(true)
+		var asked atomic.Int32
+		began, release := make(chan struct{}), make(chan struct{})
+		i := newIsr(func(r *http.Request) (int, http.Header, string, error) {
+			asked.Add(1)
+			if busy.Load() {
+				close(began)
+				<-release
+				return 0, nil, "", errRendersBusy
+			}
+			s, h, b := plainPage("<html>shared</html>")(r)
+			return s, h, b, nil
+		}, nil, func(string) {})
+		policy := &isrPolicy{manual: true}
+		type answer struct {
+			code int
+			out  isrOutcome
 		}
-		s, h, b := plainPage("<html>shared</html>")(r)
-		return s, h, b, nil
-	}, nil, func(string) {})
-	policy := &isrPolicy{manual: true}
-	type answer struct {
-		code int
-		out  isrOutcome
-	}
-	const visitors = 20
-	answers := make(chan answer, visitors)
-	ask := func() {
-		w := httptest.NewRecorder()
-		out := i.handle(w, httptest.NewRequest("GET", "/news", nil), policy)
-		answers <- answer{w.Code, out}
-	}
-	go ask()
-	<-began
-	for range visitors - 1 {
+		const visitors = 20
+		answers := make(chan answer, visitors)
+		ask := func() {
+			w := httptest.NewRecorder()
+			out := i.handle(w, httptest.NewRequest("GET", "/news", nil), policy)
+			answers <- answer{w.Code, out}
+		}
 		go ask()
-	}
-	time.Sleep(50 * time.Millisecond)
-	busy.Store(false)
-	close(release)
-	for range visitors {
-		// 200 for one that arrived after the refusal, and asked again
-		if a := <-answers; a.out != isrServed || (a.code != http.StatusServiceUnavailable && a.code != http.StatusOK) {
-			t.Fatalf("a visitor at the limit: %d, outcome %v", a.code, a.out)
+		<-began
+		for range visitors - 1 {
+			go ask()
 		}
-	}
-	if w, out := serve(t, i, policy, "/news"); out != isrServed || w.Code != 200 {
-		t.Errorf("the next visitor: %d, outcome %v", w.Code, out)
-	}
-	if n := asked.Load(); n != 2 {
-		t.Errorf("%d shared renders", n)
-	}
+		synctest.Wait() // all of them wait for the one render
+		busy.Store(false)
+		close(release)
+		for range visitors {
+			// 200 for one that arrived after the refusal, and asked again
+			if a := <-answers; a.out != isrServed || (a.code != http.StatusServiceUnavailable && a.code != http.StatusOK) {
+				t.Fatalf("a visitor at the limit: %d, outcome %v", a.code, a.out)
+			}
+		}
+		if w, out := serve(t, i, policy, "/news"); out != isrServed || w.Code != 200 {
+			t.Errorf("the next visitor: %d, outcome %v", w.Code, out)
+		}
+		if n := asked.Load(); n != 2 {
+			t.Errorf("%d shared renders", n)
+		}
+	})
 }
 
 // a page invalidated and rendered again before the old files were removed

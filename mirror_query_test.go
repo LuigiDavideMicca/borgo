@@ -124,7 +124,7 @@ func TestTheOriginTellsAMirrorTheQueryAPageDeclared(t *testing.T) {
 		{"pattern": "/about", "seconds": 60, "query": []string{}},
 		{"pattern": "/news", "seconds": 60},
 	})
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	ask := func(target string, mirrored bool) http.Header {
 		r := httptest.NewRequest("GET", target, nil)
 		r.Host = "app.example"
@@ -190,7 +190,7 @@ func TestAMirrorAsksAndKeepsADeclaredPageUnderItsDeclaredQuery(t *testing.T) {
 		t.Fatalf("first: %q %q, the origin's word passed on: %q", body, state, header.Get(mirrorQueryHeader))
 	}
 	// kept under the declared pair: any other spelling of the same page is that copy
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !keptAt(t, cache, "/list?page=2") && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

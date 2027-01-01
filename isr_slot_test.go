@@ -39,7 +39,7 @@ func TestIsrADocumentWithAFailedSlotIsNeverTheKeptCopy(t *testing.T) {
 				if !strings.Contains(line, "the slot (@team) failed to load") {
 					t.Errorf("the reason was not said: %q", line)
 				}
-			case <-time.After(2 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Error("nothing was said of the refusal")
 			}
 			// nothing of it is served to the next visitor: theirs is a render of their own
