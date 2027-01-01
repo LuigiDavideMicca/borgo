@@ -389,7 +389,7 @@ export default function NewIn2({ made }: Props) {
             time, and we could not carry it and stay small. In December we asked another question: what if the page itself is enough?
           </p>
           <p>
-            There are about 1,200 commits between 1.7 and 2.0. Whatever touches sign-in, permissions or a cache was given to somebody who had not written it, to break it
+            There are about 1,300 commits between 1.7 and 2.0. Whatever touches sign-in, permissions or a cache was given to somebody who had not written it, to break it
             before it was merged. They often could. In one round, a rare way of waiting for data put Ada's name on Bob's page. It never reached a release, and it changed
             how the engine is built: one place answers whose page it is, and when the answer is not certain, borgo refuses the page.
           </p>
