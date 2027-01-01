@@ -1470,6 +1470,43 @@ func TestClosureAndConvertedHandlersAreTyped(t *testing.T) {
 	}
 }
 
+// A route whose handler is what a wrapper returned is served and untyped, and
+// a directive above a variable mounts nothing: each says which it is, and what
+// a person writes to have the types - which is then typed
+func TestAWrappedHandlerIsToldWhatToWrite(t *testing.T) {
+	var types string
+	out := captureStderr(t, func() { types = generateFresh(t, "wrappedhandle") })
+	wants(t, types,
+		`"POST /api/limited": { response: unknown };`,
+		`"POST /api/limited-typed": { response: Sent; errors: { 429: { error: string } } };`,
+		`"POST /api/guarded-typed": { response: Sent; errors: { 403: `,
+	)
+	if strings.Contains(types, "/api/ignored") {
+		t.Errorf("a directive above a variable mounted a route:\n%s", types)
+	}
+	said := func(line int, wanted ...string) {
+		t.Helper()
+		at := "wrapped.go:" + strconv.Itoa(line) + ":"
+		for _, one := range strings.Split(out, "\n") {
+			if !strings.HasPrefix(one, "borgogen: warning: ") || !strings.Contains(one, at) {
+				continue
+			}
+			for _, want := range wanted {
+				if !strings.Contains(one, want) {
+					t.Errorf("line %d: want %q in:\n%s", line, want, one)
+				}
+			}
+			return
+		}
+		t.Errorf("no warning for line %d in:\n%s", line, out)
+	}
+	said(36, "the variable Ignored", "not mounted", "func Ignored(w http.ResponseWriter, r *http.Request)", `borgo.Handle("POST /api/ignored", Ignored)`)
+	said(40, "the variable IgnoredToo", `borgo.Handle("POST /api/ignored-too", IgnoredToo)`)
+	said(47, "stay unknown", "//borgo:route POST /api/limited on the handler's own func", "limit=5/10m")
+	said(48, "//borgo:route POST /api/hook cross-site on the handler's own func")
+	said(49, "stay unknown", "//borgo:route METHOD /path on the handler's own func")
+}
+
 // A push further from api than the walk goes is worse than a plain omission:
 // TopicEvents<T> closes a topic's union as soon as one of its events is
 // declared, so the subscriber for the dropped one fails tsc with nothing

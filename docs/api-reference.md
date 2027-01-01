@@ -327,7 +327,7 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec/v2` - a module of its own, 
 | `Permanent(err) error`, `IsPermanent(err) bool` | Marks a run's error as one a retry would repeat: the job is dead at once. | stable |
 | `Backoff(base, max time.Duration, attempt int) time.Duration` | The wait after a failed attempt: `base` doubled per attempt after the first, at most `max`, then from half of that to all of it at random. | stable |
 | `(*Queue).Counts(ctx) ([]Count, error)`, `Count{Kind, State, N}` | How many jobs each kind has in each state. Since 2.0 a job that waits for its time is counted as `scheduled` or `retrying`, not `ready`. | stable |
-| `(*Queue).Dead(ctx, limit int) ([]Dead, error)`, `Dead{ID, Kind, Key, Attempts, LastError, CreatedAt, DiedAt}` | The dead jobs, the latest first, without their payload. | stable |
+| `(*Queue).Dead(ctx, limit int) ([]Dead, error)`, `Dead{ID, Kind, Key, Tenant, Attempts, LastError, CreatedAt, DiedAt}` | The dead jobs, the latest first, without their payload. `Tenant` is new in 2.0. | stable |
 | `(*Queue).Retry(ctx, id int64) (bool, error)` | A dead job's attempts again, from now; `false` for an id that is not a dead job. | stable |
 | `(*Queue).Discard(ctx, id int64) (bool, error)` | Deletes a dead job and frees its key; `false` for an id that is not a dead job. | stable |
 | `SchemaUpgrade`, `SchemaUpgradeSQLite` | New in 2.0. The statements that turn 1.x's `borgo_jobs` into 2.0's: the `history` column, the `waiting` column with the index of the waiting, and the `borgo_job_deps` table. `Start` names it when the table lacks any of them. | stable |

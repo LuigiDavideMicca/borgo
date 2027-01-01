@@ -113,7 +113,7 @@ Call it at the top of the component, never in a callback: `batch.then(() => useT
 
 `setTheme(null)`, new in 1.6, takes the choice back: the cookie is removed and the page is painted in the default.
 
-`setTheme` is also exported on its own, for code outside a component. It writes the cookie, sets `data-theme` and `color-scheme` on `<html>`, and every `useTheme()` on the page renders again. On the server `useTheme()` reads the theme the document was rendered in; in the browser it reads `<html>`, which the server wrote, so hydration sees the same word on both sides. In an app without `theme.ts` it throws, saying so.
+`setTheme` is also exported on its own, for code outside a component. It writes the cookie, sets `data-theme` and `color-scheme` on `<html>`, and every `useTheme()` on the page renders again. On the server `useTheme()` reads the theme the document was rendered in; in the browser it reads `<html>`, which the server wrote, so hydration sees the same word on both sides. In an app without `theme.ts` it throws, saying so, and a page that draws it answers `500`: `borgo dev`, `borgo build` and `borgo check` name each file that calls it.
 
 A server component reads the theme with the same hook, to draw one thing or another, and none of it is sent:
 

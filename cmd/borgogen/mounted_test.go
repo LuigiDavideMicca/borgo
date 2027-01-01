@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // testdata/mounted: an app whose main mounts a package, cms, under /api/cms,
@@ -275,4 +278,22 @@ func digestOf(t *testing.T, dir string, names ...string) string {
 		h.Write([]byte{0})
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// go list may be stopped - no memory, a limit of the build - and the app is
+// as it was: a run that read no main.go says so, and does not go on as if the
+// app mounted nothing
+func TestAMainThatCouldNotBeReadStopsTheRun(t *testing.T) {
+	root := filepath.Join("testdata", "mounted")
+	ctx, stop := context.WithCancel(context.Background())
+	cfg := &packages.Config{Context: ctx, Dir: root, Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedModule}
+	api := loadAPI(cfg, root)
+	stop()
+	defer func() {
+		ge, refused := recover().(genError)
+		if !refused || !strings.Contains(ge.msg, "main.go could not be read") {
+			t.Fatalf("the run went on, or said something else: %q", ge.msg)
+		}
+	}()
+	collectMounted(root, cfg, api)
 }

@@ -1,7 +1,7 @@
 // The Go half of `borgo upgrade`: what an app's Go files say about borgo,
 // read as syntax, and the renames a major asks for, made on the bytes of the
 // identifier alone - so a file keeps its line endings, its formatting and
-// everything else it had. Standard library only: it is built outside any
+// everything else it had. One that was as gofmt writes it is so afterwards too. Standard library only: it is built outside any
 // module, from a copy of this file (it is kept as .txt so that no `go build
 // ./...` of an app, or of borgo, ever takes it for a package).
 //
@@ -15,9 +15,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -157,6 +159,22 @@ func walk(root string, names map[string]bool, generated bool) []fileFacts {
 	return out
 }
 
+// src as gofmt writes it, and whether it was so already. The line endings are
+// the file's: gofmt is asked of its text, which has none of windows'
+func formatted(src []byte) ([]byte, bool) {
+	lf := bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
+	crlf := len(lf) != len(src)
+	out, err := format.Source(lf)
+	if err != nil || crlf && bytes.Count(src, []byte("\r\n")) != bytes.Count(src, []byte("\n")) {
+		return src, false
+	}
+	same := bytes.Equal(out, lf)
+	if crlf {
+		out = bytes.ReplaceAll(out, []byte("\n"), []byte("\r\n"))
+	}
+	return out, same
+}
+
 func main() {
 	if len(os.Args) < 3 {
 		fmt.Fprintln(os.Stderr, "usage: facts find|rename|imports|move <root> <names>...")
@@ -219,6 +237,7 @@ func main() {
 				fmt.Fprintln(os.Stderr, "facts:", err)
 				os.Exit(1)
 			}
+			_, tidy := formatted(src)
 			// from the end, so that an offset read before the edits still holds
 			sort.Slice(edits, func(i, j int) bool { return edits[i].offset > edits[j].offset })
 			for _, e := range edits {
@@ -228,6 +247,11 @@ func main() {
 					os.Exit(1)
 				}
 				src = append(src[:e.offset:e.offset], append([]byte(e.to), src[end:]...)...)
+			}
+			// the path of borgo ends in its major, and sorts elsewhere among the
+			// imports: a file gofmt had nothing to say of stays one
+			if tidy {
+				src, _ = formatted(src)
 			}
 			// asked again at the moment of writing: still a file of its own
 			info, err := os.Lstat(facts.path)

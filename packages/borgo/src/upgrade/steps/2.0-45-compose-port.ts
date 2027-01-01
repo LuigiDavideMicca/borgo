@@ -209,6 +209,51 @@ export function portsOnEveryInterface(text: string): PublishedPort[] {
   return found;
 }
 
+// what stands beside an app and is no app: a proxy, whose ports are there to
+// be reached, and a TURN relay, which has to have the host's network
+const BESIDE = new Set([
+  "caddy", "nginx", "traefik", "haproxy", "nginxinc/nginx-unprivileged", "nginxproxy/nginx-proxy", "jc21/nginx-proxy-manager", "envoyproxy/envoy", "cloudflare/cloudflared", "linuxserver/swag",
+  "coturn/coturn", "instrumentisto/coturn", "processone/eturnal",
+]);
+// the repository an image names, with no registry, tag or digest
+const repository = (image: string): string => {
+  const names = image.replace(/@.*$/, "").split("/");
+  if (names.length > 1 && /[.:]|^localhost$/.test(names[0]!)) names.shift();
+  if (names.length === 2 && names[0] === "library") names.shift();
+  return names.join("/").replace(/:[^:]*$/, "");
+};
+
+// The lines of the services that run one of those images, by the image written
+// in the service itself. One that is built here, or whose image is a variable,
+// an alias or any other, is the app's until a person says otherwise
+function linesBeside(text: string): Set<number> {
+  const beside = new Set<number>();
+  const lines = text.split(/\r\n|[\n\r\u0085\u2028\u2029]/).map((line) => (line.length > MAX_LINE || line.trimStart().startsWith("#") ? "" : line.replace(/\s#.*$/, "")));
+  const depth = (line: string) => line.length - line.trimStart().length;
+  let inServices = false;
+  let service = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line.trim()) continue;
+    if (depth(line) === 0) {
+      inServices = /^services\s*:\s*$/.test(line);
+      service = -1;
+      continue;
+    }
+    if (!inServices) continue;
+    if (service < 0) service = depth(line);
+    if (depth(line) !== service) continue;
+    let end = i + 1;
+    while (end < lines.length && (!lines[end]!.trim() || depth(lines[end]!) > service)) end++;
+    const own = lines.slice(i + 1, end).filter((one) => one.trim());
+    const fields = own.filter((one) => depth(one) === depth(own[0]!)).map((one) => one.trim());
+    const images = fields.flatMap((one) => /^image\s*:\s*(.*)$/.exec(one)?.[1] ?? []);
+    if (images.length === 1 && BESIDE.has(repository(unquote(images[0]!))) && !fields.some((one) => /^["']?(build|extends|<<)["']?\s*:/.test(one))) for (let at = i; at < end; at++) beside.add(at + 1);
+    i = end - 1;
+  }
+  return beside;
+}
+
 const step: Step = {
   id: "2.0/compose-port",
   from: "1.0.0",
@@ -218,7 +263,10 @@ const step: Step = {
   detect(app) {
     const found: Finding[] = [];
     for (const file of app.files((f) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/i.test(f))) {
-      for (const { line, mapping, every } of portsOnEveryInterface(app.read(file) ?? "")) {
+      const text = app.read(file) ?? "";
+      const beside = linesBeside(text);
+      for (const { line, mapping, every } of portsOnEveryInterface(text)) {
+        if (beside.has(line)) continue;
         const loopback = /^\d+:\d+(\/\w+)?$/.test(mapping) ? `"127.0.0.1:${mapping}"` : "the same entry with 127.0.0.1 as its address (host_ip: 127.0.0.1 in the long form)";
         found.push({
           file,

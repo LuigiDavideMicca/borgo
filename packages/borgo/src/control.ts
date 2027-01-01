@@ -8,7 +8,7 @@
 // access list of its own, one line that names its owner and inherits nothing,
 // and that list is read back; where it is not what was written - a disk that
 // keeps no lists - there is no socket, and borgo start says so.
-import { lstatSync, mkdirSync, readdirSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, readdirSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ownerOnly } from "./link";
 
@@ -186,6 +186,10 @@ export async function openControl(order: (say: (line: string) => void) => Promis
   };
 }
 
+// the disk has no room for a way in because it is read-only, as the root of a
+// container may be: nothing is wrong there, and a server need not speak of it
+export const readOnly = (error: unknown): boolean => (error as { code?: string }).code === "EROFS";
+
 // openControl for as long as this process lives. While another borgo start of
 // the folder has the socket - the redeploy of docs/deploy.md runs two for a
 // moment - it is left to that one, and asked for again until it is free
@@ -215,7 +219,12 @@ export async function keepControl(order: Parameters<typeof openControl>[0], stop
 // the other end: says the word and hands on what is answered. An error is a
 // server that is not there, or a folder that is not to be believed
 export async function sendOrder(heard: (line: string) => void): Promise<boolean> {
-  const none = `no borgo start is serving this folder (${CONTROL_SOCKET} answers nobody): run it where the app is, on the machine or in the container that serves it`;
+  let none = `no borgo start is serving this folder (${CONTROL_SOCKET} answers nobody): run it where the app is, on the machine or in the container that serves it`;
+  try {
+    accessSync(".borgo", constants.W_OK);
+  } catch (error) {
+    if (readOnly(error)) none = "the files here are read-only, so the server has no way in for borgo reload and no build can take the place of its own: start the new build as a container (or a folder) of its own, in the place of this one. Where a reload is wanted, .borgo has to be writable";
+  }
   const folder = stat(CONTROL_DIR);
   if (!folder) throw new Error(none);
   const fault = folderFault(folder, process.geteuid?.(), 0o077) ?? (windows && windowsList(CONTROL_DIR) !== OWNER_ONLY ? "is open to other users, or another user's" : null);

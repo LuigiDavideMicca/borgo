@@ -597,6 +597,28 @@ func warnLooseRouteComments(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 			}
 		}
 	}
+	variables := map[*ast.Comment]string{}
+	for _, file := range pkg.Syntax {
+		for _, d := range file.Decls {
+			gen, ok := d.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs := spec.(*ast.ValueSpec)
+				doc := vs.Doc
+				if !gen.Lparen.IsValid() {
+					doc = gen.Doc
+				}
+				if doc == nil || len(vs.Names) != 1 {
+					continue
+				}
+				for _, comment := range doc.List {
+					variables[comment] = vs.Names[0].Name
+				}
+			}
+		}
+	}
 	for _, file := range pkg.Syntax {
 		for _, group := range file.Comments {
 			for _, comment := range group.List {
@@ -606,6 +628,16 @@ func warnLooseRouteComments(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 				pos := pkg.Fset.Position(comment.Pos())
 				if fn := documented[comment]; fn != "" {
 					fmt.Fprintf(os.Stderr, "borgogen: warning: %s: the route above %s was ignored: write //borgo:route METHOD /path, with no space after // and one before the method\n", pos, fn)
+					continue
+				}
+				if name, pattern := variables[comment], directiveRe.FindStringSubmatch(comment.Text); name != "" && pattern != nil {
+					// the value of a variable is made when the program runs, and
+					// the mounting names functions alone
+					mount := ""
+					if path, attrs := splitDirective(pattern[1]); len(attrs) == 0 {
+						mount = fmt.Sprintf(", or mount the variable itself in an init(), where its types stay unknown: borgo.Handle(%q, %s)", path, name)
+					}
+					warn("%s: //borgo:route is above the variable %s and mounts functions alone: the route is not mounted. Write it as func %s(w http.ResponseWriter, r *http.Request), whose body does what the value did%s", pos, name, name, mount)
 					continue
 				}
 				fmt.Fprintf(os.Stderr, "borgogen: warning: %s: comment looks like //borgo:route but is not attached to a handler; it was ignored: put it on the line right above the func\n", pos)
@@ -1388,7 +1420,7 @@ func collectRoutes(pkg *packages.Package) []route {
 			if fn == nil && decl == nil && signup == nil {
 				// the route is mounted and serves; only the body behind it is
 				// out of reach. Left silent it just came out "response: unknown"
-				warn("%s: borgo.Handle with a handler expression that is not a function, a closure or a conversion of one; the route is registered but its request and response types stay unknown", pos)
+				warn("%s: borgo.Handle with a handler expression that is not a function, a closure or a conversion of one; the route is registered but its request and response types stay unknown. Nothing to do where nobody reads them; for the types, write //borgo:route %s on the handler's own func in place of this call - a borgo.Limit is limit=N/duration after the path, as in limit=5/10m, and a check of the app's own is called at the top of the func, which returns where it refuses", pos, directiveFor(constant.StringVal(tv.Value), name == "HandleCrossSite"))
 			}
 			routes = append(routes, route{
 				pattern: constant.StringVal(tv.Value),
@@ -1405,6 +1437,18 @@ func collectRoutes(pkg *packages.Package) []route {
 		})
 	}
 	return routes
+}
+
+// directiveFor is the directive that would mount a pattern, as far as a
+// directive can: it takes a method and a path
+func directiveFor(pattern string, crossSite bool) string {
+	if !patternRe.MatchString(pattern) {
+		pattern = "METHOD /path"
+	}
+	if crossSite {
+		pattern += " cross-site"
+	}
+	return pattern
 }
 
 func constString(pkg *packages.Package, expr ast.Expr) (string, bool) {

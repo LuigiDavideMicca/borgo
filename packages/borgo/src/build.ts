@@ -3005,7 +3005,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
-  const mistakesRead = ahead(appSourceRefusals());
+  const mistakesRead = ahead(appSourceRefusals(process.cwd(), (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`)));
   const packageContentRead = ahead(readPackageContentFolders());
   const clientConfig = await readClientConfig();
   // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)

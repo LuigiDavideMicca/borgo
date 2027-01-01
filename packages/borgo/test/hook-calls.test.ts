@@ -89,3 +89,30 @@ test("the build is told the file, the line and the column", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+test("a theme asked for in an app with no theme.ts: each file, its line, and what is missing - and nothing in an app that has one", async () => {
+  const root = mkdtempSync(join(tmpdir(), "borgo-theme-calls-"));
+  try {
+    const files = {
+      "pages/index.tsx": `import { useTheme } from "borgo-framework";\nexport default () => {\n  const { theme } = useTheme();\n  return <p>{theme}{useTheme().theme}</p>;\n};\n`,
+      "islands/Toggle.tsx": `import { ThemeToggle as Mine } from "borgo-framework";\nexport default () => <Mine />;\n`,
+      "lib/space.ts": `import * as borgo from "borgo-framework";\nexport const mine = () => borgo.useTheme();\n`,
+      // another library's, a type alone, one that is imported and not called, and a test
+      "lib/other.tsx": `import { useTheme } from "a-theme"; // not borgo-framework\nexport const x = () => useTheme();\n`,
+      "lib/type.ts": `import type { useTheme } from "borgo-framework";\nexport type T = ReturnType<typeof useTheme>;\n`,
+      "test/part.tsx": `import { useTheme } from "borgo-framework";\nuseTheme();\n`,
+    };
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(join(root, file, ".."), { recursive: true });
+      writeFileSync(join(root, file), text);
+    }
+    const warned: string[] = [];
+    expect(await appSourceRefusals(root, (line) => warned.push(line))).toEqual([]);
+    const why = `and this app has no theme.ts: it throws, and a page that draws it answers 500 - write theme.ts at the app root, export const theme = defineTheme({ default: "system" })`;
+    expect(warned.sort()).toEqual([`islands/Toggle.tsx:2:22 draws <ThemeToggle />, ${why}`, `lib/space.ts:2:27 calls useTheme(), ${why}`, `pages/index.tsx:3:21 calls useTheme(), ${why}`]);
+    writeFileSync(join(root, "theme.ts"), `import { defineTheme } from "borgo-framework";\nexport const theme = defineTheme({ default: "system" });\n`);
+    expect(await appSourceRefusals(root, (line) => warned.push(line))).toEqual([]);
+    expect(warned).toHaveLength(3);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
