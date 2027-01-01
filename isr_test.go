@@ -763,7 +763,9 @@ func TestIsrStartsOneBackgroundRenderForAStaleBurst(t *testing.T) {
 		}
 	}
 	// the burst is answered from the copy; exactly one regeneration is
-	// running behind it, still held
+	// running behind it, still held. It is a goroutine of its own, and may
+	// begin after the whole burst was answered
+	waitFor(t, func() bool { return atomic.LoadInt32(&n) >= 2 }, "the render behind the stale burst to start")
 	if got := atomic.LoadInt32(&n); got != 2 {
 		t.Errorf("%d renders behind a stale burst of 50, want exactly one", got-1)
 	}
