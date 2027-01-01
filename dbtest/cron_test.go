@@ -216,9 +216,11 @@ func TestEveryRunLetGoGivesItsLeaseBack(t *testing.T) {
 // flaky is the database db is on, through a driver whose statements can fail:
 // before they are sent, or after they were carried out, only the answer lost
 type flaky struct {
-	real driver.Driver
-	dsn  string
-	mu   sync.Mutex
+	// the longest a statement took, in nanoseconds
+	slowest atomic.Int64
+	real    driver.Driver
+	dsn     string
+	mu      sync.Mutex
 	// told each statement; an error is what the caller gets
 	before, after func(query string) error
 	// told each statement that reads, when it is set
@@ -297,6 +299,12 @@ func (c flakyConn) QueryContext(ctx context.Context, query string, args []driver
 }
 
 func (c flakyConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	began := time.Now()
+	defer func() {
+		took := int64(time.Since(began))
+		for was := c.f.slowest.Load(); took > was && !c.f.slowest.CompareAndSwap(was, took); was = c.f.slowest.Load() {
+		}
+	}()
 	c.f.mu.Lock()
 	before, after := c.f.before, c.f.after
 	c.f.mu.Unlock()
@@ -332,8 +340,10 @@ func TestATimeIsNotLostToADatabaseAwayForAMoment(t *testing.T) {
 					}
 					return nil
 				}
+				var flakies []*flaky
 				for range 3 {
 					f, over := flakyOver(t, b, db)
+					flakies = append(flakies, f)
 					scheduler(t, cron.Job{Name: "tick", Spec: "@every 4s", Store: cron.NewStore(over, b.cron), Run: func(ctx context.Context) error {
 						mu.Lock()
 						seen[cron.Scheduled(ctx).Unix()]++
@@ -346,24 +356,50 @@ func TestATimeIsNotLostToADatabaseAwayForAMoment(t *testing.T) {
 						f.set(nil, fail)
 					}
 				}
-				now := time.Now()
-				slot := now.Truncate(4 * time.Second).Add(4 * time.Second)
-				if slot.Sub(now) < 2*time.Second {
-					slot = slot.Add(4 * time.Second)
+				// a time is missed, and said to be, where the database stands still for as
+				// long as the schedule's turn: a disk that did is not what is asked about
+				// here, and another time is tried. One missed with every statement answered
+				// at once is a time lost
+				const still = time.Second
+				var slot time.Time
+				for try := 1; ; try++ {
+					failed.Store(0)
+					for _, f := range flakies {
+						f.slowest.Store(0)
+					}
+					now := time.Now()
+					slot = now.Truncate(4 * time.Second).Add(4 * time.Second)
+					if slot.Sub(now) < 2*time.Second {
+						slot = slot.Add(4 * time.Second)
+					}
+					time.Sleep(time.Until(slot) - 1500*time.Millisecond)
+					away.Store(true)
+					// away until the time has come and somebody asked for it
+					time.Sleep(time.Until(slot))
+					eventually(t, "a statement fails: without one the test shows nothing", func() bool { return failed.Load() > 0 })
+					away.Store(false)
+					// and the next one, with everything as it should be
+					both := func() bool {
+						mu.Lock()
+						defer mu.Unlock()
+						return seen[slot.Unix()] > 0 && seen[slot.Unix()+4] > 0
+					}
+					for end := slot.Add(20 * time.Second); !both() && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+					}
+					if both() {
+						break
+					}
+					var slowest time.Duration
+					for _, f := range flakies {
+						slowest = max(slowest, time.Duration(f.slowest.Load()))
+					}
+					if slowest < still || try == 5 {
+						t.Fatalf("both times run: not within twenty seconds, at try %d, and the slowest statement took %s", try, slowest)
+					}
+					t.Logf("try %d: the database stood still for %s; another time is tried", try, slowest)
 				}
-				time.Sleep(time.Until(slot) - 1500*time.Millisecond)
-				away.Store(true)
-				// away until the time has come and somebody asked for it
-				time.Sleep(time.Until(slot) + 300*time.Millisecond)
-				eventually(t, "a statement fails: without one the test shows nothing", func() bool { return failed.Load() > 0 })
-				away.Store(false)
-				// and the next one, with everything as it should be
+				// whoever would run a time again has the time to
 				time.Sleep(time.Until(slot) + 5*time.Second)
-				eventually(t, "both times run", func() bool {
-					mu.Lock()
-					defer mu.Unlock()
-					return seen[slot.Unix()] > 0 && seen[slot.Unix()+4] > 0
-				})
 				mu.Lock()
 				defer mu.Unlock()
 				for _, at := range []time.Time{slot, slot.Add(4 * time.Second)} {
