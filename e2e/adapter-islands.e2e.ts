@@ -1,10 +1,11 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, firefox, test, webkit, type Browser, type Page } from "@playwright/test";
 import { startDev, type DevSession } from "./dev-session";
+import { counts, freePort, hydrated, remove } from "./page";
 
 // Islands of Svelte, Vue and Solid (borgo-framework/adapters), in a browser:
 // the same app rendered by react-dom/server and by borgo's own renderer
@@ -24,9 +25,9 @@ const stop = (proc: ChildProcess) => {
   if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true });
   else proc.kill("SIGINT");
 };
-test.afterAll(() => {
+test.afterAll(async () => {
   for (const server of servers) stop(server);
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await remove(...dirs);
 });
 
 const run = (args: string[], cwd: string, env: Record<string, string>) => {
@@ -34,16 +35,6 @@ const run = (args: string[], cwd: string, env: Record<string, string>) => {
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return done.stdout + done.stderr;
 };
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => resolve(port));
-    });
-  });
 
 function app(name: string): string {
   const dir = mkdtempSync(join(repo, "examples", "tasks", `borgo-adapter-islands-${name}-`));
@@ -106,14 +97,8 @@ const markServerButtons = (page: Page) =>
 const fromServer = (page: Page, name: string, nth = 0) => island(page, name, nth).locator("button").evaluate((el) => (el as HTMLElement & { fromServer?: boolean }).fromServer === true);
 
 async function clicks(page: Page, name: string, from: number, nth = 0) {
-  const button = island(page, name, nth).locator("button");
   const word = name.toLowerCase();
-  // the click that finds the island not taken over yet changes nothing
-  await expect(async () => {
-    await button.click();
-    await expect(button).not.toHaveText(`${word} ${from}`, { timeout: 200 });
-  }).toPass();
-  await expect(button).toHaveText(new RegExp(`^${word} ${from + 1}$`));
+  await counts(island(page, name, nth).locator("button"), `${word} ${from}`, `${word} ${from + 1}`);
 }
 
 async function hydratesAll(page: Page, base: string) {
@@ -347,6 +332,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
     test("a client navigation mounts them, and takes them away", async ({ page }) => {
       const errors = watchErrors(page);
       await page.goto(`${served().base}/`);
+      await hydrated(page);
       await page.evaluate(() => ((window as { same?: boolean }).same = true));
       await page.getByRole("link", { name: "hydrated" }).click();
       await clicks(page, "Svelte", 1);

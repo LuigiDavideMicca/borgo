@@ -1,9 +1,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createReadStream, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import { extname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { freePort, hydrated, remove } from "./page";
 
 // client/'s entries in a browser: a Vue component written as a render
 // function and one compiled from a single-file component, a Solid one, a
@@ -14,16 +15,6 @@ import { expect, test, type Page } from "@playwright/test";
 
 const appDir = join(process.cwd(), "e2e", "fixtures", "client-entries");
 const cli = join(process.cwd(), "packages", "borgo", "src", "cli.ts");
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const port = (server.address() as AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
 
 const stop = (proc: ChildProcess | undefined) => {
   if (!proc?.pid) return;
@@ -139,6 +130,7 @@ test.describe("a production server", () => {
   test("beside a page react hydrates, both run", async ({ page }) => {
     const errors = watchErrors(page);
     await page.goto(base + "/hydrated");
+    await hydrated(page.getByTestId("react-button"));
     await page.getByTestId("vanilla-button").click();
     await page.getByTestId("react-button").click();
     await expect(page.getByTestId("react-button")).toHaveText("react 1");
@@ -162,6 +154,7 @@ test.describe("a production server", () => {
     await expect(button).toHaveText("clicks 1");
 
     // a render of react's
+    await hydrated(page.getByTestId("react-button"));
     await page.getByTestId("react-button").click();
     await expect(page.getByTestId("react-button")).toHaveText("react 1");
     await expect(button).toHaveText("clicks 1");
@@ -192,6 +185,7 @@ test.describe("a production server", () => {
 
   test("a client navigation to or from a page with entries is a page load", async ({ page }) => {
     await page.goto(base + "/plain");
+    await hydrated(page);
     await page.evaluate(() => ((window as unknown as { kept: number }).kept = 1));
     // between two pages without entries the runtime navigates
     await page.getByRole("link", { name: "other" }).click();
@@ -251,10 +245,10 @@ test.describe("borgo export", () => {
     await new Promise<void>((resolve) => statik!.listen(port, "127.0.0.1", resolve));
   });
 
-  test.afterAll(() => {
+  test.afterAll(async () => {
     statik?.close();
     // the next run of the production server must not be handed an export build
-    rmSync(site, { recursive: true, force: true });
+    await remove(site);
   });
 
   test("the exported page carries its entries, without a nonce, and they mount", async ({ page }) => {

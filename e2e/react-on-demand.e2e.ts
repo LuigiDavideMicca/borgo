@@ -3,9 +3,9 @@
 // borgo's own engine, each built and served as it is deployed.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { expect, firefox, test, webkit, type Page } from "@playwright/test";
+import { counts, freePort, remove } from "./page";
 
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
@@ -25,16 +25,6 @@ const FILES: Record<string, string> = {
   "pages/vue.tsx": page('<h1>vue</h1><Island name="InVue" props={{ text: "vue" }} />'),
   "pages/both.tsx": page(`<h1>both</h1><Island name="InVue" props={{ text: "vue" }} />${gap(400)}${count("one", "visible")}`),
 };
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const one = createServer();
-    one.once("error", reject);
-    one.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const { port } = one.address() as AddressInfo;
-      one.close(() => resolve(port));
-    });
-  });
 
 for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
   const ENV: Record<string, string | undefined> = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_ENGINE: engine === "intarsio" ? "2" : "", NO_COLOR: "1" };
@@ -73,7 +63,7 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
       else server.kill("SIGINT");
       await gone;
     }
-    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await remove(dir);
   });
 
   // the scripts a page asked for: each file's name, its bytes on the wire, and whether React is in it
@@ -90,14 +80,7 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
     return { files, wrong, sum: () => files.reduce((all, one) => all + one.bytes, 0), react: () => files.some((one) => one.react) };
   }
   const settle = (page: Page) => page.waitForLoadState("networkidle").then(() => page.waitForTimeout(300));
-  const works = async (page: Page, text: string) => {
-    const button = page.locator(`#${text}`);
-    await expect(async () => {
-      await button.click({ timeout: 1000 });
-      await expect(button).not.toHaveText(`${text} 0`, { timeout: 200 });
-    }).toPass({ timeout: 10_000 });
-    await expect(button).toHaveText(`${text} 1`);
-  };
+  const works = (page: Page, text: string) => counts(page.locator(`#${text}`), `${text} 0`, `${text} 1`);
 
   test("islands far below the fold: the page downloads a loader, and React as the first comes near", async ({ page }) => {
     const seen = await asks(page);
@@ -187,9 +170,11 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
       down = false;
       for (let i = 0; i < 3; i++) await second.evaluate(() => dispatchEvent(new Event("online")));
       await settle(second);
-      await second.locator("#one").click();
       // (docs/client-navigation.md says so)
-      await expect(second.locator("#one")).toHaveText(name === "webkit" ? "one 0" : "one 1");
+      if (name === "webkit") {
+        await second.locator("#one").click();
+        await expect(second.locator("#one")).toHaveText("one 0");
+      } else await works(second, "one");
       expect(wrong.length).toBe(1);
       await second.reload();
       await works(second, "one");
