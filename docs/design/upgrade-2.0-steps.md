@@ -89,6 +89,7 @@ The default does not change: `borgo start` renders with `react-dom/server` unles
 | `2.0/session-secret` | `2.0-60-session-secret.ts` |
 | `2.0/react-floor` | `2.0-70-react-floor.ts` |
 | `2.0/jobs-history` | `2.0-80-jobs-history.ts` |
+| `2.0/jobs-counts` | `2.0-81-jobs-counts.ts`: in an app that calls `Counts` of package `jobs`, each line with the string `"ready"` in a file that makes the call or names another state (`"running"`, `"dead"`), Go or TypeScript; the call itself where its file has no such line. Writes nothing, closed with `--confirm` |
 | `2.0/typed-bridge` | `2.0-85-typed-bridge.ts`: the subclass of `ApiError` that declares `route`, types a 1.x borgogen wrote (the command to run is in the finding: the upgrade runs no generator), and a `grep` for `borgogen:` in a script or a workflow. The cast on a route that is no longer `unknown` and the offered `borgo.Limit` rewrite are not detected: the first needs two generations of the types to compare, the second is not a break |
 | `2.0/route-groups`, `2.0/slots`, `2.0/guard-export` | `2.0-87-routes.ts`: three steps from one file, each closed with its own `--confirm` |
 | `2.0/renderer` | `2.0-88-renderer.ts`: `BORGO_SSR=string` (respelled `borgo` in scripts and `.env*`, named elsewhere), an install without optional dependencies, a binding of a page's module that the file writes, a test that reads a page's stream; the last two closed with `--confirm` |
