@@ -200,6 +200,7 @@ const pluralRules = (lang: string) => {
   }
 };
 
+// (missing is for the server and for borgo dev: the browser's half of a production build tells nobody)
 // t() for one language. missing is told of a key the messages do not have,
 // or of one that is not a string where a string is asked for: the key itself
 // is shown in its place, so a missing translation is visible, never blank.
@@ -241,7 +242,7 @@ export function createTranslator(
       } else {
         const value = values[node.arg];
         if (value === undefined) {
-          missing?.(path, `the value {${node.arg}} was not given`);
+          if (globalThis.__BORGO_BROWSER__ !== true) missing?.(path, `the value {${node.arg}} was not given`);
           out.push(`{${node.arg}}`);
           continue;
         }
@@ -279,12 +280,12 @@ export function createTranslator(
     const path = full(key);
     const raw = lookup(messages, path);
     if (typeof raw !== "string") {
-      missing?.(path, raw === undefined ? "no message" : "not a string - read it with t.raw");
+      if (globalThis.__BORGO_BROWSER__ !== true) missing?.(path, raw === undefined ? "no message" : "not a string - read it with t.raw");
       return [path];
     }
     const nodes = parseMessage(raw);
     if (!nodes) {
-      missing?.(path, "the message is not ICU this t() reads");
+      if (globalThis.__BORGO_BROWSER__ !== true) missing?.(path, "the message is not ICU this t() reads");
       return [raw];
     }
     return render(nodes, values, null, rich, path);

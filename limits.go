@@ -279,6 +279,44 @@ func sendingCap(gate *renderGate) *clientCap {
 	return newClientCap(int64(max(1, cap(gate.slots)/4)))
 }
 
+// placesPerClient is how many of the places among the renders one client may
+// hold at once: a quarter and eight more, the rule of inflightPerClient - 24 of
+// the default 64 - and one place at least is left to others wherever there are
+// two. A small machine is where the limit is lowered, and there one client that
+// asked for a few slow pages held every place there was. The render service
+// counts by the same rule (shareOf, visits.ts).
+func placesPerClient(places int64) int64 {
+	return max(1, min(places-1, inflightPerClient(places)))
+}
+
+// renderShare is one client's share of the gate. A place is held until the
+// answer is written, so a client that does not read holds it for the write
+// timeout; over HTTP/2 one connection did that to every place there is. A
+// browser asks for one page at a time and a few ahead of a click; an office
+// behind one address that has more than its share in flight waits for one of
+// its own, as it would for a place of the gate. Nil where there is one
+// place, or no gate.
+func renderShare(gate *renderGate) *clientCap {
+	if gate == nil {
+		return nil
+	}
+	places := int64(cap(gate.slots))
+	if places < 2 {
+		return nil
+	}
+	return newClientCap(placesPerClient(places))
+}
+
+// clientShare is renderShare's number as the render service is told it: the
+// whole gate where that is one place, and nothing where there is none
+func clientShare(gate *renderGate) string {
+	if gate == nil {
+		return ""
+	}
+	places := int64(cap(gate.slots))
+	return strconv.FormatInt(placesPerClient(places), 10)
+}
+
 // receiveBody has a request's body in hand, or its client counted, before the
 // request takes a place among the renders. A place used to be held while the
 // body arrived, and the bodies one address may have in flight were as many
@@ -291,7 +329,7 @@ func sendingCap(gate *renderGate) *clientCap {
 // last byte. False when the request has been answered; the function gives the
 // client's place back, if the body's end has not.
 func (f *front) receiveBody(w http.ResponseWriter, r *http.Request) (func(), bool) {
-	if f.sending == nil || r.Body == nil || r.Body == http.NoBody {
+	if f.sending == nil || !hasBody(r) {
 		return func() {}, true
 	}
 	body := struct {

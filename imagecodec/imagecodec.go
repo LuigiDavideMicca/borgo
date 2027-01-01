@@ -1,7 +1,7 @@
 // Package imagecodec gives /_image its AVIF and WebP encoders, and an AVIF
 // decoder, from one import in main.go:
 //
-//	import _ "github.com/LuigiDavideMicca/borgo/imagecodec"
+//	import _ "github.com/LuigiDavideMicca/borgo/imagecodec/v2"
 //
 // The codecs are libavif with aom and libwebp, compiled to WebAssembly and run
 // inside the Go binary by wazero (through github.com/gen2brain/avif and
@@ -22,7 +22,7 @@ import (
 	"image"
 	"io"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 	"github.com/gen2brain/avif"
 	"github.com/gen2brain/webp"
 )
@@ -34,9 +34,17 @@ func init() {
 		Config: avif.DecodeConfig,
 		Decode: func(r io.Reader) (image.Image, error) { return avif.Decode(r) },
 		Magic:  isAVIF,
+		// with -tags nodynamic the decoder is libavif compiled to WebAssembly
+		// and run by wazero; without it, it may be a libavif of the host,
+		// which /_image hands no bytes of another site
+		Sandboxed: avifSandboxed(),
 	})
 	warnDynamic()
 }
+
+// avifSandboxed is whether AVIF is decoded inside the binary: the library
+// says why it has no library of the host, and has one when it says nothing
+func avifSandboxed() bool { return avif.Dynamic() != nil }
 
 // effort 0 is the fastest and 9 the smallest file, as images.ts says it;
 // aom's speed runs the other way, from 10 to 0

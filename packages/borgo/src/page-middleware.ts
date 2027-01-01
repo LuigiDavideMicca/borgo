@@ -18,6 +18,7 @@
 // removed. A matcher that names /api or /__borgo is refused, not ignored.
 import { catchAll, type Locals, type Session } from "./router";
 import type { Site } from "./sites";
+import type { TenantFact } from "./tenants";
 
 export type MiddlewareResult = {
   readonly __borgoMiddleware: "next" | "rewrite";
@@ -49,9 +50,10 @@ export type PageMiddlewareContext = {
   locals: Locals;
   // the visitor's country, as loaders see it; optional so a test that builds
   // this context by hand still compiles, and always set by borgo
-  country?: string;  // in an app with sites.ts: the site the request is for
+  country?: string;
+  // in an app with sites.ts: the site the request is for
   site?: Site;
-};
+} & TenantFact;
 
 export type PageMiddleware = (
   request: Request,
@@ -240,8 +242,9 @@ export async function decidePage(
     session: facts.session,
     locals: facts.locals,
     country: facts.country ?? "",
-    ...(facts.site ? { site: facts.site } : {}),
-  });
+    // placeFact of tenants.ts, written out: this module is reached by what a browser runs, and that one by nothing there
+    ...(facts.site ? (globalThis.__BORGO_TENANTS__ === true ? { tenant: facts.site } : { site: facts.site }) : {}),
+  } as PageMiddlewareContext);
   if (result instanceof Response) return { kind: "respond", response: result };
   if (result !== null && typeof result === "object" && "__borgoMiddleware" in result) {
     const r = result as MiddlewareResult;
@@ -253,6 +256,52 @@ export async function decidePage(
   throw new Error(
     `middleware.ts: middleware must return next(), rewrite(), redirect() or a Response, and returned ${result === undefined ? "nothing" : typeof result}`,
   );
+}
+
+// (2.0) Whether the address a client navigation says it is leaving is open to
+// this request as it stands: what an intercepted navigation has to be true of
+// before the interceptor - code of that address's folder - is run for it.
+// The request itself is for another address, so neither middleware has been
+// asked about this one. middleware.ts is asked now, and has to let it through
+// unchanged; api/middleware.go runs in the front, on the address in the
+// request line, and cannot be asked from here: an address it covers is closed.
+// A closed address is no error: the navigation is answered as an ordinary one
+export async function leftOpen(
+  left: string,
+  w: {
+    mw: ResolvedPageMiddleware | null;
+    goCovers: ((path: string) => boolean) | null;
+    request: Request;
+    // the request's url: the address being left is on its origin
+    url: URL;
+    facts: Parameters<typeof decidePage>[3];
+  },
+): Promise<boolean> {
+  if (!left.startsWith("/")) return false;
+  // api/middleware.go's matcher is written against the decoded address, and
+  // the browser's word is the address as it spells it: asked of both
+  if (w.goCovers) {
+    let plain = left;
+    try {
+      plain = decodeURIComponent(left);
+    } catch {
+      return false;
+    }
+    if (w.goCovers(left) || w.goCovers(plain)) return false;
+  }
+  if (!w.mw) return true;
+  const at = new URL(w.url.href);
+  at.pathname = left;
+  at.search = "";
+  // the request says the address being left too: a rule may read request.url.
+  // It is that page's visit - a GET with this request's headers - and has no
+  // body and no query, since the browser says the path it leaves and no more
+  const decision = await decidePage(w.mw, new Request(at, { headers: w.request.headers, signal: w.request.signal }), at, w.facts);
+  if (decision.kind === "respond") {
+    void decision.response.body?.cancel().catch(() => {});
+    return false;
+  }
+  return decision.pathname === at.pathname;
 }
 
 // A middleware answer, shaped for the door that asked. A document takes the

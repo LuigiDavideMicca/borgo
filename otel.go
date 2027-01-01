@@ -346,7 +346,9 @@ func (e *otelExporter) body(batch []spanRecord) ([]byte, error) {
 				strAttr("telemetry.sdk.version", Version),
 			})},
 			"scopeSpans": []any{map[string]any{
-				"scope": map[string]any{"name": "github.com/LuigiDavideMicca/borgo", "version": Version},
+				// the name a backend groups borgo's spans under: the same in every
+				// major, and not the import path - the version beside it says which
+				"scope": map[string]any{"name": borgoRepo, "version": Version},
 				"spans": spans,
 			}},
 		}},

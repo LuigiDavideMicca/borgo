@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -220,5 +221,48 @@ func TestRenderURLs(t *testing.T) {
 		if _, err := renderURLs(bad); err == nil {
 			t.Errorf("%q is accepted", bad)
 		}
+	}
+}
+
+// onceBody cannot be read again once a transport has closed it
+type onceBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *onceBody) Read(p []byte) (int, error) {
+	if b.closed {
+		return 0, errors.New("read after it was closed")
+	}
+	return b.Reader.Read(p)
+}
+
+func (b *onceBody) Close() error { b.closed = true; return nil }
+
+func TestRenderPoolSendsABodyAgainFromItsStart(t *testing.T) {
+	var got string
+	there := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+	}))
+	defer there.Close()
+	p, _, base := poolOver(t, refusedAddr(t), there.URL)
+	body := func() (io.ReadCloser, error) { return &onceBody{Reader: strings.NewReader("whole")}, nil }
+	// either may be the first that is asked: within two, the one that is gone was
+	for range 2 {
+		req, _ := http.NewRequest("POST", base+"/x", nil)
+		req.Body, _ = body()
+		req.GetBody, req.ContentLength = body, 5
+		res, err := p.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got != "whole" {
+			t.Errorf("%q", got)
+		}
+	}
+	if p.backends[0].restUntil.Load() == 0 {
+		t.Error("the one that is gone was never asked")
 	}
 }

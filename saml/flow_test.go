@@ -3,17 +3,19 @@ package saml
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/saml/samltest"
+	"github.com/LuigiDavideMicca/borgo/saml/v2/samltest"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 func TestMain(m *testing.M) {
@@ -113,8 +115,8 @@ func TestASignInThroughTheFlow(t *testing.T) {
 	f := flowOf(r)
 	b := &browser{t: t}
 	request := b.starts(f, "/invoices?page=2")
-	c := b.cookies[cookieName]
-	if c == nil || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/api/saml/callback" {
+	c := b.cookies[f.cookieName()]
+	if c == nil || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
 		t.Fatalf("the cookie: %+v", c)
 	}
 	res := b.post(f.ACS, r.form(request, "ada"))
@@ -128,7 +130,7 @@ func TestASignInThroughTheFlow(t *testing.T) {
 		t.Fatal("no session")
 	}
 	// once, and the half in the browser is spent with it
-	if b.cookies[cookieName] != nil {
+	if len(b.cookies) != 1 { // the session
 		t.Error("the cookie stayed")
 	}
 	goesTo(t, "the callback again", b.get(f.Callback, at), "/login?error=state")
@@ -163,7 +165,7 @@ func TestAnAnswerSignsInTheBrowserThatAskedAndNoOther(t *testing.T) {
 	}
 
 	// a cookie of an empty request against an answer of none
-	visitor.cookies = map[string]*http.Cookie{cookieName: f.cookie("e30", 60)}
+	visitor.cookies = map[string]*http.Cookie{f.cookieName(): f.cookie("e30", 60)}
 	goesTo(t, "an unsolicited answer", visitor.post(f.ACS, r.form("", "eve")), "/login?error=state")
 	goesTo(t, "a token nobody gave", visitor.get(f.Callback, "/api/saml/callback?t=x"), "/login?error=state")
 	goesTo(t, "no token", visitor.get(f.Callback, "/api/saml/callback"), "/login?error=state")
@@ -291,6 +293,17 @@ func TestTheMemoryForgets(t *testing.T) {
 	}
 }
 
+func freePort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	return port
+}
+
 // The whole of it as an app mounts it, over HTTP and with borgo's own CSRF
 // check in front: the provider's post comes from another site, with that
 // site's Origin and without a token, and goes through; the same post to a
@@ -305,8 +318,9 @@ func TestMountedInAnApp(t *testing.T) {
 	borgo.Handle("POST /api/other", f.ACS)
 
 	t.Setenv("BORGO_HOST", "127.0.0.1")
-	t.Setenv("PORT", "18811")
-	t.Setenv("API_PORT", "18812")
+	port, apiPort := freePort(t), freePort(t)
+	t.Setenv("PORT", port)
+	t.Setenv("API_PORT", apiPort)
 	renderer := httptest.NewServer(http.NotFoundHandler())
 	defer renderer.Close()
 	t.Setenv("BORGO_RENDER_URL", renderer.URL)
@@ -315,11 +329,11 @@ func TestMountedInAnApp(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- borgo.ServeContext(ctx) }()
 	defer func() { stop(); <-done }()
-	base := "http://127.0.0.1:18811"
-	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	base := "http://127.0.0.1:" + port
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var res *http.Response
 	var err error
-	for range 50 {
+	for range 300 {
 		if res, err = client.Get(base + "/api/saml/start?next=/in"); err == nil {
 			break
 		}
@@ -356,5 +370,33 @@ func TestMountedInAnApp(t *testing.T) {
 	goesTo(t, "callback", res, "/in")
 	if !signedIn(res) {
 		t.Errorf("no session: %v", res.Cookies())
+	}
+}
+
+// Two providers in two tabs: over https the cookie is of the whole host, and
+// one sign-in does not write over the other's.
+func TestSignInsWithTwoProvidersInTwoTabs(t *testing.T) {
+	names := map[string]bool{}
+	for _, at := range []string{"okta", "entra"} {
+		r := newRig(t, false)
+		file := filepath.Join(t.TempDir(), "idp.xml")
+		if err := os.WriteFile(file, r.idp.Metadata(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sp, err := New(Config{EntityID: spID, ACSURL: "https://app.example.com/api/" + at + "/acs", MetadataFile: file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.sp = sp
+		w := httptest.NewRecorder()
+		flowOf(r).Start(w, httptest.NewRequest("GET", "https://app.example.com/api/"+at+"/start", nil))
+		set := w.Result().Cookies()
+		if len(set) != 1 || !strings.HasPrefix(set[0].Name, "__Host-borgo_saml") {
+			t.Fatalf("%s: %v", at, set)
+		}
+		names[set[0].Name] = true
+	}
+	if len(names) != 2 {
+		t.Errorf("one sign-in ends another: %v", names)
 	}
 }

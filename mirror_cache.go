@@ -820,6 +820,13 @@ func (c *mirrorCache) purge(kind, value string) int {
 			n++
 		}
 	}
+	// and what the page said of its query, until it says it again: it may have
+	// a guard now, which reads all that its visitor wrote
+	for path := range c.queryNames {
+		if match(path, nil) {
+			delete(c.queryNames, path)
+		}
+	}
 	return n
 }
 

@@ -87,7 +87,7 @@ var statClock = time.Now()
 // types worth compressing; images, fonts and media are already compressed
 var compressibleExt = map[string]bool{
 	".js": true, ".mjs": true, ".css": true, ".html": true, ".htm": true, ".svg": true,
-	".json": true, ".map": true, ".txt": true, ".xml": true, ".webmanifest": true,
+	".json": true, ".map": true, ".txt": true, ".md": true, ".xml": true, ".webmanifest": true,
 }
 
 func isCompressiblePath(p string) bool {
@@ -127,7 +127,7 @@ var assetTypes = map[string]string{
 	".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
 	".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8",
 	".webmanifest": "application/manifest+json", ".xml": "application/xml; charset=utf-8",
-	".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+	".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
 	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
 	".avif": "image/avif", ".ico": "image/x-icon", ".wasm": "application/wasm",
 	".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
@@ -754,8 +754,9 @@ func (ix *assetIndex) liveFile(p string) (string, os.FileInfo, bool) {
 	if ix.folds && ix.exact && !spelledAsOnDisk(root, rel) {
 		return "", nil, false
 	}
+	// a file, and no device: windows has a NUL in every folder
 	st, err := os.Stat(real)
-	if err != nil || st.IsDir() {
+	if err != nil || !st.Mode().IsRegular() {
 		return "", nil, false
 	}
 	return real, st, true
@@ -941,11 +942,12 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 // the same second share it, and a resume that arrived without the first
 // request's Accept-Encoding would be filled from the other one's bytes.
 //
-// The body goes down in Writes of at most 32 KiB through a pooled buffer: the
-// front's wrappers hide the connection's io.ReaderFrom, and without one of
-// its own io.Copy allocated a buffer the size of the file, up to 32 KiB, per
-// response. Each piece still passes every wrapper's Write, so the write
-// deadline moves as it did.
+// The body goes down in pieces of at most 32 KiB, the write deadline moving
+// before each. Held in memory, or with a length to state, through a pooled
+// buffer and every wrapper's Write: io.Copy with no ReadFrom to find
+// allocated a buffer the size of the file, up to 32 KiB, per response. A file
+// read from the disk goes by the ReadFrom the front's writers have since 2.0
+// (hijack.go), which is the kernel's copy where the connection has one.
 func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant *assetVariant, live os.FileInfo) {
 	name := path.Base(variant.path)
 	size := int64(-1)

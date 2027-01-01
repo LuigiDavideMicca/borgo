@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // the nonce the fake render service writes, and the inline script it nonces
@@ -91,7 +91,7 @@ func cdnFront(t *testing.T, opts frontOptions) http.Handler {
 		opts.isr = newIsr(nil, nil, func(string) {})
 	}
 	opts.trusted = trustAll
-	return newFrontHandler(apiUnderTest(), opts, u, testInternalKey, time.Second)
+	return newFrontHandler(apiUnderTest(), opts, u, testInternalKey, testRenderWait)
 }
 
 func cdnGet(h http.Handler, target string, header ...string) *httptest.ResponseRecorder {
@@ -222,11 +222,11 @@ func TestCdnLeavesWhatAResponseSaidOfItself(t *testing.T) {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/list", func(w http.ResponseWriter, _ *http.Request) {
 		Cache(w, time.Minute)
-		WriteJSON(w, 200, []int{1})
+		writeJSON(w, 200, []int{1})
 	})
 	u, _ := url.Parse(cdnRenderService(t).URL)
 	front := newFrontHandler(Middleware(api), frontOptions{cdn: true, trusted: trustAll,
-		security: &securityConfig{cdn: true}}, u, testInternalKey, time.Second)
+		security: &securityConfig{cdn: true}}, u, testInternalKey, testRenderWait)
 	w := cdnGet(front, "/api/list")
 	if got := w.Header().Get("Cache-Control"); got != "public, max-age=60" {
 		t.Errorf("%q", got)
@@ -593,7 +593,7 @@ func TestAPageWhoseLanguageACookieChoosesIsNotShared(t *testing.T) {
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{cdn: true, ownCSP: true, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{cdn: true, ownCSP: true, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	for _, cookie := range []string{"", "borgo_lang=it"} {
 		w := cdnGet(front, "/about", "Cookie", cookie)
 		if edgeShared(w) {
@@ -627,7 +627,7 @@ func TestAThemedPageIsNotShared(t *testing.T) {
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{cdn: true, ownCSP: true, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{cdn: true, ownCSP: true, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	for _, cookie := range []string{"", "borgo_theme=dark", "borgo_theme=light", "borgo_theme=system"} {
 		for range 2 {
 			w := cdnGet(front, "/about", "Cookie", cookie)

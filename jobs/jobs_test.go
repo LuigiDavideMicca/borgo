@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 )
@@ -392,31 +394,37 @@ func TestAQueueWithNoPollAndNoLogfStarts(t *testing.T) {
 func TestTheEndOfARunIsWrittenOnceTheDatabaseIsBack(t *testing.T) {
 	defer func(d []time.Duration) { writeAgain = d }(writeAgain)
 	writeAgain = []time.Duration{time.Millisecond, time.Millisecond}
-	d := &flakyDriver{fail: 2}
-	db := sql.OpenDB(d)
-	defer db.Close()
-	q := New(db)
-	var said atomic.Int32
-	q.Logf = func(string, ...any) { said.Add(1) }
-	q.runs, q.cancelRuns = context.WithCancel(context.Background())
-	q.sq, _ = q.queries()
-	q.finish(1, "c")
-	if d.execs != 3 || said.Load() != 0 {
-		t.Errorf("written at try %d, %d lines logged", d.execs, said.Load())
-	}
-	// a database that stays away is given up on, and said
-	d.execs, d.fail = 0, 99
-	q.finish(1, "c")
-	if d.execs != 3 || said.Load() != 1 {
-		t.Errorf("tried %d times, %d lines logged", d.execs, said.Load())
-	}
-	// and a shutdown past its grace does not wait
-	d.execs, writeAgain = 0, []time.Duration{time.Hour}
-	q.cancelRuns()
-	q.finish(1, "c")
-	if d.execs != 1 {
-		t.Errorf("tried %d times after the grace", d.execs)
-	}
+	// on a clock that moves only when everybody waits for it: how many tries
+	// fit in a hold is the queue's to say, and not the machine's
+	synctest.Test(t, func(t *testing.T) {
+		d := &flakyDriver{fail: 2}
+		db := sql.OpenDB(d)
+		defer db.Close()
+		q := New(db)
+		var said atomic.Int32
+		q.Logf = func(string, ...any) { said.Add(1) }
+		q.runs, q.cancelRuns = context.WithCancel(context.Background())
+		q.sq, _ = q.queries()
+		q.finish(1, "c", time.Now().Add(time.Hour))
+		if d.execs != 3 || said.Load() != 0 {
+			t.Errorf("written at try %d, %d lines logged", d.execs, said.Load())
+		}
+		// a database that stays away is given up on when the job is no longer
+		// this run's, and not before: three tries were not what a run that
+		// succeeded is owed
+		d.execs, d.fail = 0, 1<<30
+		q.finish(1, "c", time.Now().Add(60*time.Millisecond))
+		if d.execs < 59 || d.execs > 61 || said.Load() != 1 {
+			t.Errorf("tried %d times in sixty milliseconds a millisecond apart, %d lines logged", d.execs, said.Load())
+		}
+		// and a shutdown past its grace does not wait
+		d.execs, writeAgain = 0, []time.Duration{time.Hour}
+		q.cancelRuns()
+		q.finish(1, "c", time.Now().Add(time.Hour))
+		if d.execs != 1 {
+			t.Errorf("tried %d times after the grace", d.execs)
+		}
+	})
 }
 
 type flakyDriver struct{ fail, execs int }
@@ -435,4 +443,81 @@ func (c flakyConn) ExecContext(context.Context, string, []driver.NamedValue) (dr
 		return nil, errors.New("the database is restarting")
 	}
 	return driver.RowsAffected(1), nil
+}
+
+// the statement that ends a run answers a row, whether a job waits for this
+// one: it is a write all the same, and counted as one
+func (c flakyConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	c.d.execs++
+	if c.d.execs <= c.d.fail {
+		return nil, errors.New("the database is restarting")
+	}
+	return &awaitedRow{}, nil
+}
+
+// the read of the due kinds cut short by the database: the tick says so, and
+// still works the kinds it did read
+func TestADueReadCutShortIsSaid(t *testing.T) {
+	d := &cutDriver{}
+	db := sql.OpenDB(d)
+	defer db.Close()
+	q := New(db)
+	var mu sync.Mutex
+	var said []string
+	q.Logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		said = append(said, fmt.Sprintf(format, args...))
+	}
+	q.Register(Kind{Name: "mail", Run: func(context.Context, Job) error { return nil }})
+	q.sq, _ = q.queries()
+	d.due = q.sq.due(1)
+	q.claimDue(context.Background())
+	mu.Lock()
+	defer mu.Unlock()
+	if len(said) != 1 || !strings.Contains(said[0], "what is due") || !strings.Contains(said[0], "the connection was cut") {
+		t.Errorf("logged %q, want one line that says the read of what is due was cut", said)
+	}
+	if d.claims != 1 {
+		t.Errorf("%d claims sent for the kind that was read, want 1", d.claims)
+	}
+}
+
+// a database that answers the due query with one kind and then an error, and
+// every other query with no rows
+type cutDriver struct {
+	due    string
+	claims int
+}
+
+func (d *cutDriver) Connect(context.Context) (driver.Conn, error) { return cutConn{d}, nil }
+func (d *cutDriver) Driver() driver.Driver                        { return nil }
+
+type cutConn struct{ d *cutDriver }
+
+func (c cutConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (c cutConn) Close() error                        { return nil }
+func (c cutConn) Begin() (driver.Tx, error)           { return fakeTx{}, nil }
+func (c cutConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if query == c.d.due {
+		return &cutRows{}, nil
+	}
+	// the claim itself: what follows one that took nothing is not one
+	if strings.Contains(query, "set state = 'running'") {
+		c.d.claims++
+	}
+	return fakeRows{}, nil
+}
+
+type cutRows struct{ read int }
+
+func (*cutRows) Columns() []string { return []string{"kind"} }
+func (*cutRows) Close() error      { return nil }
+func (r *cutRows) Next(dest []driver.Value) error {
+	r.read++
+	if r.read == 1 {
+		dest[0] = "mail"
+		return nil
+	}
+	return errors.New("the connection was cut")
 }

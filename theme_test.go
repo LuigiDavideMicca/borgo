@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 const lookRules = `{"default":"hour","themes":["light","dark","system","hour"],"axes":[{"name":"density","values":["comfortable","compact"]},{"name":"contrast","values":["system","more"]}]}`
@@ -75,7 +74,7 @@ func themedFront(t *testing.T, rules string, answer func(http.ResponseWriter, *h
 		})
 	}}
 	u, _ := url.Parse(renderer.URL)
-	return newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {}), app: app}, u, testInternalKey, 5*time.Second), &renders
+	return newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {}), app: app}, u, testInternalKey, testRenderWait), &renders
 }
 
 func setCookies(w *httptest.ResponseRecorder) string {

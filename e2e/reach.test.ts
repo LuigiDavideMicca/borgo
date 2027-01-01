@@ -14,6 +14,7 @@
 // arrangement still holds.
 import { expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
+import { join } from "node:path";
 
 // bun collects *.test.*, *_test.*, *.spec.* and *_spec.* (js/jsx/ts/tsx, with
 // the cjs/mjs variants)
@@ -23,9 +24,16 @@ const collectedByBun = /[._](test|spec)\.[cm]?[jt]sx?$/;
 // only reads the top level would call that arrangement safe
 // a fixture's node_modules is not the suite's: on windows the workspace link of
 // e2e/fixtures/client-entries is a junction the walk follows into borgo's own tests
-const here = readdirSync(import.meta.dir, { recursive: true })
-  .map((entry) => String(entry).replaceAll("\\", "/"))
-  .filter((file) => !file.split("/").includes("node_modules"));
+// ...so the walk enters no node_modules and follows no link. readdirSync's own recursion follows both: through
+// that workspace link it reached packages/borgo/test, and with two folders there that each held a link back to
+// packages/borgo (left by a test whose cleanup failed) it went round until the machine was out of memory -
+// 15.6 GB, and the kernel killed it and what ran beside it
+const walk = (dir: string, under = ""): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === "node_modules" || entry.isSymbolicLink()) return [];
+    return entry.isDirectory() ? walk(join(dir, entry.name), `${under}${entry.name}/`) : [`${under}${entry.name}`];
+  });
+const here = walk(import.meta.dir);
 const self = import.meta.file;
 
 test("the e2e specs stay out of `bun test`'s reach - run `bun run e2e` for them", () => {

@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { sourceBridge } from "./bridge";
 import { parentGone, readParent } from "./parent-watch";
 import { exitOnSignals, stopTree } from "./util";
 
@@ -18,7 +19,9 @@ export const GO_BUILD_TAGS = ["nodynamic"];
 // in GOFLAGS is the app's word on it, and an empty one, -ldflags=, keeps them too
 export function goBuildEnv(
   env: Record<string, string | undefined> = process.env,
-  { symbols = false }: { symbols?: boolean } = {},
+  // the bridge a binary to ship states itself to be of (bridge.go); an app
+  // with -ldflags of its own has one that states none
+  { symbols = false, bridge = symbols ? "" : sourceBridge() }: { symbols?: boolean; bridge?: string } = {},
 ): Record<string, string | undefined> {
   const flags = (env.GOFLAGS ?? "").trim();
   const parts = flags ? flags.split(/\s+/) : [];
@@ -31,7 +34,11 @@ export function goBuildEnv(
   } else {
     parts.push(`-tags=${GO_BUILD_TAGS.join(",")}`);
   }
-  if (!symbols && !/(^|[\s'"])--?ldflags(=|\s|$)/.test(flags)) parts.push("-ldflags=-s");
+  if (!symbols && !/(^|[\s'"])--?ldflags(=|\s|$)/.test(flags)) parts.push(bridge ? `'-ldflags=-s -X=github.com/LuigiDavideMicca/borgo/v2.bridge=${bridge}'` : "-ldflags=-s");
+  // and without the commit it was built from: with it the binary is another at
+  // every commit, and borgo reload serves new pages only under the binary that
+  // is running. An app that reads the commit asks for it: GOFLAGS=-buildvcs=true
+  if (!symbols && !/(^|[\s'"])--?buildvcs(=|\s|$)/.test(flags)) parts.push("-buildvcs=false");
   return { ...env, GOFLAGS: parts.join(" ") };
 }
 
@@ -50,7 +57,7 @@ export function buildableBeside(root: string): "all" | "imports" | "none" {
   return readdirSync(root).some((f) => f.endsWith(".go") && embeds(f)) ? "imports" : "all";
 }
 
-const goRun = (args: string[], root: string) => Bun.spawn(["go", ...args], { cwd: root, env: goBuildEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+const goRun = (args: string[], root: string) => Bun.spawn(["go", ...args], { cwd: root, env: goBuildEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
 
 // a build killed outright - its terminal closed on windows, no memory left -
 // ran nothing on its way out, and what it was writing under its own pid stayed
@@ -126,6 +133,12 @@ export function goBuildBeside(bin: string, root = process.cwd()): { finish: () =
         if (code !== 0) {
           if (existsSync(target)) writeFileSync(refusedMark(target), "");
           return false;
+        }
+        // the program that is there already, and may be running: left alone,
+        // which is what a build of new pages under a server comes to
+        if (existsSync(target) && readFileSync(made).equals(readFileSync(target))) {
+          rmSync(refusedMark(target), { force: true });
+          return true;
         }
         try {
           renameSync(made, target);

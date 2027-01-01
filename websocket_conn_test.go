@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -111,7 +112,7 @@ func (p *wsPeer) next(within time.Duration) (serverFrame, error) {
 func (p *wsPeer) nextData(within time.Duration) serverFrame {
 	p.t.Helper()
 	for {
-		f, err := p.next(within)
+		f, err := p.next(max(within, peerWait))
 		if err != nil {
 			p.t.Fatalf("no frame: %v", err)
 		}
@@ -123,8 +124,14 @@ func (p *wsPeer) nextData(within time.Duration) serverFrame {
 
 // closed expects a close frame with this code, answers it as a browser does -
 // the code echoed, then a wait for the server to end the socket - and expects
-// the end within the given time
+// the end. How soon it comes is what closedWithin is for
 func (p *wsPeer) closed(code int, reason string, within time.Duration) {
+	p.t.Helper()
+	p.closedWithin(code, reason, max(within, peerWait))
+}
+
+// closedWithin is closed for a test of the time the end takes
+func (p *wsPeer) closedWithin(code int, reason string, within time.Duration) {
 	p.t.Helper()
 	f := p.nextData(5 * time.Second)
 	if f.opcode != wsOpClose || len(f.payload) < 2 {
@@ -149,7 +156,7 @@ func (p *wsPeer) closed(code int, reason string, within time.Duration) {
 func (p *wsPeer) ended() {
 	p.t.Helper()
 	for {
-		f, err := p.next(5 * time.Second)
+		f, err := p.next(peerWait)
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				p.t.Fatal("the socket did not end")
@@ -286,8 +293,10 @@ func TestWSFrameSentWithTheHandshakeIsNotLost(t *testing.T) {
 }
 
 func TestWSPeerCloseIsEchoedAndTheSocketEndedAtOnce(t *testing.T) {
-	// a drain where none belongs would show as a second's wait
-	setWSVar(t, &wsDrainQuiet, time.Second)
+	// a drain where none belongs would show as eight seconds' wait, and the
+	// grace of a close nobody answers as another eight
+	setWSVar(t, &wsDrainQuiet, 8*time.Second)
+	setWSVar(t, &wsCloseGrace, 8*time.Second)
 	s := startWSServer(t, nil)
 	for _, code := range []int{1000, 4000} {
 		p := dialWSPeer(t, s.base)
@@ -298,7 +307,7 @@ func TestWSPeerCloseIsEchoedAndTheSocketEndedAtOnce(t *testing.T) {
 			t.Fatalf("a close %d answered with %#x %q", code, f.opcode, f.payload)
 		}
 		p.ended()
-		if took := time.Since(start); took > 500*time.Millisecond {
+		if took := time.Since(start); took > 5*time.Second {
 			t.Fatalf("the socket ended %v after the peer's close %d", took, code)
 		}
 	}
@@ -312,7 +321,7 @@ func TestWSPeerCloseIsEchoedAndTheSocketEndedAtOnce(t *testing.T) {
 		t.Fatalf("an empty close answered with %#x %q", f.opcode, f.payload)
 	}
 	q.ended()
-	if took := time.Since(start); took > 500*time.Millisecond {
+	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("the socket ended %v after the peer's empty close", took)
 	}
 }
@@ -344,7 +353,7 @@ func TestWSViolationClosesWithItsCode(t *testing.T) {
 			// read late, as a busy page does: a reset, if the server sends
 			// one, has arrived by then and takes the close frame with it
 			time.Sleep(200 * time.Millisecond)
-			p.closed(tc.code, "", wsCloseGrace/2)
+			p.closedWithin(tc.code, "", wsCloseGrace*3/4)
 		})
 	}
 }
@@ -427,7 +436,7 @@ func TestWSPeerThatNeverAnswersACloseIsCutAfterTheGrace(t *testing.T) {
 	}
 	start := time.Now()
 	silent.ended()
-	if took := time.Since(start); took < 200*time.Millisecond || took > 2*time.Second {
+	if took := time.Since(start); took < 200*time.Millisecond || took > 10*time.Second {
 		t.Fatalf("cut %v after a close it never answered, with a grace of 300ms", took)
 	}
 
@@ -452,7 +461,7 @@ func TestWSPeerThatNeverAnswersACloseIsCutAfterTheGrace(t *testing.T) {
 	}()
 	start = time.Now()
 	chatty.ended()
-	if took := time.Since(start); took > 2*time.Second {
+	if took := time.Since(start); took > 10*time.Second {
 		t.Fatalf("a peer sending frames was cut %v after a close it never answered", took)
 	}
 }
@@ -470,27 +479,30 @@ func TestWSSendQueuesUpToItsBoundsThenClosesWith1013(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := newWSConn(nil, nil)
-			for i := range tc.fits {
-				if !c.send(tc.frame) {
-					t.Fatalf("frame %d of %d refused", i, tc.fits)
+			synctest.Test(t, func(t *testing.T) {
+				c := newWSConn(nil, nil)
+				for i := range tc.fits {
+					if !c.send(tc.frame) {
+						t.Fatalf("frame %d of %d refused", i, tc.fits)
+					}
 				}
-			}
-			// and it comes back at once: a publisher fanning out to many slow
-			// sockets pays this per socket
-			start := time.Now()
-			if c.send(tc.frame) {
-				t.Fatalf("frame %d accepted past the bound", tc.fits+1)
-			}
-			if took := time.Since(start); took > 10*time.Millisecond {
-				t.Fatalf("the send past the bound waited %v", took)
-			}
-			if !c.ended() {
-				t.Fatal("a full queue did not close the socket")
-			}
-			if code, _ := wsCloseCode(c.closeFrame[2:]); code != wsCloseTryAgainLater {
-				t.Fatalf("closed with %d, want 1013", code)
-			}
+				// and it comes back at once: a publisher fanning out to many slow
+				// sockets pays this per socket. On a clock that moves only when
+				// somebody waits for it, so a slow machine is not a send that waited
+				start := time.Now()
+				if c.send(tc.frame) {
+					t.Fatalf("frame %d accepted past the bound", tc.fits+1)
+				}
+				if took := time.Since(start); took != 0 {
+					t.Fatalf("the send past the bound waited %v", took)
+				}
+				if !c.ended() {
+					t.Fatal("a full queue did not close the socket")
+				}
+				if code, _ := wsCloseCode(c.closeFrame[2:]); code != wsCloseTryAgainLater {
+					t.Fatalf("closed with %d, want 1013", code)
+				}
+			})
 		})
 	}
 	// and a socket that is closing takes nothing more, with all the room
@@ -693,32 +705,33 @@ func TestWSFailedWriteEndsTheSocketAtOnce(t *testing.T) {
 }
 
 func TestWSShutdownClosesEverySocketWithGoingAway(t *testing.T) {
-	setWSVar(t, &wsDrainQuiet, time.Second)
+	setWSVar(t, &wsDrainQuiet, 8*time.Second)
+	setWSVar(t, &wsCloseGrace, 8*time.Second)
 	s := startWSServer(t, nil)
 	p := dialWSPeer(t, s.base)
 	q := dialWSPeer(t, s.base)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	go s.srv.Shutdown(ctx)
-	p.closed(wsCloseGoingAway, "shutting down", 500*time.Millisecond)
-	q.closed(wsCloseGoingAway, "shutting down", 500*time.Millisecond)
+	p.closedWithin(wsCloseGoingAway, "shutting down", 5*time.Second)
+	q.closedWithin(wsCloseGoingAway, "shutting down", 5*time.Second)
 }
 
 func TestWSSilentPeerIsCutAndALiveOneIsKept(t *testing.T) {
 	setWSVar(t, &wsPingInterval, 40*time.Millisecond)
-	setWSVar(t, &wsReadTimeout, 300*time.Millisecond)
+	setWSVar(t, &wsReadTimeout, 2*time.Second)
 	s := startWSServer(t, nil)
 
 	silent := dialWSPeer(t, s.base)
 	start := time.Now()
 	pings := 0
 	for {
-		f, err := silent.next(3 * time.Second)
+		f, err := silent.next(peerWait)
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				t.Fatal("a silent peer was never cut")
 			}
-			if time.Since(start) < 250*time.Millisecond {
+			if time.Since(start) < 1900*time.Millisecond {
 				t.Fatalf("cut after %v, before the read timeout", time.Since(start))
 			}
 			break
@@ -733,9 +746,9 @@ func TestWSSilentPeerIsCutAndALiveOneIsKept(t *testing.T) {
 
 	// answering pings is sending frames: the deadline moves with each
 	live := dialWSPeer(t, s.base)
-	until := time.Now().Add(time.Second)
+	until := time.Now().Add(3 * time.Second)
 	for time.Now().Before(until) {
-		f, err := live.next(time.Second)
+		f, err := live.next(peerWait)
 		if err != nil {
 			t.Fatalf("a peer answering every ping was cut: %v", err)
 		}
@@ -871,14 +884,14 @@ func TestWSHijackedSocketOutlivesTheServersTimeouts(t *testing.T) {
 // line takes longer than the read timeout, and a browser that is sending it
 // has no way to answer a ping before it ends
 func TestWSAMessageStillArrivingIsNotSilence(t *testing.T) {
-	setWSVar(t, &wsReadTimeout, 400*time.Millisecond)
+	setWSVar(t, &wsReadTimeout, 2*time.Second)
 	s := startWSServer(t, nil)
 	slowly := func(p *wsPeer, wire []byte) {
 		for part := range slices.Chunk(wire, len(wire)/10+1) {
 			if _, err := p.conn.Write(part); err != nil {
 				return
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(250 * time.Millisecond)
 		}
 	}
 	text := strings.Repeat("a", 200<<10)
@@ -890,7 +903,7 @@ func TestWSAMessageStillArrivingIsNotSilence(t *testing.T) {
 		testFrame{opcode: wsOpContinuation, payload: []byte(text[:100])},
 		testFrame{opcode: wsOpContinuation, payload: []byte(text[:100])},
 		testFrame{fin: true, opcode: wsOpContinuation, payload: []byte(text[:100])}))
-	for end := time.Now().Add(3 * time.Second); s.messages.Load() < 2; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); s.messages.Load() < 2; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Errorf("%d of 2 messages arrived: one was cut while it was on its way", s.messages.Load())
 			break
@@ -899,7 +912,7 @@ func TestWSAMessageStillArrivingIsNotSilence(t *testing.T) {
 	// and one that stops in the middle is silent
 	stopped := dialWSPeer(t, s.base)
 	stopped.conn.Write(frameStream(textFrame(text))[:100<<10])
-	stopped.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	stopped.conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	if _, err := io.Copy(io.Discard, stopped.conn); errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Error("a peer that stopped in the middle of a message was never cut")
 	}

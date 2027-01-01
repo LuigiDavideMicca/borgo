@@ -43,15 +43,18 @@ describe("loadRoute", () => {
 
   // the reason layouts had no loader: a level must not be a round trip more
   test("the loaders run together, not one after the other", async () => {
-    const started: string[] = [];
+    const started: string[] = [], whenOver: number[] = [];
+    let all = () => {};
+    const everyone = new Promise<void>((done) => (all = done));
+    // (none is over before all have begun; one that waits in vain for the others says how many it saw)
     const slow = (name: string) => async () => {
-      started.push(name);
-      await later(40, null);
+      if (started.push(name) === 3) all();
+      await Promise.race([everyone, later(2_000, null)]);
+      whenOver.push(started.length);
       return { name };
     };
-    const t0 = performance.now();
     await loadRoute(route(slow("page"), slow("outer"), slow("inner")), ctx);
-    expect(performance.now() - t0).toBeLessThan(100);
+    expect(whenOver).toEqual([3, 3, 3]);
     expect(started.sort()).toEqual(["inner", "outer", "page"]);
   });
 
@@ -113,18 +116,20 @@ describe("what the first version got wrong", () => {
 
   test("a layout's answer does not wait for the page under it", async () => {
     let finished = false;
-    const t0 = performance.now();
+    let go = () => {};
+    const gone = new Promise<void>((done) => (go = done));
     const answered = await loadRoute(
       route(async () => {
-        await later(300, null);
+        // (until the answer is here, or for two seconds, in which it should have been)
+        await Promise.race([gone, later(2_000, null)]);
         finished = true;
         return {};
       }, redirect),
       ctx,
     );
     expect((answered as Response).status).toBe(302);
-    expect(performance.now() - t0).toBeLessThan(150);
     expect(finished).toBe(false);
+    go();
   });
 
   test("a page's loader cannot write the layouts' props: its key of that name is dropped", async () => {
@@ -250,8 +255,8 @@ describe("splitLayoutData", () => {
   });
 
   test("the key is never a prop of the page's, whatever is under it", () => {
-    expect(splitLayoutData({ a: 1, [LAYOUT_DATA]: "mine" })).toEqual({ page: { a: 1 }, layouts: [], bare: false });
-    expect(splitLayoutData({ a: 1, [LAYOUT_DATA]: false })).toEqual({ page: { a: 1 }, layouts: [], bare: true });
+    expect(splitLayoutData({ a: 1, [LAYOUT_DATA]: "mine" })).toEqual({ page: { a: 1 }, layouts: [], slots: [], bare: false });
+    expect(splitLayoutData({ a: 1, [LAYOUT_DATA]: false })).toEqual({ page: { a: 1 }, layouts: [], slots: [], bare: true });
   });
 
   test("an entry that is not an object is no props for a layout", () => {

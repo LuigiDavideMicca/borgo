@@ -1,0 +1,1 @@
+An app whose API is written twice: `api/api.go` has each route under `/api/go/`, `api/pairs.ts` the same route under `/api/ts/`. `packages/borgo/test/ts-routes-app.test.ts` builds it and asks both the same things through the public port.

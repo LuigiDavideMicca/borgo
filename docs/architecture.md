@@ -19,22 +19,24 @@ A running borgo app is a Go process and a Bun process. The Go binary answers the
  |  /healthz  /metrics           gzip, csp, csrf, body limit  |
  +------------------------------------------------------------+
     |                                                ^
-    | a page: BORGO_RENDER_PORT (free),              | a loader's api call:
+    | a page: BORGO_RENDER_PORT (free),              | a page's api calls:
     | loopback, X-Borgo-Internal                     | API_PORT (3501),
     v                                                | loopback
  +------------------------------------------------------------+
  |  bun render service           packages/borgo/src/server.ts |
  |                                                            |
- |  ssr documents                loaders, form actions        |
- |  (react-dom/server)                                        |
+ |  server components            loaders, form actions        |
+ |  documents, by intarsio or react-dom/server                |
  +------------------------------------------------------------+
 ```
 
 The split is not decorative. React server rendering needs a JavaScript runtime that can execute your page components, so something has to be JavaScript. Everything else — your database work, your business logic, the code that runs on every request forever — does not, and Go is a better place for it. Rather than pretend one language can be good at both, borgo runs each in the process suited to it and gives them one front door. The Go binary is that door: it answers `/api/*` in the same process that holds your handlers — no hop at all — serves what the build wrote into `public/`, keeps the cache of shared pages, and asks the Bun process for the one thing that needs a JavaScript runtime, a document.
 
-A page costs one hop, over loopback; an API call costs none. The render service binds `127.0.0.1` alone, and every request forwarded to it carries `X-Borgo-Internal`, a key minted for this boot and compared in constant time at the top of its handler — a loopback listener is reachable by every process on the box, and this one must answer none of them. It is also never asked to decide anything: Go verifies the session cookie and forwards the result as a fact in `X-Borgo-Session`, so a loader reads who is asking without the render service ever holding the signing key or re-verifying a cookie.
+A page costs one hop, over loopback - or, with [`BORGO_LINK_DIR`](deploy.md#two-containers-the-split), over a unix socket in a directory the two halves share, which is what lets them be two containers; an API call costs none. The render service binds `127.0.0.1` alone, and every request forwarded to it carries `X-Borgo-Internal`, a key minted for this boot and compared in constant time at the top of its handler — a loopback listener is reachable by every process on the box, and this one must answer none of them. It is also never asked to decide anything: Go verifies the session cookie and forwards the result as a fact in `X-Borgo-Session`, so a loader reads who is asking without the render service ever holding the signing key or re-verifying a cookie.
 
-In production the two processes are supervised as one command, and the roles are not the obvious way round: `borgo start` *is* the Bun process, and it spawns `dist/api` as a child that takes the public port while its parent renders behind it. `docker run` and a systemd unit still have exactly one thing to start and one thing to stop. If the Go process exits on its own, the parent exits with its code so a supervisor restarts the pair. A deployment split across two hosts is not wired yet: `--front-only`, which used to run the Bun front alone against a remote API, is refused with that explanation, because what it would start now is a renderer nothing can reach.
+The public port is plain HTTP/1.1 unless the front is given a certificate: with `BORGO_TLS_CERT` and `BORGO_TLS_KEY` it [answers https itself](deploy.md#tls-and-http2-at-the-front), HTTP/1.1 and HTTP/2 on the one port, and everything below the listener - the handlers, the limits, the hop to the render service, which stays HTTP/1.1 - is the same code either way.
+
+In production the two processes are supervised as one command, and the roles are not the obvious way round: `borgo start` *is* the Bun process, and it spawns `dist/api` as a child that takes the public port while its parent renders behind it. `docker run` and a systemd unit still have exactly one thing to start and one thing to stop. If the Go process exits on its own, the parent exits with its code so a supervisor restarts the pair. A deployment split across two hosts is not wired: `--front-only`, which before 0.30 ran the Bun front alone against a remote API, was refused from then on - what it would have started is a renderer nothing can reach - and was removed in 2.0.
 
 "Itself" has a caveat. Bun fixes the size of its outbound fetch pool when the process starts and no code can raise it afterwards, and React picks its production or development build by `NODE_ENV` when it is first loaded, so if either `BUN_CONFIG_MAX_HTTP_REQUESTS` or `NODE_ENV` is not already in the environment, `borgo start` re-execs itself once with them set - `16384` and `production`, keeping a value that was given - and that child becomes the one that renders and spawns the Go binary. The outer process stays as a thin supervisor: it forwards `SIGINT` and `SIGTERM` and exits with the child's code, so a service manager still sees one pid to signal and one exit status to trust, and the child polls `BORGO_SUPERVISOR_PID` so a hard kill of the supervisor cannot orphan it. Every deployment borgo writes — the Dockerfiles, the systemd unit, the compose file — sets both, so the re-exec only happens to a hand-launched server. What the ceiling bounds is how many loader calls this process can have in flight against the Go server: event streams and the topic relay are the front's own sockets now, inbound, and are not drawn from this pool. It still matters for a loader that waits on something slow: 1000 concurrent pages whose loader called a route answering in one second took 4.6 s with bun's default of 256 and 2.0 s with 16384 (measured on 0.30; 1.3 s against 1.1 s with a 200 ms route).
 
@@ -70,7 +72,28 @@ The long sequence is the render service's. `serve()` in `packages/borgo/src/serv
 
 **7. Bind.** `Bun.serve` on `127.0.0.1` and the render port, with no websocket handler at all — the topic relay and the dev channel are the front's since 0.30 — and no socket deadline at all. That is not a relaxation: bun's `idleTimeout` bounds the response write as well as the inbound read, so on the public port it used to cut a document that streamed longer than it had, and borgo had to keep re-arming it by hand for every request that provably had nothing left to send. The deadlines that matter moved to where the browser actually is — the front's read, read-header and write timeouts, and a header deadline on the render hop — and the only client of this listener is the front, on loopback, which has its own.
 
-The route table is then printed and the server is live. Nothing about the table can change afterwards: adding a page means a restart, which in dev is what the watcher does for you.
+The route table is then printed and the server is live. Nothing about the table can change afterwards in this process: a new page is a new process, which in dev is what the watcher does for you and in production what [`borgo reload`](#a-reload) does.
+
+### A reload
+
+`borgo reload` moves a running server to another build of its pages. A page is code, so the unit that moves is the build, whole: nothing in a process is ever swapped for a newer version of itself.
+
+In the front, everything it holds of a build hangs from one value (`servedBuild`, `reload.go`): the render processes and the connections to them, the table of pages with its redirects, languages and themes, `site.json`, the index of files, the picture settings, the page cache. A new build is a second such value, put together beside the first by the same code that runs at boot. Then one pointer moves. A request reads the pointer once, so it cannot see half of each.
+
+The order is what keeps the promise that a failed reload changes nothing:
+
+1. `borgo start` checks the disk: no build is running, the build is whole, the [bridge](typed-bridge.md) and the Go binary are the ones it runs (`reload.ts`).
+2. It starts the new render processes on free loopback ports, with a new boot stamp. Each loads every page before it says it is ready, and says which build it loaded.
+3. It checks the disk again, since a build may have run meanwhile, and gives the front the addresses, on the internal listener and behind the boot key.
+4. The front takes loopback addresses alone, 64 at most, and asks each for a proof: an HMAC, under the key, of a random word, the boot stamp and the port the process listens on. The key itself is sent only to a process that has answered right. Then it reads the new table and the new files.
+5. It looks once more for a build that is running, and whether `borgo start` still waits. The front gives itself 60 seconds for all of this and `borgo start` waits 120 for the answer. If none comes, `borgo start` takes the order back, and the front says whether it had moved: only then are the new processes ended, or kept. One lock covers the taking back and the move, so it is always one or the other.
+6. The pointer moves, under the lock by which purges reach the page cache: a purge meets the old copies or the new ones. The old cache can write no file from here on, not even for a render that was on its way, and its files are removed.
+
+The old build then drains. The front counts the requests inside each build, and the renders its page cache asked for. A call under `/api/` and the `/ws` socket are not counted, because they need no render process and may last for days; a call to a [route in TypeScript](typed-bridge.md#routes-in-typescript) is, for as long as it runs. A loader of an old page that calls the api says its boot stamp, and the api reads that request's site and language by the old build's tables. At zero the old processes are ended. When the server is stopped before that, they stay until the front has finished, and end with `borgo start`.
+
+The files of the browser need the same care for longer, since a tab may be open for hours. The build's record names the files of the generations before it (`kept`), and `.borgo/served.json` which builds a server has served. A build keeps the files of the last two that were served, and removes only names it finds in its own record. No `served.json` means that nobody has served here; one that cannot be read or believed keeps every build on record. While `borgo build` works it has a mark of its own in `.borgo/build-running/`, which it alone removes. The mark of a build that was killed stays until a build that began after it comes to its end.
+
+What was refused and why, and what a reload leaves out, is in [deploy](deploy.md#a-new-build-without-a-restart).
 
 ## The path of a request
 
@@ -135,17 +158,32 @@ The deadline on the hop (`BORGO_RENDER_TIMEOUT`) covers the wait for response *h
 
 `GET /tasks/7` matches `pages/tasks/[id].tsx` at pattern `/tasks/:id` with `params = { id: "7" }`. Then:
 
-1. The page's `loader` runs, handed the request, the params, and a typed `api` client bound to this request's cookies. Every call the loader makes to Go carries the browser's `Cookie` header, so Go handlers see the session during SSR; every `Set-Cookie` Go sends back is collected and will ride out on this response. A loader may also return a `Response` instead of props — that is how [a redirect guard](pages-and-routing.md#a-loader-can-answer-instead-of-returning-props) short-circuits the render.
+1. The page's `loader` runs, if it has one, handed the request, the params, and a typed `api` client bound to this request's cookies. The server components of a `hydrate = false` page are given the same client by [`useApi()`](typed-bridge.md#in-a-server-component) in step 5. Every call made with it to Go carries the browser's `Cookie` header, so Go handlers see the session during SSR; every `Set-Cookie` Go sends back is collected and will ride out on this response. A loader may also return a `Response` instead of props — that is how [a redirect guard](pages-and-routing.md#a-loader-can-answer-instead-of-returning-props) short-circuits the render.
 2. A CSRF token is resolved: the one in the request's cookie, or a fresh one minted alongside this page.
 3. A nonce is minted, before the render, because React's own streaming scripts need the same one as the props script.
-4. The props are serialized to JSON *before* the render starts. A loader returning something JSON cannot carry fails here, cheaply, instead of abandoning a render already in flight.
-5. `renderToReadableStream` produces the React stream. When nothing in it is still pending as it resolves — no Suspense boundary waiting on data — the document is one body: shell head, React's bytes and the shell tail with the props script, joined, with a `Content-Length`. Otherwise `documentStream` wraps the stream in the same three parts and the document streams.
+4. The props of a page that hydrates whole are serialized to JSON *before* the render starts. (A server page sends none of them: what its client components are passed is written as they are drawn.) A loader returning something JSON cannot carry fails here, cheaply, instead of abandoning a render already in flight.
+5. The page is drawn, by Intarsio where the app asks for it and by `renderToReadableStream` otherwise ([below](#the-page-renderer)). The components of a server page that are `async` are awaited where they stand. When nothing in it is still pending as it resolves — no Suspense boundary waiting on data — the document is one body: shell head, the page's HTML and the shell tail with the props script, joined, with a `Content-Length`. Otherwise `documentStream` wraps the stream in the same three parts and the document streams.
 6. The stream is scanned for the path of the machine it runs on and every occurrence is replaced with `[redacted]`. A loader that renders `import.meta.url` or `new URL("./x.png", import.meta.url)` into markup writes the server's own directory into the document; on Windows the root's native, forward-slash and JSON-escaped spellings are all needles, and the `file://` form is one everywhere. A bare POSIX root such as `/app` is *not* redacted — it is textually a valid root-relative URL — which is why the build refuses the expressions that produce it (see below). The same scan runs on the props JSON, on the head a page computes from it, and on every JSON answer.
 7. In production a gzip client gets the whole body deflated in one call, or, for a streamed document, a gzip stream with a sync flush per chunk, so streamed Suspense boundaries still arrive progressively.
 
 The response carries `Content-Type: text/html; charset=utf-8`, `Cache-Control: private, no-store`, `Vary: Accept-Encoding`, the CSP with this render's nonce, and any cookies the loader's API calls produced. Documents are not cached by default, because a document embeds the session-shaped props of whoever asked for it; the exception is a page that exports `revalidate`, whose anonymised render is cached and shared under guards of its own — see [cached pages](pages-and-routing.md#cached-pages).
 
 A `HEAD` renders for real — the status and headers must be what a `GET` would say — and only the body is dropped and cancelled, so the render does not keep going into a stream nobody reads.
+
+### The page renderer
+
+Step 5 above is `react-dom/server`, and since 2.0, for an app that [asks for it](intarsio.md#turn-it-on), a renderer of borgo's own, Intarsio (`packages/borgo/src/ssr-string`), in front of it: it runs the page's components itself, with the hooks a server render needs, and writes the HTML as strings. What it writes is what `react-dom/server` writes, byte for byte — the separators between text nodes, the boundary comments, the ids of `useId`, the inline scripts of a streamed boundary, which are copied from the installed `react-dom` — so the browser's `hydrateRoot`, which is React's own and unchanged, takes it. It is opt-in: without it, or with `BORGO_SSR=react`, every page is rendered by `react-dom/server`, as 1.x did, and the renderer is not loaded; [`BORGO_ENGINE=2`](client-navigation.md#what-goes-without-the-engine) alone brings it for the pages that export `hydrate = false` and no other. [Performance](performance.md#the-page-renderer) has what the renderer buys, measured, and [its threat model](design/renderer-threat-model.md) what reaches it and what holds.
+
+Three rules keep it from ever being the reason a page is wrong:
+
+- **What it does not implement it refuses, and `react-dom/server` renders the page.** A `<title>` or a stylesheet with `precedence` inside a component, a `<form action={fn}>`, `<ViewTransition>`, a whole `<html>` document: on meeting one it stops, the page is rendered by `react-dom/server` instead, and the route is remembered, so only its first request pays for both. The components of that request may therefore have run twice; a render has no side effects in React anyway.
+- **It runs only beside the React it was compared on.** Before its first page it checks that React is one of the versions it is pinned to (19.3.1), that React's internals have the shape it reads, and that a canary page comes out the same bytes from both renderers. If any of the three fails it is off for the life of the process, pages render with `react-dom/server`, and the log says so once: `borgo: the string renderer is off for this process (react 19.4.0 is not one of the versions it was checked against (19.3.1)); pages render with react-dom/server`. A newer React is added to the pin when the scheduled `react-release` job of CI is green on it; until a borgo release names it, an app on that React is rendered as in 1.x and loses nothing but the speed.
+- **A boot does not wait for it.** The renderer is loaded by the first page that is asked for, behind it: that page and the ones that arrive in the next milliseconds are `react-dom/server`'s, which are the same bytes, and the check above runs in steps that let requests through.
+- **Under `borgo dev` `react-dom` draws the page as well.** Intarsio writes there what React's development build writes (a failed boundary carries its message), and it has none of React's warnings. So once the page has left, a process of its own draws it again, both ways: `react-dom`'s warnings go to the terminal, and the two documents are compared ([the second drawing](intarsio.md#the-second-drawing)). The server notes what the page was drawn from and hands over a copy (`src/second-drawing.ts`, `src/drawing-handover.ts`); the process loads the same app from the same build, serves nobody, answers the page's calls with the answers it had, and has every way out that Bun has built in taken away (`src/drawing-process.ts`, `src/drawing-seal.ts`). It talks to the server over the pipe Bun opens between the two, and listens on no port. In dev the first page does wait for the renderer.
+
+`BORGO_SSR_STATIC=1` adds the *static-segment transform*: as the render process loads the app's own `.tsx` and `.jsx`, host JSX that cannot change becomes one escaped string and host JSX with holes a template, so the renderer copies bytes where it would have walked elements. It compiles an element only where the file shows that nothing but the renderer will see it — in what a component returns, through host elements, fragments, `Suspense`, a context of the file, conditionals and the callback of an array's `map` — and leaves as written every element a component could read: under a component's tag, in a variable, an argument, a prop, an object or a closure, returned by a helper. The browser's bundles are built elsewhere from the sources as written and do not change; the JSX as written stays in the module, and is what `react-dom/server` renders on a fallback. `borgo build` with the same variable leaves what the transform made of each file in `.borgo/ssr-segments.json`, keyed on the file's content; a file that is not there is loaded as written and transformed after the boot, for the next one. The transform's parser is `oxc-parser`, a native module: where it cannot be loaded the transform is off, the log says so once, and pages load as written. It is not the default because the loader it needs [costs a boot](performance.md#the-page-renderer) some tens of milliseconds.
+
+`BORGO_SSR_STATS=<path>` writes one JSON file per render process, `<path>.<pid>.json`: per route how many renders each renderer did, the routes handed back with the reason (`denied`: those that are `react-dom/server`'s right now; `refusals`: every route ever handed back, how many times, how many of them after the shell, and when it is tried again), and what the transform changed. A route is not handed back for good: what the renderer refused may have come from one request's data, so the route is tried again after 30 seconds, then after twice as long for each refusal that follows the last (`streak`), an hour at most; once the renderer has rendered the route again, the next refusal waits 30 seconds as a first one.
 
 ### `/api/*`
 
@@ -174,9 +212,13 @@ Assets are checked *before* page routes, so a file in `public/` shadows a page o
 
 ### The props endpoint
 
-When the client-side runtime navigates, it does not ask for a document. It asks the same URL with `?__borgo=props` and gets `{ props, route }` — the loader's return value and the page file that answered, with no markup, as JSON, `private, no-store`; a production build adds `build`, the name of its client entry, so a tab from another build loads the page whole. The component is already in the browser (or arrives in parallel as its own chunk), so the second render is client-side. A loader that answers with a redirect surfaces as `{ redirect }` so the runtime can follow it without a round trip through the document path.
+When the client-side runtime navigates, it does not ask for a document. It asks the same URL with `?__borgo=props` and gets `{ props, route }` — the loader's return value and the page file that answered, with no markup, as JSON, `private, no-store`; for a page that says `hydrate = false`, `props` is empty, since its document leaves them out as well (2.0; until 1.7 this endpoint, and the answer to a form sent by script, held the whole of what its loaders returned); a production build adds `build`, the name of its client entry, so a tab from another build loads the page whole. The component is already in the browser (or arrives in parallel as its own chunk), so the second render is client-side. A loader that answers with a redirect surfaces as `{ redirect }` so the runtime can follow it without a round trip through the document path.
+
+Between server pages, in an app with [`"navigation": true`](client-navigation.md#going-between-server-pages-without-a-document), the question is `?__borgo=nav` and the answer the values that are drawn in it; without it there is no such question, and a link loads a document.
 
 The same endpoint is what hover prefetching warms. See [client navigation](client-navigation.md#prefetching).
+
+Since 2.0 the request may say which page the browser is leaving, in `__borgo_from`. When that page has an [interceptor](pages-and-routing.md#a-page-shown-over-the-page-one-came-from) for the one asked - looked up in the render service's own table, from the two addresses - the answer is the interceptor's props and `intercept: { layout, slot }`, after the rules of both pages: the one being left by a request of its own (`passLeft` in `router.ts`), then the target's guards and its layouts' loaders, run as gates (`interceptedRoute`); a page being left that refuses makes it an ordinary navigation, and only if `middleware.ts` lets the address being left through and `api/middleware.go` does not cover it (`leftOpen` in `page-middleware.ts`). The go front learns one thing: a request for props that names `__borgo_from` is never answered from the page cache and never stored in it (`interceptedQuery` in `isr.go`).
 
 ## What the build produces
 
@@ -193,14 +235,20 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
     islands.gen.ts            island name -> component
     client.tsx                the browser entry point
     islands-client.tsx        the smaller entry for zero-js pages that use islands
+    islands-react.tsx         what that entry downloads for the first of them: React and the islands
     build-mode                "dev", "production" or "export" - which build wrote public/assets
+    engine.json               which engine the build was made with, when the app asked for one
     build-incomplete          present while a build runs, and after one that died partway
+    build-running/            a mark for each borgo build at work, until its Go binary is in place
+    served.json               written by borgo start: the build it serves and the one before
+    control/                  the socket of borgo reload, while borgo start runs
     cache/images/             the sizes of each image of images/, reused while its bytes and settings are unchanged
   api/
     borgo.gen.go              init() { borgo.Handle(...) } for every //borgo:route (borgogen)
   public/assets/
     client-<hash>.js          entry: runtime + react + layouts
-    islands-client-<hash>.js  entry: island hydration only (when islands/ exists)
+    islands-client-<hash>.js  entry: reads the islands of a page and waits (when islands/ exists)
+    islands-react-<hash>.js   chunk: what hydrates them, imported by that entry when one is to live
     <page>-<hash>.js          one chunk per hydrated page, content-hashed
     <entry>-<hash>.js         each entry of client/, bundled apart with client.config.ts's plugins
     style-<hash>.css          compiled from style.scss, or from tailwind
@@ -218,6 +266,8 @@ The asset build is one `Bun.build` call with `splitting: true` and two entry poi
 The build also refuses output it would not serve. Importing a file from beside a source — `import logo from "./logo.png"`, `import "./x.css"`, `new URL("./x.png", import.meta.url)` aimed at a path `public/` does not hold, or `import.meta.dir + "/x.png"` — emits a URL no route answers and, in the SSR pass, writes the machine's absolute path into the document. An image of [`images/`](images.md) is the one file a page may import, and the build makes it into the sizes `<Image>` shows. The check reads the *emitted* bundles, never the sources, because the same pattern is correct in a loader; any hit throws `AssetChannelRefused` before the build mark is cleared, so the next `borgo start` rebuilds and refuses again rather than serving the leak.
 
 The [client entries](client-entries.md) of `client/` are a second `Bun.build` call, after the first, with the plugins of `client.config.ts` and nothing of the pages': hashed in dev too, since their names are looked up per render rather than written into `index.html`, and recorded in `build-output.json` with the chunks and stylesheets each one needs, for the head of the pages that name it in `scripts`.
+
+The [islands of other frameworks](adapter-islands.md), in an app that lists `adapters`, are built before the pages: one file for the server, `.borgo/adapter-islands.server.js`, and a bundle for the browser whose loader the pages' entries name.
 
 `borgo export` is a fourth output path — it drives the same render machinery to write plain HTML into `dist/site/`. See [static export](deploy.md#static-export).
 
@@ -240,7 +290,7 @@ The [client entries](client-entries.md) of `client/` are a second `Bun.build` ca
 
 The load uses `go/packages` with syntax and type information but without a full source re-typecheck of the dependency graph — dependency types come from export data, which is what keeps the run fast enough to sit in the dev loop.
 
-Route discovery has two sources: `borgo.Handle` and `borgo.HandleCrossSite` calls found in the AST, and `//borgo:route METHOD /path` doc comments. A directive on something that is not a `func(http.ResponseWriter, *http.Request)`, or on a method, or on a generic function, fails the run with the position. So does a duplicate pattern.
+Route discovery has two sources: `borgo.Handle` and `borgo.HandleCrossSite` calls found in the AST, and `//borgo:route METHOD /path` doc comments. A directive on something that is not a `func(http.ResponseWriter, *http.Request)`, or on a method, or on a generic function, fails the run with the position. So does a duplicate pattern. A third source, since 2.0, is `api/*.ts`: a route declared there with `route()` is read from its source, mounted in the same table and behind the same checks by the Go front, and answered by the render service. [Routes in TypeScript](typed-bridge.md#routes-in-typescript) has them.
 
 Response types come from walking the handler body for `borgo.JSON[T]`, and an inline `json.NewEncoder(w).Encode(v)` aimed at the handler's own `ResponseWriter`. Calls into helpers are followed: freely within the `api` package, and into other packages of your module when the helper is a package-level function that takes a `ResponseWriter` or a `*Request`, capped at three package hops. Calls under a constant status of 300 or more are left out, because the TypeScript client throws on a non-2xx instead of resolving with the body.
 
@@ -259,7 +309,7 @@ produces a mounting file you never edit:
 // generated by borgogen - do not edit
 package api
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 func init() {
 	borgo.Handle("GET /api/tasks", ListTasks)
@@ -290,26 +340,26 @@ declare module "borgo-framework" {
 
 A type is not rendered the same way in both directions. Going out, `encoding/json` writes every field unless `omitempty`/`omitzero` or a nil-able kind says otherwise; coming in, every property is optional and nullable. When the two renderings differ, the request side gets its own declaration with a `$Request` suffix — unconditionally, not as a fallback for a taken name, so the generated file does not change shape depending on which route reached the type first. A struct every field of which renders identically (`type Money int`, or a slice of one) gets a single declaration.
 
-Because `ApiRoutes` is an interface the framework declares empty and `borgogen` augments, the `api` client in every loader is typed by that map — the route string is a key, the return type follows from it, and a body is required exactly when the handler binds one:
+Because `ApiRoutes` is an interface the framework declares empty and `borgogen` augments, the `api` client in every server component, loader and action is typed by that map — the route string is a key, the return type follows from it, and a body is required exactly when the handler binds one:
 
 ```tsx
-import type { LoaderContext } from "borgo-framework";
-import type { Task } from "@/.borgo/api-types";
+import { useApi } from "borgo-framework";
 
-export async function loader({ api }: LoaderContext) {
+export const hydrate = false;
+
+async function Tasks() {
+  const api = useApi();
   const { tasks } = await api("GET /api/tasks");
-  return { tasks };
-}
-
-export default function Tasks({ tasks }: { tasks: Task[] }) {
   return (
     <ul>
-      {tasks.map((task) => (
+      {(tasks ?? []).map((task) => (
         <li key={task.ID}>{task.title}</li>
       ))}
     </ul>
   );
 }
+
+export default () => <Tasks />;
 ```
 
 Rename the Go field, and `tsc` fails on the page. That is the whole point, and [the typed bridge](typed-bridge.md) covers what it can and cannot see.
@@ -333,7 +383,7 @@ Both outputs are written only after every check has passed, so a failed run neve
      |     *.ts(x)  -> restart the render service, fast refresh  browser
 ```
 
-The interesting part is what "restart the render service" means for the browser. A `.tsx` edit kills and respawns the render Bun process with `BORGO_CHANGED` set to the file. That process rebuilds the assets, and while building it records which output chunk each page landed in. Once bound it posts that map to the front's dev channel, which hands it to every open stream — and to a stream that opens later, stamped, so a page loaded after the change ignores it — and the browser re-imports only the chunk for the page it is on, runs `performReactRefresh`, refetches props through the same `?__borgo=props` endpoint a navigation uses, and re-renders. Component state survives. A layout, the shell or a `.go` file cannot be applied that way and take a full reload instead.
+The interesting part is what "restart the render service" means for the browser. A `.tsx` edit kills and respawns the render Bun process with `BORGO_CHANGED` set to the file. That process rebuilds the assets, and while building it records which output chunk each page landed in. Once bound it posts that map to the front's dev channel, which hands it to every open stream — and to a stream that opens later, stamped, so a page loaded after the change ignores it — and the browser re-imports only the chunk for the page it is on, runs `performReactRefresh`, refetches props through the same `?__borgo=props` endpoint a navigation uses, and re-renders. Component state survives. That is a page that hydrates whole; a server page [is loaded again](intarsio.md#under-borgo-dev) at each edit. A layout, the shell or a `.go` file cannot be applied that way and take a full reload instead.
 
 Restarting the whole process for every edit sounds heavy and is not: the module graph is clean every time, so there is no stale-module class of bug at all, and the cost is the asset rebuild, which is a `Bun.build` of your app. A boot that throws does not take the site down — the public port is the Go process's and stays bound, and the render service falls back to a tiny server that answers every request with the error overlay; the dev channel is the front's and stays open, so the next successful rebuild reloads the browser instead of leaving you looking at a 503.
 
@@ -341,16 +391,16 @@ Go edits go through a scratch binary: the build writes `.borgo/next-api` while t
 
 ## Honest limits
 
-**The route table is a linear scan.** `matchRoute` walks the array and splits strings for each candidate until one matches. Fine for the tens-to-low-hundreds of pages a borgo app has; it is not a compiled trie, and an app with a thousand routes will feel it.
+**The route table is compiled, not a trie.** Since 2.0 the render service reads its table once (`compileRoutes`): a page without a param is found by its address in a map, and the pages with one are kept by depth and first segment, in the order `matchRoute` would have tried them, which stays the definition of which page answers. One lookup takes about a microsecond at 20 routes and at 2,000 alike (`bun scripts/route-match.ts`); the scan it replaced took about a hundred at 2,000. A table of thousands of routes that all start with a `[param]` at the same depth is still walked one by one. The browser's router and the build still use the scan, on tables they read once or twice.
 
-**Everything is resolved at boot, including the route table.** Adding, renaming or deleting a page requires a restart. There is no watch mode in production, by design.
+**Everything is resolved at boot, including the route table.** Adding, renaming or deleting a page takes a build and a [`borgo reload`](#a-reload), or a restart. There is no watch mode in production, by design.
 
 **One process per port.** Neither listener is bound with port reuse, so you cannot run two borgo apps behind one port. Scale horizontally with several instances behind your reverse proxy, each with its own port.
 
-**A loader's API call is a real HTTP round trip.** JSON is serialized in Go and parsed in Bun for every loader call, over loopback. It is fast, but it is not a function call, and a page whose loader makes six sequential calls pays for six. Use `Promise.all`. A browser's own `/api` call pays none of this: it never leaves the Go process.
+**A page's API call is a real HTTP round trip.** JSON is serialized in Go and parsed in Bun for every call of a server component or a loader, over loopback. It is fast, but it is not a function call, and a page whose loader makes six sequential calls pays for six. Use `Promise.all`. A browser's own `/api` call pays none of this: it never leaves the Go process.
 
 **The front is your API's own process, not a gateway.** It does not cache, transform or rate-limit `/api/*`; what it adds is the body limit, the CSRF check and the counters. Anything else of that kind belongs in your handlers, or in the reverse proxy in front of borgo. Pages are the only thing it proxies, and only to the render service beside it.
 
-**Islands ship with the entry, not as separate chunks.** Island components are registered eagerly in `islands.gen.ts`, so `client="visible"` defers the hydration work, not the download. See [islands](client-navigation.md#islands).
+**Islands ship together, not one chunk each.** Island components are registered eagerly in `islands.gen.ts`: with the client entry on a page React hydrates, and with React on a `hydrate = false` page, where the first island that is to live downloads both. See [islands](client-navigation.md#islands).
 
 **Two processes mean two things to supervise.** `borgo start` hides that behind one command and one exit code, but a `docker stop` still has to reach both, and splitting them across two hosts is not supported: the render service must be on loopback from the front. [Deploy](deploy.md) covers the layouts that work.

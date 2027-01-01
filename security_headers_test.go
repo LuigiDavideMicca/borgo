@@ -49,7 +49,7 @@ func TestNoStatedNameOfAClientReachesAHandlerOrTheMiddleware(t *testing.T) {
 		})
 	}}
 	doors := map[string]http.Handler{
-		"the front":    newFrontHandler(api, frontOptions{trusted: nil, app: app}, renderer.url, testInternalKey, time.Second),
+		"the front":    newFrontHandler(api, frontOptions{trusted: nil, app: app}, renderer.url, testInternalKey, testRenderWait),
 		"an api alone": apiOnlyHandler(nil, 0, app, api, nil),
 	}
 	for name, door := range doors {
@@ -88,7 +88,7 @@ func TestWhatAnUntrustedClientSaysOfItselfIsBelievedNowhere(t *testing.T) {
 		client = ClientIP(r)
 		io.WriteString(w, RequestID(r))
 	})
-	front := newFrontHandler(api, frontOptions{trusted: nil, access: true, isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(api, frontOptions{trusted: nil, access: true, isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	buf := captured(t)
 	for _, target := range []string{"/api/hello", "/", "/news", "/news?b=2&a=1"} {
 		r := httptest.NewRequest("GET", target, nil)
@@ -167,7 +167,7 @@ func TestWhatAnUntrustedClientSaysOfItselfIsBelievedNowhere(t *testing.T) {
 // address the client names for itself
 func TestNoForgedHeaderIsInACacheKeyOrALimitsKey(t *testing.T) {
 	renderer := newSecurityRenderer(t)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: nil, isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: nil, isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	ask := func(forge bool, from string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", "/news", nil)
 		r.Host = "app.example"
@@ -233,7 +233,7 @@ func TestNoForgedHeaderIsInACacheKeyOrALimitsKey(t *testing.T) {
 // for the render service, and the address the proxy names is the client's
 func TestATrustedProxysWordIsKept(t *testing.T) {
 	renderer := newSecurityRenderer(t)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, renderer.url, testInternalKey, testRenderWait)
 	r := httptest.NewRequest("GET", "/", nil)
 	r.Host = "app.example"
 	r.RemoteAddr = "10.0.0.2:4000"

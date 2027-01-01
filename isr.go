@@ -29,6 +29,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // ISR on the go front: a shared html cache for pages that declare themselves
@@ -54,9 +57,12 @@ const (
 	// what the front writes on a shared render it read only the head of
 	sharedTooLargeHeader = "X-Borgo-Shared-Too-Large"
 	sharedRenderHeader   = "X-Borgo-Shared"
-	bootHeader           = "X-Borgo-Boot"
-	unmeasuredHeader     = "X-Borgo-Unmeasured"
-	routesPath           = "/__borgo/routes"
+	// what borgo export asks its own render service with (2.0): a document
+	// drained, and marked when a slot of it failed to load. Never a client's
+	strictRenderHeader = "X-Borgo-Strict"
+	bootHeader         = "X-Borgo-Boot"
+	unmeasuredHeader   = "X-Borgo-Unmeasured"
+	routesPath         = "/__borgo/routes"
 	// bounded: the key includes the query string, and an attacker who can
 	// vary a query must not grow the cache without limit. lru, because
 	// refusing new entries would let the same attacker pin the cache full
@@ -99,6 +105,9 @@ type isrPolicy struct {
 	// name the two processes use for it and given to every address no route
 	// answers. Its status is 404, the only one a copy may have beside 200
 	notFound bool
+	// a guard of the page, or middleware.ts, is asked for each visitor, before
+	// a byte of the copy: only a page with a live part is kept so (isr_live.go)
+	guarded bool
 }
 
 // notFoundSharedPath is the name the shared copy of the 404 page is asked
@@ -107,7 +116,10 @@ const notFoundSharedPath = "/__borgo/not-found"
 
 type policyEntry struct {
 	pattern string
-	policy  *isrPolicy // nil: not cacheable
+	// what the page says it reads, kept or not: InvalidateTags compares them
+	// with what a mutation dropped, for the browser that shows the page
+	tags   []string
+	policy *isrPolicy // nil: not cacheable
 }
 
 // normalizeTag is the one spelling of a tag on both sides of the bridge:
@@ -129,6 +141,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			Theme     string          `json:"theme"`
 			Query     *[]string       `json:"query"`
 			NotFound  bool            `json:"notFound"`
+			Guarded   bool            `json:"guarded"`
 		} `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -140,6 +153,11 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			continue
 		}
 		e := policyEntry{pattern: r.Pattern}
+		for _, t := range r.Tags {
+			if t = normalizeTag(t); t != "" {
+				e.tags = append(e.tags, t)
+			}
+		}
 		switch s := strings.TrimSpace(string(r.Seconds)); {
 		case s == `"manual"`:
 			e.policy = &isrPolicy{manual: true}
@@ -152,11 +170,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 		}
 		if e.policy != nil {
 			e.policy.pattern = r.Pattern
-			for _, t := range r.Tags {
-				if t = normalizeTag(t); t != "" {
-					e.policy.tags = append(e.policy.tags, t)
-				}
-			}
+			e.policy.tags = e.tags
 			e.policy.languages = policyLanguages(r.Languages)
 			e.policy.anyHost = r.AnyHost
 			if r.Query != nil {
@@ -168,6 +182,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			}
 			// said of the one name it is kept under, and of no page's
 			e.policy.notFound = r.NotFound && r.Pattern == notFoundSharedPath
+			e.policy.guarded = r.Guarded
 		}
 		entries = append(entries, e)
 	}
@@ -368,6 +383,8 @@ type routeTable struct {
 	// and its hosts, nil for none, and trailingSlash = "always"
 	hosts         *hostTable
 	trailingSlash bool
+	// its pages answer navigations by data (navigation.go)
+	navigation bool
 	// sites.ts, as the render service declares it: what borgo dev decides by
 	sites *siteTable
 }
@@ -417,8 +434,21 @@ func compileRoutes(boot string, entries []policyEntry) *routeTable {
 const routeDepth = 16
 
 // match is the first entry whose pattern the path matches, as an index into
-// entries. Trailing slashes are not part of a page's name.
+// entries. Trailing slashes are not part of a page's name. The path is one
+// as it was written - r.URL.EscapedPath(), an address out of a file: a
+// segment is held against a page's name as it is, then decoded, once.
 func (t *routeTable) match(pathname string) (int, bool) {
+	return t.matchPath(pathname, false)
+}
+
+// matchDecoded is match for a path that has been decoded already, which
+// r.URL.Path is. Decoding it again read /%256Eews - the address "/%6Eews" -
+// as /news, which the render service, decoding once, does not.
+func (t *routeTable) matchDecoded(pathname string) (int, bool) {
+	return t.matchPath(pathname, true)
+}
+
+func (t *routeTable) matchPath(pathname string, plain bool) (int, bool) {
 	p := strings.TrimRight(pathname, "/")
 	if p == "" {
 		p = "/"
@@ -445,7 +475,7 @@ func (t *routeTable) match(pathname string) (int, bool) {
 	var tried [routeDepth]uint8
 	found, best := false, 0
 	for _, index := range candidates {
-		if prefixMatches(&t.routes[index], path, &decoded, &tried) {
+		if prefixMatches(&t.routes[index], path, &decoded, &tried, plain) {
 			found, best = true, index
 			break
 		}
@@ -465,7 +495,7 @@ func (t *routeTable) match(pathname string) (int, bool) {
 		if len(tail) == 0 && route.rest == '+' {
 			continue
 		}
-		if prefixMatches(route, path, &decoded, &tried) && !restSegmentRefused(tail) {
+		if prefixMatches(route, path, &decoded, &tried, plain) && !restSegmentRefused(tail, plain) {
 			return index, true
 		}
 	}
@@ -475,10 +505,12 @@ func (t *routeTable) match(pathname string) (int, bool) {
 // restSegmentRefused is router.ts's unsafeRestSegment over a catch-all's
 // segments: an empty one, a dot segment, or one whose decoding holds a
 // slash, a backslash or a NUL makes the address no page's
-func restSegmentRefused(tail []string) bool {
+func restSegmentRefused(tail []string, plain bool) bool {
 	for _, s := range tail {
-		if d, err := url.PathUnescape(s); err == nil {
-			s = d
+		if !plain {
+			if d, err := url.PathUnescape(s); err == nil {
+				s = d
+			}
 		}
 		if s == "" || s == "." || s == ".." || strings.IndexFunc(s, func(r rune) bool { return r == '/' || r == 0 || r == 92 }) >= 0 {
 			return true
@@ -489,7 +521,7 @@ func restSegmentRefused(tail []string) bool {
 
 // prefixMatches holds a pattern's segments against the first segments of
 // the path; the caller has seen that the path has as many
-func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]string, tried *[routeDepth]uint8) bool {
+func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]string, tried *[routeDepth]uint8, plain bool) bool {
 	for i, segment := range route.segments {
 		if route.param[i] {
 			if path[i] == "" {
@@ -501,8 +533,8 @@ func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]stri
 			continue
 		}
 		// without a percent sign the decoded spelling is the plain one,
-		// which has just been compared
-		if strings.IndexByte(path[i], '%') < 0 {
+		// which has just been compared - as it has in a path decoded already
+		if plain || strings.IndexByte(path[i], '%') < 0 {
 			return false
 		}
 		var plain string
@@ -574,6 +606,12 @@ func unstorable(status int, h http.Header, html string) string {
 	if errored := h.Get(renderErroredHeader); errored != "" {
 		return "the render errored (" + errored + ") and completed as its fallback"
 	}
+	if why := h.Get(unkeptHeader); why != "" {
+		return "a component in it was not kept (" + logText(why, 300) + ")"
+	}
+	if h.Get(privateRenderHeader) != "" {
+		return "the page asked for a permission, and the answer is its visitor's alone"
+	}
 	// said by this side, of a document it stopped reading: the visitor's own
 	// render streams it through, the cache does not hold it
 	if limit := h.Get(sharedTooLargeHeader); limit != "" {
@@ -625,7 +663,7 @@ func varyBeyondEncoding(h http.Header) string {
 
 // transientHeader names what a stored copy must not carry into a replay
 var transientHeader = map[string]bool{
-	bootHeader: true, "Date": true, "Content-Length": true, "Content-Encoding": true,
+	bootHeader: true, keptHeader: true, liveHeader: true, "Date": true, "Content-Length": true, "Content-Encoding": true,
 	"Transfer-Encoding": true, "Connection": true, "Keep-Alive": true,
 }
 
@@ -642,6 +680,11 @@ type cachedPage struct {
 	headers      [][2]string
 	storedAt     time.Time
 	tags         []string
+	// when the first of the components kept in it is old (purgelog.go); zero
+	// for none
+	until time.Time
+	// its live parts, and the page in pieces around them (isr_live.go)
+	live *livePage
 	// the copy's query is one its page declared (cacheQuery): not one of the
 	// few copies a page keeps of queries it never named
 	declaredQuery bool
@@ -661,6 +704,13 @@ type pageCache struct {
 	budget int64
 	// how many copies each page keeps of its queries, by the key without one
 	queries map[string]int
+	// what each tenant holds, by its id; nil in an app without tenants
+	held map[string]heldPages
+}
+
+type heldPages struct {
+	copies int
+	bytes  int64
 }
 
 // maxQueryCopies is how many copies one page keeps of its queries, when it
@@ -714,7 +764,7 @@ func cacheBudget() int64 {
 }
 
 // what a copy weighs in the budget
-func (e *cachedPage) weight() int64 { return int64(len(e.body) + len(e.gz)) }
+func (e *cachedPage) weight() int64 { return int64(len(e.body)+len(e.gz)) + e.live.weight() }
 
 // the key of the page a copy is a query of, and whether it is one
 func queryBase(key string) (string, bool) {
@@ -751,6 +801,9 @@ func (c *pageCache) holds(key string, entry *cachedPage) bool {
 }
 
 func fresh(entry *cachedPage, policy *isrPolicy, now time.Time) bool {
+	if !entry.until.IsZero() && !now.Before(entry.until) {
+		return false
+	}
 	if policy.manual {
 		return true
 	}
@@ -771,7 +824,14 @@ func (c *pageCache) oldestQuery(base string) string {
 
 // evictOne drops the copy that matters least: a query's before a page's,
 // each by how long it went unread. The copy just stored is the last resort
+//
+// With tenants it is one of the tenant that holds the most: what one can
+// fill, by asking for its own pages, takes no other's copy.
 func (c *pageCache) evictOne() {
+	if len(c.held) > 0 {
+		c.remove(c.leastOf(c.fullest()), true)
+		return
+	}
 	if len(c.queries) > 0 {
 		if key := c.oldestQuery(""); key != "" {
 			c.remove(key, true)
@@ -779,6 +839,58 @@ func (c *pageCache) evictOne() {
 		}
 	}
 	c.remove(c.order.Front().Value.(*cacheItem).key, true)
+}
+
+// count keeps what a tenant holds; a key of no tenant is of an app without
+func (c *pageCache) count(key string, copies int, bytes int64) {
+	id, _ := tenant.Split(key)
+	if id == "" {
+		return
+	}
+	if c.held == nil {
+		c.held = map[string]heldPages{}
+	}
+	of := c.held[id]
+	of.copies, of.bytes = of.copies+copies, of.bytes+bytes
+	if of.copies <= 0 {
+		delete(c.held, id)
+		return
+	}
+	c.held[id] = of
+}
+
+// fullest is the tenant that holds the largest part of the cache, by number
+// or by weight
+func (c *pageCache) fullest() string {
+	id, most := "", -1.0
+	for of, held := range c.held {
+		part := float64(held.copies) / maxCachedPages
+		if c.budget > 0 {
+			part = max(part, float64(held.bytes)/float64(c.budget))
+		}
+		if part > most || part == most && of < id {
+			id, most = of, part
+		}
+	}
+	return id
+}
+
+// leastOf is the copy of a tenant that matters least, in evictOne's order
+func (c *pageCache) leastOf(id string) string {
+	scope, oldest := tenant.ScopeOf(id), ""
+	for el := c.order.Front(); el != nil; el = el.Next() {
+		item := el.Value.(*cacheItem)
+		if !strings.HasPrefix(item.key, scope) {
+			continue
+		}
+		if _, query := queryBase(item.key); query && !item.entry.declaredQuery {
+			return item.key
+		}
+		if oldest == "" {
+			oldest = item.key
+		}
+	}
+	return oldest
 }
 
 func (c *pageCache) store(key string, entry *cachedPage) {
@@ -802,6 +914,7 @@ func (c *pageCache) store(key string, entry *cachedPage) {
 		c.queries[base]++
 	}
 	c.bytes += entry.weight()
+	c.count(key, 1, entry.weight())
 	el := c.order.PushBack(&cacheItem{key: key, entry: entry})
 	c.pages[key] = el
 	for _, tag := range entry.tags {
@@ -826,6 +939,7 @@ func (c *pageCache) remove(key string, notify bool) {
 	c.order.Remove(el)
 	delete(c.pages, key)
 	c.bytes -= entry.weight()
+	c.count(key, -1, -entry.weight())
 	if base, query := queryBase(key); query && !entry.declaredQuery {
 		if c.queries[base]--; c.queries[base] <= 0 {
 			delete(c.queries, base)
@@ -844,9 +958,9 @@ func (c *pageCache) remove(key string, notify bool) {
 	}
 }
 
-func (c *pageCache) invalidatePath(path string) int {
+func (c *pageCache) invalidatePath(scope, path string) int {
 	dropped := 0
-	matches := pathMatcher(path)
+	matches := pathMatcherOf(scope, path)
 	for key := range c.pages {
 		if matches(key) {
 			c.remove(key, true)
@@ -971,6 +1085,20 @@ func keyQuery(raw string, policy *isrPolicy) string {
 	return strings.Join(append(kept, propsQuery(pairs)...), "&")
 }
 
+// pageQuery is keyQuery of a request, which may be for the answer to a
+// navigation: a third thing, that shares a key with neither
+func pageQuery(r *http.Request, policy *isrPolicy) string {
+	query := keyQuery(r.URL.RawQuery, policy)
+	if policy == nil || !policy.queryDeclared || !asksNavigation(r) {
+		return query
+	}
+	key := navigationKey(r.URL.RawQuery)
+	if query != "" {
+		key = append([]string{query}, key...)
+	}
+	return strings.Join(key, "&")
+}
+
 // propsQuery is what a request for a page's props says beside the page's own
 // query, in one spelling: __borgo=props, and the version of the messages the
 // tab holds, which the answer then leaves out. Nothing for a document. The
@@ -996,6 +1124,83 @@ func propsQuery(pairs []string) []string {
 
 const heldMessagesParam = "__borgo_i18n"
 
+// interceptedFromParam is what a client navigation adds to its request for a
+// page's props when the page it is on has an interceptor for that page (2.0):
+// the address being left. The render service decides from it whether the
+// props are the page's or the interceptor's.
+const interceptedFromParam = "__borgo_from"
+
+// plainQuery: whether a query is in the one form that this side, which keys a
+// copy on the pairs as written, and the render service, whose guards read
+// them decoded, cannot read apart: each name once and written as it is, each
+// value of characters that stand for themselves or are escaped whole. What a
+// browser and URLSearchParams write is, but for the space they write as "+".
+// Not in it: a repeated name, an escaped one, "+", ";", an escape that is
+// broken or is no utf-8, an empty pair, and any other byte.
+func plainQuery(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	seen := map[string]bool{}
+	for _, pair := range strings.Split(raw, "&") {
+		name, value, _ := strings.Cut(pair, "=")
+		if name == "" || seen[name] || strings.Trim(name, plainNames) != "" {
+			return false
+		}
+		seen[name] = true
+		escaped := false
+		for i := 0; i < len(value); i++ {
+			switch c := value[i]; {
+			case c == '%' && i+2 < len(value) && isHexDigit(value[i+1]) && isHexDigit(value[i+2]):
+				escaped = true
+				i += 2
+			case !isUnreserved(c) && strings.IndexByte("!$()*,/:=?@[]", c) < 0:
+				return false
+			}
+		}
+		if escaped {
+			if out, err := url.PathUnescape(value); err != nil || !utf8.ValidString(out) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+const plainNames = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~[]:*!$()@/"
+
+// interceptedQuery reports whether a query is an intercepted navigation's:
+// a request for props ("__borgo=props", the first __borgo as the render
+// service reads it), or for the answer to a navigation where the app has them,
+// that names interceptedFromParam, each in any spelling the render service
+// would read as that name. The parameter alone, on a document,
+// means nothing to the render service and is a parameter like any other here:
+// a link that carried it is no way past the page cache.
+func interceptedQuery(raw string, navigates bool) bool {
+	// the common request names it nowhere, escaped or not
+	if raw == "" || (!strings.Contains(raw, interceptedFromParam) && !strings.Contains(raw, "%")) {
+		return false
+	}
+	from, door, doorSeen := false, "", false
+	for _, pair := range strings.Split(raw, "&") {
+		name, value, _ := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(name)
+		if err != nil {
+			continue
+		}
+		switch name {
+		case interceptedFromParam:
+			from = true
+		case "__borgo":
+			if !doorSeen {
+				doorSeen = true
+				door, _ = url.QueryUnescape(value)
+			}
+		}
+	}
+	return from && (door == "props" || (door == navigationDoor && navigates))
+}
+
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's
 func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
 	// the scheme too: a page that builds its public url from it rendered once
@@ -1004,7 +1209,11 @@ func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
 	// the path as written, in its one spelling: decoded, an escaped "?" would
 	// read as the start of the query and share a key with it
 	key := scheme + "://" + cacheHost(r.Host, scheme) + keyHostSep + canonicalPath(r.URL.EscapedPath())
-	if anyHost {
+	if t := tenant.From(r.Context()); t != nil {
+		// before anyHost: a page that is the same under every name is still
+		// not the same for every customer
+		key = tenantKeyHost(t, anyHost) + keyHostSep + canonicalPath(r.URL.EscapedPath())
+	} else if anyHost {
 		key = keyHostSep + canonicalPath(r.URL.EscapedPath())
 	} else if id := Site(r); id != "" {
 		// sites.ts: the site, not the name it was asked under - every name of
@@ -1159,6 +1368,46 @@ func pathMatcher(path string) func(key string) bool {
 	}
 }
 
+// pathMatcherOf is pathMatcher among the keys that start with scope
+func pathMatcherOf(scope, path string) func(key string) bool {
+	matches := pathMatcher(path)
+	if scope == "" {
+		return matches
+	}
+	return func(key string) bool { return strings.HasPrefix(key, scope) && matches(key) }
+}
+
+// tagsOfTenants is a tag as every tenant that has a copy, a refusal or a
+// render under way with it has it
+func (i *isr) tagsOfTenants(tag string) []string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	found := map[string]bool{}
+	see := func(t string) {
+		if _, own := tenant.Split(t); own == tag && own != t {
+			found[t] = true
+		}
+	}
+	for t := range i.cache.byTag {
+		see(t)
+	}
+	for _, ref := range i.refused {
+		for _, t := range ref.tags {
+			see(t)
+		}
+	}
+	for _, meta := range i.inflight {
+		for _, t := range meta.tags {
+			see(t)
+		}
+	}
+	out := make([]string, 0, len(found))
+	for t := range found {
+		out = append(out, t)
+	}
+	return out
+}
+
 // isPathOf: k is the path p, or a query of it
 func isPathOf(p, k string) bool {
 	rest, ok := strings.CutPrefix(k, p)
@@ -1193,6 +1442,11 @@ type flightMeta struct {
 	done   chan struct{}
 	result *cachedPage
 	err    error
+	// who it is made for, by ByClient, until it has its place in the share of
+	// one of them; and how many requests wait for it now
+	clients map[string]bool
+	placed  bool
+	waiting int
 }
 
 type isrRefusal struct {
@@ -1245,6 +1499,10 @@ type isr struct {
 	// the generation gone before the rename, so an invalidated copy cannot
 	// come back on the next restart and two saves cannot interleave
 	saveGen map[string]uint64
+	// what is still to be written, the newest of each page alone, and how
+	// many are writing (saver)
+	toSave map[string]func()
+	savers int
 	// the keys whose generation above has its files on disk, and the lock
 	// under which files take or leave their final names: taken before mu,
 	// never while holding it. A removal queued by a drop is of the files of
@@ -1258,6 +1516,9 @@ type isr struct {
 	noted    map[string]bool
 	notedAge []string
 	refused  map[string]isrRefusal
+	// the paths purged for a new table of pages a moment ago (purgeInTurn)
+	tablePurges map[string]*tablePurge
+	purgeAfter  func(time.Duration, func()) // time.AfterFunc, or a test's
 	// queued under the lock, done after it: file removals and log lines.
 	// Both used to happen inline, where a slow disk or a stalled stderr
 	// held the mutex every page request takes
@@ -1266,13 +1527,23 @@ type isr struct {
 	log     func(string)
 	now     func() time.Time
 	persist *isrPersist
+	// another build is being served: nothing more is written, or removed
+	retired bool
 	mint    func() string
 	render  sharedRenderer
+	// asks the render service for the live parts of a kept page, as any page
+	// is asked for, and how long they may take: set by newFrontHandler
+	parts     func(w http.ResponseWriter, r *http.Request)
+	partsWait time.Duration
+	// one client's share of the render places, which a page's own render is
+	// counted against too: set by newFrontHandler. Nil without one
+	share *clientCap
 }
 
 func newIsr(render sharedRenderer, persist *isrPersist, logf func(string)) *isr {
 	i := &isr{
 		saveGen:  map[string]uint64{},
+		toSave:   map[string]func(){},
 		landed:   map[string]bool{},
 		inflight: map[string]*flightMeta{},
 		noted:    map[string]bool{},
@@ -1350,6 +1621,23 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return isrNotMine
 	}
+	// a navigation shown over the page it comes from: what is answered depends
+	// on where the visitor was, so it is neither read from the page's copy nor
+	// kept as it - and it is the render service's to answer, whole
+	if interceptedQuery(r.URL.RawQuery, asksNavigation(r)) {
+		return isrBypass
+	}
+	// the props of a page whose guards are asked first pass them where they are
+	// drawn: only the document is kept, and the answer to a navigation
+	if policy.guarded && !asksNavigation(r) && r.URL.Query().Has("__borgo") {
+		return isrBypass
+	}
+	// the guard reads the address as it was sent, and the copy was made with
+	// the names the page declares out of it: one that the two could read apart
+	// is this visitor's render, and neither finds a copy nor leaves one
+	if policy.guarded && (!plainQuery(r.URL.RawQuery) || r.URL.EscapedPath() != canonicalPath(r.URL.EscapedPath())) {
+		return isrBypass
+	}
 	// the host, then the cleaned path: the spelling the policy was looked up
 	// under and the one the render service normalises to, so an alias with dot
 	// segments cannot hold a copy of its own that Revalidate never names.
@@ -1369,16 +1657,22 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// painted from its first byte, so each is a copy of its own. The two
 	// compose: at most maxLooks copies per language of the page
 	theme := pageTheme(r, policy)
-	keyed, query := r, keyQuery(r.URL.RawQuery, policy)
+	keyed, query := r, pageQuery(r, policy)
 	if policy.notFound {
 		// one copy for every address no page answers: the address asked is
 		// not in its key, and not in what it is rendered from
 		keyed, query = atPath(r, notFoundSharedPath), ""
 	}
+	// an answer to a navigation under a name no document can have, whatever
+	// else the query says: one with a "#" is refused before (front.go)
+	if asksNavigation(r) {
+		query += "#" + navigationDoor
+	}
 	key := themeKey(languageKey(cacheKeyWith(keyed, policy.anyHost, query), language), theme)
 	// a mirror keys its own copy of the page: it is told which names of the
-	// query the page reads, since it has no other way to know
-	if policy.queryDeclared && fromMirror(r) != nil {
+	// query the page reads, since it has no other way to know. Not of a page
+	// with a guard, which reads all of it: what a mirror leaves out is not asked
+	if policy.queryDeclared && !policy.guarded && fromMirror(r) != nil {
 		names := "-"
 		if len(policy.query) > 0 {
 			names = strings.Join(policy.query, ",")
@@ -1407,8 +1701,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 			if ref.cool > 0 {
 				if entry := i.cache.get(key); entry != nil {
 					i.mu.Unlock()
-					i.respond(w, r, entry, "stale")
-					return isrServed
+					return i.answer(w, r, key, policy, entry, "stale")
 				}
 			}
 			i.mu.Unlock()
@@ -1421,24 +1714,26 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	entry := i.cache.get(key)
 	if entry != nil && fresh(entry, policy, now) {
 		i.mu.Unlock()
-		i.respond(w, r, entry, "hit")
-		return isrServed
+		return i.answer(w, r, key, policy, entry, "hit")
 	}
 	if entry != nil {
 		// stale is still a page: served now, replaced in the background,
 		// one regeneration however wide the burst
 		i.regenerate(key, r, policy, true)
 		i.mu.Unlock()
-		i.respond(w, r, entry, "stale")
-		return isrServed
+		return i.answer(w, r, key, policy, entry, "stale")
 	}
 	flight := i.regenerate(key, r, policy, false)
+	flight.waiting++
 	i.mu.Unlock()
 	select {
 	case <-flight.done:
 	case <-r.Context().Done():
 		// the visitor left: the render goes on for the next one, and nobody
 		// is here to wait for it
+		i.mu.Lock()
+		flight.waiting--
+		i.mu.Unlock()
 		w.WriteHeader(statusClientClosed)
 		return isrServed
 	}
@@ -1461,8 +1756,106 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	if doomed {
 		r = r.WithContext(context.WithValue(r.Context(), edgeKey{}, (*edgeShare)(nil)))
 	}
-	i.respond(w, r, flight.result, "miss")
+	return i.answer(w, r, key, policy, flight.result, "miss")
+}
+
+// answer replays a copy, with its live parts where it has any
+func (i *isr) answer(w http.ResponseWriter, r *http.Request, key string, policy *isrPolicy, entry *cachedPage, state string) isrOutcome {
+	// made when the page had no guard, wherever it was kept since: nobody
+	// would be asked, or it holds what was not made to be shown so
+	if policy.guarded && (entry.live == nil || !entry.live.Guarded) {
+		i.dropCopy(key, entry, 0)
+		return isrBypass
+	}
+	if entry.live != nil && !i.respondLive(w, r, key, policy, entry, state) {
+		return isrBypass
+	} else if entry.live == nil {
+		i.respond(w, r, entry, state)
+	}
 	return isrServed
+}
+
+// joined says that r's client is one the flight's copy is made for, until the
+// flight has its place. Called with the lock held
+func (i *isr) joined(meta *flightMeta, r *http.Request) {
+	if i.share == nil || meta.placed {
+		return
+	}
+	if meta.clients == nil {
+		meta.clients = map[string]bool{}
+	}
+	meta.clients[ByClient(r)] = true
+}
+
+// how long a copy waits for its client's share of the renders, and how often it looks
+const (
+	shareWait = time.Second
+	shareLook = 20 * time.Millisecond
+)
+
+// renderFor draws the copy within the share of a client it is for. The render
+// outlives the request that began it - the copy is for whoever comes next - so
+// its place is counted for as long as it runs, and not until the client hangs
+// up: one that asked for many addresses and left at once held every place there
+// is. Any client that waits for the copy will do: many may, and the first of
+// them being at its share is no reason to refuse the others. With nobody left
+// waiting there is nothing to wait for, but in the background, where the copy
+// that is there serves meanwhile
+func (i *isr) renderFor(key string, meta *flightMeta, background bool, anon *http.Request) (int, http.Header, string, error) {
+	if i.share == nil {
+		return i.render(anon)
+	}
+	// a turn in the queue of every client that waits, those that join meanwhile
+	// too; the first to come is used, and the others are given up
+	asked := map[string]*placeAsk{}
+	wake := make(chan struct{}, 1)
+	defer func() {
+		for _, a := range asked {
+			a.drop()
+		}
+	}()
+	take := func(late bool) (placed, over bool) {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		for client := range meta.clients {
+			if asked[client] == nil {
+				asked[client] = i.share.ask(client, wake)
+			}
+			if asked[client].has() {
+				meta.placed, meta.clients = true, nil
+				for other, a := range asked {
+					if other != client {
+						a.drop()
+						delete(asked, other)
+					}
+				}
+				return true, false
+			}
+		}
+		if !late && (background || meta.waiting > 0) {
+			return false, false
+		}
+		// given up, and from this moment nobody joins it: whoever asks next has
+		// room of their own, or not, and is not told of the lack of it of these
+		if i.inflight[key] == meta {
+			delete(i.inflight, key)
+		}
+		return false, true
+	}
+	for began := time.Now(); ; {
+		placed, over := take(time.Since(began) >= shareWait)
+		if placed {
+			return i.render(anon) // its place goes back with asked, above
+		}
+		if over {
+			return 0, nil, "", errRendersBusy
+		}
+		// (woken by the place itself: it is taken from then on, and stands idle until the copy is drawn)
+		select {
+		case <-wake:
+		case <-time.After(shareLook):
+		}
+	}
 }
 
 // regenerate is single-flight per key; called with the lock held. In the
@@ -1477,23 +1870,28 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// this phase). The flight's own waiters are a different case and keep it -
 	// their request was already in flight when the drop landed.
 	if running := i.inflight[key]; running != nil && !running.doomed {
+		i.joined(running, r)
 		return running
 	}
 	// registered before the render starts: an invalidation arriving while
 	// the render is in flight dooms it, or the copy it read from the old
 	// data would be stored after the drop and rise again
-	meta := &flightMeta{tags: policy.tags, done: make(chan struct{})}
+	of := tenant.From(r.Context())
+	meta := &flightMeta{tags: policy.tags, done: make(chan struct{}), doomed: staleTenant(of)}
 	i.inflight[key] = meta
+	i.joined(meta, r)
 	anon := anonymised(r)
 	// rendered with the query the copy is keyed on, and no other: a parameter
 	// that is not in the key must not be able to change what everybody gets
 	if policy.queryDeclared {
 		u := *anon.URL
-		u.RawQuery = keyQuery(r.URL.RawQuery, policy)
+		u.RawQuery = pageQuery(r, policy)
 		anon.URL = &u
 	}
 	if policy.notFound {
 		anon = atPath(anon, notFoundSharedPath)
+	} else if asksNavigation(r) {
+		anon = asNavigation(anon)
 	}
 	// the render is part of the trace of the request that asked for it: a
 	// trace of its own to carry, since the render may outlive that request
@@ -1505,6 +1903,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// render: the host is in the key, and the site follows from the host
 	if id := Site(r); id != "" {
 		anon.Header.Set(siteHeader, id)
+	}
+	// and the tenant, which is in the key as well: decided for the request
+	// that asked, and not again for a render that outlives it
+	if of != nil {
+		anon = anon.WithContext(tenant.With(anon.Context(), of))
 	}
 	if language := keyLanguage(key); language != "" {
 		// the one thing the render is told about who asked: which of the
@@ -1558,12 +1961,14 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 				i.log(keyLabel(key) + ": the render panicked and was contained (" + fmt.Sprint(p) + ")")
 			}
 		}()
-		status, header, html, err := i.render(anon)
+		began := purges.stated()
+		status, header, html, err := i.renderFor(key, meta, background, anon)
 		// the copy is judged, compressed and put together before the lock,
 		// which every hit of every page takes: a page of 200 kB held them all
 		// for as long as its gzip took
 		var entry *cachedPage
-		reason := ""
+		var parts keptParts
+		reason, settled := "", false
 		// a page that answered 5xx did not say it is unshareable: something
 		// under it broke, and that is a render that failed. The last good copy
 		// goes on serving, and the page is asked again after the short clock -
@@ -1583,20 +1988,41 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			if policy.notFound && status == http.StatusNotFound {
 				storedAs = http.StatusOK
 			}
-			if reason = unstorable(storedAs, header, html); reason == "" {
-				entry = newCachedPage(status, header, html, policy, i.now())
+			live, page, broken := cutLive(header, html)
+			if reason = cmp.Or(notTheAnswer(anon, header), unstorable(storedAs, header, page)); reason == "" && broken != nil {
+				reason = broken.Error()
+			}
+			// a copy nobody would be asked about, of a page with a guard. Of a
+			// render that went well it is true of the page, and not of this moment:
+			// held as any refusal is, and not tried again at every short clock
+			if settled = policy.guarded && broken == nil && live == nil && storedAs == http.StatusOK && header.Get(noLiveHeader) != ""; settled {
+				reason = "a guard decides who sees it, and it has no live component to be asked with: without one every visit is a render of its own, and revalidate does nothing"
+			} else if reason == "" && policy.guarded && (live == nil || !live.Guarded) {
+				reason = "a guard decides who sees it, and no live part of it is asked for"
+			}
+			if reason == "" {
+				entry = newCachedPage(status, header, page, policy, i.now(), live)
+				parts = keptIn(header, of)
+				parts.join(entry)
 				// the version of the messages is a client's word, not one of the
 				// queries the page declared: among the few a page keeps
-				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") {
+				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") || asksNavigation(anon) {
 					entry.declaredQuery = false
 				}
 			}
 		}
 		i.mu.Lock()
 		defer i.mu.Unlock()
+		// rendered with a configuration that was forgotten meanwhile
+		// or of a component that was purged: the page's own tags did not say it
+		if staleTenant(of) || parts.purgedSince(began) {
+			meta.doomed = true
+		}
 		if err != nil {
 			meta.err = err
-			if background {
+			// (no room for it now is no failure of the page's: the next visitor
+			// asks for it again, and a line that is written once is kept for one)
+			if background && !errors.Is(err, errRendersBusy) {
 				i.note("regen:"+noteScope(key, policy), noteLabel(key, policy)+": regeneration failed, serving the last good copy ("+logText(err.Error(), 300)+")")
 			}
 			// a cold page whose shared render failed: without a memory of it
@@ -1622,7 +2048,12 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			if meta.doomed {
 				return
 			}
-			i.refused[key] = isrRefusal{at: i.now(), tags: policy.tags}
+			refusal := isrRefusal{at: i.now(), tags: policy.tags}
+			if header.Get(unkeptHeader) != "" && !settled {
+				// it may be of one moment, and "manual" would hold it for good
+				refusal.cool = renderFailureCool
+			}
+			i.refused[key] = refusal
 			i.trimRefused()
 			i.cache.remove(key, true)
 			return
@@ -1647,7 +2078,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 }
 
 // newCachedPage is the copy an answer is kept as
-func newCachedPage(status int, header http.Header, html string, policy *isrPolicy, now time.Time) *cachedPage {
+func newCachedPage(status int, header http.Header, html string, policy *isrPolicy, now time.Time, live *livePage) *cachedPage {
 	body := []byte(html)
 	entry := &cachedPage{
 		body:          body,
@@ -1656,6 +2087,7 @@ func newCachedPage(status int, header http.Header, html string, policy *isrPolic
 		storedAt:      now,
 		tags:          policy.tags,
 		declaredQuery: policy.queryDeclared,
+		live:          live,
 	}
 	entry.compress(header.Get("Content-Type"))
 	for name, values := range header {
@@ -1678,6 +2110,12 @@ func newCachedPage(status int, header http.Header, html string, policy *isrPolic
 // holds by construction instead of by trust in every loader.
 const anonHeaderLimit = 1024
 
+// what a shared render is told of its browser: a constant, and no visitor's
+const (
+	sharedAccept    = "text/html,application/xhtml+xml,*/*;q=0.8"
+	sharedUserAgent = "Mozilla/5.0 (borgo; the copy for everybody)"
+)
+
 func anonymised(r *http.Request) *http.Request {
 	anon := r.Clone(context.Background())
 	// the scheme a mirror stated is in the copy's key, and nothing else of
@@ -1698,16 +2136,13 @@ func anonymised(r *http.Request) *http.Request {
 	// the rest: cookies, authorization, the session and locals the front
 	// states about somebody, the peer and every proxy's spelling of the
 	// visitor's address, and the negotiation a render could personalise on.
-	// What stays: Accept and User-Agent - a render that cannot see the
-	// agent at all is a different render - and the two forwarded facts
-	// forwardFacts reads from a trusted proxy: the scheme the page's public
-	// url needs, and the chain it deletes again for a shared render. Each
-	// only at a size no render service refuses
-	anon.Header = http.Header{}
-	for _, name := range []string{"Accept", "User-Agent", "X-Forwarded-Proto", "X-Forwarded-For"} {
-		if v := r.Header.Values(name); len(v) > 0 && len(strings.Join(v, ", ")) <= anonHeaderLimit {
-			anon.Header[name] = append([]string(nil), v...)
-		}
+	// Accept and User-Agent are there, since a render may expect them, and
+	// say the same whoever asked: a page that greeted a browser by its name
+	// greeted everybody with the first one's. What stays of the request is the
+	// scheme a trusted proxy states (forwardFacts), which is in the key
+	anon.Header = http.Header{"Accept": {sharedAccept}, "User-Agent": {sharedUserAgent}}
+	if v := r.Header.Values("X-Forwarded-Proto"); len(v) > 0 && len(strings.Join(v, ", ")) <= anonHeaderLimit {
+		anon.Header["X-Forwarded-Proto"] = append([]string(nil), v...)
 	}
 	return anon
 }
@@ -1784,6 +2219,10 @@ func (e *cachedPage) header(name string) string {
 
 // compress makes the gzip a copy is stored with, once for all its replays
 func (e *cachedPage) compress(contentType string) {
+	if e.live != nil {
+		e.live.cut(e.body, e.nonce)
+		return
+	}
 	if strings.HasPrefix(contentType, "image/") && !strings.HasPrefix(contentType, "image/svg") {
 		return
 	}
@@ -1942,7 +2381,9 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	// A stale answer is one visitor's while the next copy renders: kept by
 	// nobody further out
 	if e := edgeFrom(r); e != nil && state != "stale" {
-		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
+		if e = e.aged(i.now().Sub(entry.storedAt)).withParts(entry, i.now()); e != nil {
+			shareAtEdge(h, entry, e, fresh)
+		}
 	}
 	set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)
@@ -1951,15 +2392,19 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	}
 }
 
-func (i *isr) invalidatePath(path string) int {
+func (i *isr) invalidatePath(path string) int { return i.invalidatePathOf("", path) }
+
+// invalidatePathOf is invalidatePath among the copies of one tenant, whose
+// scope its keys start with; "" is every copy
+func (i *isr) invalidatePathOf(scope, path string) int {
 	path = revalidatePath(path)
 	i.mu.Lock()
 	defer i.drain()
 	defer i.mu.Unlock()
-	dropped := i.cache.invalidatePath(path)
+	dropped := i.cache.invalidatePath(scope, path)
 	// a refusal is state about the data too: the operator saying "this
 	// changed" is what lets a page turned personal be tried again
-	matches := pathMatcher(path)
+	matches := pathMatcherOf(scope, path)
 	for key := range i.refused {
 		if matches(key) {
 			delete(i.refused, key)
@@ -2036,13 +2481,19 @@ type savedMeta struct {
 	// without this they came back from a restart as copies of any query,
 	// a few per page: the rest were evicted at boot and their files removed
 	DeclaredQuery bool `json:"declaredQuery,omitempty"`
+	// when the first component kept in it is old, in ms
+	Until int64 `json:"until,omitempty"`
+	// the frame of its live parts, as the render service said it
+	Live string `json:"live,omitempty"`
 }
 
 // bodySum is what the meta vouches with: a short content hash, not a
 // cryptographic commitment - the attacker it defends against is a crash
-func bodySum(body []byte) string {
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:])[:16]
+func bodySum(body []byte, live string) string {
+	h := sha256.New()
+	h.Write(body)
+	io.WriteString(h, live)
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func (i *isr) fileFor(key string) string {
@@ -2052,8 +2503,9 @@ func (i *isr) fileFor(key string) string {
 
 // saveEntry is fire and forget: a disk that stopped taking writes must not
 // slow a response down, and the cache keeps working from memory - said once.
+// What waits for a slow disk is one write for each page of the cache.
 func (i *isr) saveEntry(key string, entry *cachedPage) {
-	if i.persist == nil {
+	if i.persist == nil || i.retired {
 		return
 	}
 	// called under the lock by regenerate
@@ -2063,9 +2515,15 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	delete(i.landed, key)
 	base := i.fileFor(key)
 	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), DeclaredQuery: entry.declaredQuery}
+	if !entry.until.IsZero() {
+		meta.Until = entry.until.UnixMilli()
+	}
+	if entry.live != nil {
+		meta.Live = string(entry.live.raw)
+	}
 	body := entry.body
-	go func() {
-		meta.Sum = bodySum(body)
+	i.toSave[key] = func() {
+		meta.Sum = bodySum(body, meta.Live)
 		// unique temp names per save: two saves of one key ms apart must not
 		// share a scratch file either
 		// the generation makes it unique inside this process; the random suffix
@@ -2132,7 +2590,36 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 			// will unlock after it
 			i.drain()
 		}
-	}()
+	}
+	if i.savers < diskSavers {
+		i.savers++
+		go i.saver()
+	}
+}
+
+// diskSavers is how many copies are written at once. A goroutine of its own
+// for each save was a thread of the system's for each while the disk was slow,
+// and at 10,000 of them the runtime ends the process.
+const diskSavers = 8
+
+// saver writes what waits until nothing does.
+func (i *isr) saver() {
+	for {
+		i.mu.Lock()
+		var save func()
+		for key, next := range i.toSave {
+			save = next
+			delete(i.toSave, key)
+			break
+		}
+		if save == nil {
+			i.savers--
+			i.mu.Unlock()
+			return
+		}
+		i.mu.Unlock()
+		save()
+	}
 }
 
 // forgetSaved is the cache's eviction hook, and it does no io: it is called
@@ -2142,10 +2629,11 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 // deletions while every page request blocked on the same mutex (found by the
 // verifier of this phase). The keys are queued and swept after the unlock.
 func (i *isr) forgetSaved(key string) {
-	if i.persist == nil {
+	if i.persist == nil || i.retired {
 		return
 	}
 	delete(i.saveGen, key)
+	delete(i.toSave, key)
 	delete(i.landed, key)
 	i.sweep = append(i.sweep, key)
 }
@@ -2161,7 +2649,7 @@ func (i *isr) drain() {
 	for _, key := range sweep {
 		i.diskMu.Lock()
 		i.mu.Lock()
-		newer := i.landed[key]
+		newer := i.landed[key] || i.retired
 		i.mu.Unlock()
 		if !newer {
 			base := i.fileFor(key)
@@ -2280,10 +2768,20 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 	if err != nil {
 		return nil, "", readVerdict(err)
 	}
-	if len(body) != meta.Bytes || meta.Sum == "" || bodySum(body) != meta.Sum {
+	if len(body) != meta.Bytes || meta.Sum == "" || bodySum(body, meta.Live) != meta.Sum {
 		return nil, "", savedSweep
 	}
 	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
+	if meta.Until != 0 {
+		entry.until = time.UnixMilli(meta.Until)
+	}
+	if len(meta.Live) > 0 {
+		live, err := readLive([]byte(meta.Live), len(body))
+		if err != nil {
+			return nil, "", savedSweep
+		}
+		entry.live = live
+	}
 	entry.compress(entry.header("Content-Type"))
 	return entry, meta.Key, savedLoad
 }

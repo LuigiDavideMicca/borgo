@@ -70,11 +70,15 @@ Two smaller versions of the same idea:
 
 ## What the browser is asked to download
 
-**Loader and action code never ships.** Pages are transpiled for the client build with the `loader`, `action`, `prerender` and `prerenderPaths` exports eliminated and unused imports trimmed. A page can import your database module at the top of the file and the browser receives none of it — not the call, not the import, not the transitive dependency. CI greps the built assets for a sentinel to keep that honest.
+**A server page sends the code of what moves, and nothing else.** On a page that exports `hydrate = false`, in an app with [Intarsio](intarsio.md), a component is sent only if its module begins with `"use client"`: the page, its layouts, the components that ask for data and the libraries they use stay on the server. The first client component brings React, about 66 kB in all [as it is sent](client-navigation.md#use-client-in-a-server-page), and each other one its own code alone. A page without any sends no script.
 
-**One chunk per page.** The client route manifest maps each pattern to a dynamic `import()`, and the build runs with splitting on, so the initial document carries the runtime, React and your layouts, and each page's code arrives when that page is first visited. Navigating fetches the chunk and the loader data in parallel. On the first load the document names its page's chunk, and the chunks the entry and that chunk import, in `<link rel="modulepreload">` tags in its head, from the chunk graph the build records: the browser fetches them beside the entry instead of one after another once each has run, which was three fetches in a row before hydration. A `hydrate = false` page names none, and a `hydrate = "visible"` page only the entry's, since its own chunk waits for the scroll.
+**Loader and action code never ships.** That holds for a page that hydrates whole too. Such pages are transpiled for the client build with the `loader`, `action`, `prerender` and `prerenderPaths` exports eliminated and unused imports trimmed. A page can import your database module at the top of the file and the browser receives none of it — not the call, not the import, not the transitive dependency. CI greps the built assets for a sentinel to keep that honest.
 
-**Pages can opt out of JavaScript entirely.** `export const hydrate = false` removes the page from the client manifest, and the render skips the props script and the client entry tag:
+**One chunk per page that hydrates.** The client route manifest maps each pattern to a dynamic `import()`, and the build runs with splitting on, so the initial document carries the runtime, React and your layouts, and each page's code arrives when that page is first visited. Navigating fetches the chunk and the loader data in parallel. The entry of a server page with client components is likewise its own. On the first load the document names its page's chunk, and the chunks the entry and that chunk import, in `<link rel="modulepreload">` tags in its head, from the chunk graph the build records: the browser fetches them beside the entry instead of one after another once each has run, which was three fetches in a row before hydration. A `hydrate = false` page names none, and a `hydrate = "visible"` page only the entry's, since its own chunk waits for the scroll.
+
+**What only some apps use is not in every bundle.** The slots of a layout and the navigations they intercept are code of the client runtime, and so is the list of other sites an `<Image>` may name. The build knows whether the app has them: for an app without a slot under any hydrated page it answers the runtime's question at build time (`__BORGO_SLOTS__`), the bundler folds every branch behind it, and none of that code is in the bundle; the entries it generates register the list of other sites only where `images.ts` has one, and nothing of the runtime images where it turns none on. The same goes for what a source may ask for: `resume` of a subscription, and `art` or `focus` of an `<Image>`. The build reads the app's sources for them, then the modules its bundle was made of, a package's included, and bundles again where it finds one; a page that was built without and is asked for it all the same throws and says so. And what a server or the build has already said in full - why a prop of `<Image>` or a line of `i18n.ts` is refused - a production page says by its first words, with its error code. A page of an app that uses nothing newer downloads no more of borgo than it did under 1.7.0, and a test holds it to that: `packages/borgo/test/client-bundle.test.ts` bundles the two generated entries, looks by name for what must not be in them, and compares the weight of borgo's own code with `client-bundle.budget.json`, which records it and the weight at 1.7.0. What an app imports from `borgo-framework` is in neither entry, so `page-weight.test.ts` builds an app and weighs four of its pages, every file, against what they weighed under 1.7.0. A change that every page pays for is a number that moves in a diff.
+
+**A page with nothing live in it sends no JavaScript at all.** `export const hydrate = false` leaves the page out of the client manifest, and the render skips the props script and the client entry tag:
 
 ```tsx
 export const hydrate = false;
@@ -89,9 +93,9 @@ export default function About() {
 }
 ```
 
-That page ships HTML and CSS. The props are not serialized at all — not sent and not built — and the client entry is not referenced, so the browser never requests it. If such a page contains an `<Island>`, it gets a second, smaller entry that hydrates only the island markers. `export const hydrate = "visible"` keeps the full page bundle but defers the hydration work until the page scrolls into view. [Client navigation and hydration](client-navigation.md#partial-hydration) covers the three modes.
+That page ships HTML and CSS. The props are not serialized at all — not sent and not built — and the client entry is not referenced, so the browser never requests it. If such a page contains an `<Island>`, it gets a second, smaller entry for the island markers alone, 1.5 kB; React comes [when an island wants it](client-navigation.md#islands), and on a page whose islands are all `client="visible"` not before one is near. The same goes for a [server page](client-navigation.md#react-only-when-a-component-is-near) whose `"use client"` components all say `export const hydrate = "visible"`: on a page with one button far below the fold, 1.8 kB of script instead of about 66 (Brotli) until the visitor comes near. In a page's own file `export const hydrate = "visible"` keeps the full page bundle but defers the hydration work until the page scrolls into view. [Client navigation and hydration](client-navigation.md#partial-hydration) covers the three modes.
 
-**Navigation transfers props, not documents.** A client-side navigation asks the same URL with `?__borgo=props` and gets the loader's return value as JSON — no shell, no markup, no re-render of anything the browser already has. The response is `private, no-store`, because it carries session-shaped data.
+**Navigation transfers data, not documents.** Between server pages it does so [when the app asks for it](client-navigation.md#going-between-server-pages-without-a-document): the values of the next page, and none of its code. Without that a link loads a document. Between pages that hydrate whole, a client-side navigation asks the same URL with `?__borgo=props` and gets the loader's return value as JSON — no shell, no markup, no re-render of anything the browser already has. The response is `private, no-store`, because it carries session-shaped data.
 
 **Prefetching is budgeted.** Links scrolled into view get their route chunk prefetched — the chunk only, because that is a static file and prefetching it costs the server nothing. Loader props are prefetched on a *settled* hover (a short intent delay, so a pointer crossing a long list does not fire one loader per anchor it passes) and immediately on focus or touch, which are deliberate already. Prefetched props live in a small cache with a short TTL and a hard entry cap, and an entry that is evicted without being used has its response body cancelled — an abandoned prefetch would otherwise hold its socket open until the tab closed. A form submission clears the whole cache, because a mutation invalidates any loader data prefetched before it.
 
@@ -103,7 +107,7 @@ That page ships HTML and CSS. The props are not serialized at all — not sent a
 
 **An SSE hub renders each frame once.** `Publish` encodes the event and its JSON payload into wire bytes a single time, then hands the same byte slice to every subscriber's channel. The cost of a broadcast is one encode plus one channel send per subscriber, not one encode per subscriber.
 
-The sends are non-blocking against a small per-subscriber buffer: a client too slow to keep up skips messages rather than blocking the publisher and, through it, every other subscriber. Each write arms a short deadline so one blackholed connection cannot pin its goroutine forever, and the connection's server-wide read and write deadlines are cleared when the stream opens, so a stream is not killed by a timeout meant for slow requests. An open stream costs its handler's goroutine and nothing more: the client leaving and the server shutting down end it through callbacks on the request's context and on the server, not through a goroutine of its own waiting on both.
+The sends are non-blocking against a small per-subscriber buffer: a client too slow to keep up skips messages rather than blocking the publisher and, through it, every other subscriber (a hub [that is kept](realtime.md#a-hub-that-can-be-resumed) has no such buffer: its streams read from the history, late if they must, and the publisher waits for none). Each write arms a short deadline so one blackholed connection cannot pin its goroutine forever, and the connection's server-wide read and write deadlines are cleared when the stream opens, so a stream is not killed by a timeout meant for slow requests. An open stream costs its handler's goroutine and nothing more: the client leaving and the server shutting down end it through callbacks on the request's context and on the server, not through a goroutine of its own waiting on both.
 
 **WebSocket topics are a relay, and the relay is dumb on purpose.** A publish serializes the message once and writes it to every socket on the topic from the process that holds them — since 0.30 the Go process, so `borgo.Push` is a call with no hop at all. There is no per-message business logic in the path — that belongs in Go routes, reachable over `/api/*`. A socket's writer takes everything queued for it at once and hands the kernel the frames together, up to 16 KiB or 256 frames a write, in the order they were queued: a burst of sixty-four events is a handful of system calls, not sixty-four. The bound is small on purpose — a close decided while the writer is busy goes out after at most one such write, and a peer that stops reading fails the write deadline over at most that much. A topic busy enough for those writes to be the server's whole work can have its events [sent a few at a time](realtime.md#a-busy-topic).
 
@@ -111,7 +115,7 @@ The sends are non-blocking against a small per-subscriber buffer: a client too s
 
 ## The Go side
 
-The `borgo` package imports nothing outside the Go standard library. The `golang.org/x/tools` requirement in `go.mod` belongs to `borgogen`, which is a build-time tool and never links into your API binary; what you deploy is `net/http` plus your code. There is no router library, no ORM you did not choose, no dependency injection container resolving graphs at startup.
+The `borgo` package imports nothing outside the Go standard library but `golang.org/x/image`, for pictures. The `golang.org/x/tools` requirement in `go.mod` belongs to `borgogen`, which is a build-time tool and never links into your API binary; what you deploy is `net/http` plus your code. There is no router library, no ORM you did not choose, no dependency injection container resolving graphs at startup.
 
 `borgo.Serve` mounts a plain `http.ServeMux` with method patterns — the standard library's own matcher, which is a trie, so the Go half of the routing is not the linear scan the page side is. Around it sit borgo's own wrappers and the middleware the app registered — the request's id and the counters, the security headers, the deadlines, the in-flight cap, the body limit — and, nearest the handlers, gzip and a panic recovery that answers `500` only while the response is still uncommitted, so a handler that panicked halfway through a streamed body is logged rather than having garbage appended to it.
 
@@ -146,6 +150,60 @@ A page that exports `revalidate` opts its rendered HTML into a shared cache — 
 **Warm restarts.** Copies persist under `.borgo/cache/html` (`BORGO_CACHE_DIR` moves it), each with the id of the build that rendered it. A restart on the same build boots with its cache warm and serves without rendering; a new build sweeps every old copy at boot, the same story hashed asset names tell. The write is fire-and-forget behind the response — a disk that stops taking writes costs the persistence, never the request.
 
 **The honest limits.** The cache is per instance: two borgo processes behind a load balancer each hold their own copies, and `borgo.Revalidate` drops the pages in *this* one — for multiple instances you need to reach each, or accept the clock as the bound. The cache is bounded at 512 entries (the key includes the query string, so an attacker varying queries meets LRU eviction, not unbounded growth). And it is still your server doing the serving — a CDN edge in front of a cacheable page is faster than any of this; what ISR buys is dynamic data with render-once economics, no edge required. With `BORGO_CDN=1` the same copies tell a CDN it may keep them, under `s-maxage` and the page's tags, and `borgo.Revalidate` reaches the CDN as a purge: [behind a CDN](cdn.md) has the setup and the table of what every kind of response says to a cache.
+
+## The dev loop
+
+New in 2.0, `borgo dev` says what it spent. Once the app answers it prints the time from the command, with its steps, and every save ends in a line of the same shape:
+
+```text
+ready in 9.8s (codegen 410ms, go build 7.9s, api start 520ms, bundle 610ms, render start 380ms)
+pages/about.tsx changed, rebuilding app
+app rebuilt in 720ms (bundle 410ms, render restart 310ms)
+api/ping.go changed, rebuilding api
+api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)
+```
+
+The figures above show the shape and are not a measurement. The steps are the ones the session runs: `codegen` is borgogen and the Go env package, `go build` the compiler and the linker, `api start` or `api restart` the old process stopped and the new one answering, `bundle` the render service's build of the pages, `render start` or `render restart` the rest of its boot, `css` a stylesheet compiled in place. A Go save whose binary comes out the same restarts nothing and says `api checked in`.
+
+`bench/dev-loop.ts` measures the same loop from outside, with nothing read from what borgo prints: the clock starts when `borgo dev` is spawned, or when a file is written, and stops at the first response that shows it.
+
+```bash
+bun bench/dev-loop.ts                 # examples/tasks, 5 runs of each
+bun bench/dev-loop.ts --runs 9 --json
+```
+
+| what | how it is measured |
+| --- | --- |
+| time to ready | `borgo dev` spawned to the first `200` of a page; Go build cache and `node_modules` warm, one session thrown away first |
+| page edit | `pages/about.tsx` written to a `GET /about` that carries the edit |
+| Go edit | `api/ping.go` written to a `GET /api/ping` that carries the edit |
+
+**A save of a page or of a layout, to the screen.** A 2.0 session keeps what a save could not have changed - the answers of the config modules, the built content, the compiled Sass - and draws a layout in place, where 1.x loaded the page again. Measured in a browser on `examples/tasks`, from the write of the file to the edit on screen, seven saves of each in a run, two runs of each side taken in turns:
+
+| | page edit, median (range) | layout edit, median (range) | what was typed in the page |
+| --- | --- | --- | --- |
+| before | 2487 ms (2288-2928), 2344 ms (1696-9768) | 2516 ms (2004-3189), 5163 ms (2207-11460) | lost by a layout edit, 14 of 14 |
+| 2.0, nothing kept between two saves | 1229 ms (1190-1378), 1418 ms (1225-2498) | 1221 ms (1191-1269), 1288 ms (1186-2573) | kept, 14 of 14 |
+| 2.0 | 728 ms (709-922), 823 ms (757-1666) | 716 ms (708-907), 779 ms (701-1729) | kept, 14 of 14 |
+
+The machine is the laptop below, and other work was running on it all along, so the milliseconds are not a baseline and the second run of each side shows how far that moves them. The two rows of 2.0 were taken in turns, and say what keeping the answers is worth; the first row is of another hour and a heavier load, so its distance from them is not a measure of the gain. That the state is kept does not depend on any of it.
+
+**Not yet a baseline.** The one run made so far was on a laptop that was running other test suites and benchmarks at the same time - an 11th Gen Intel Core i7-1165G7, 8 threads, 32 GB, Windows 11 Pro, Bun 1.5.0, Go 1.27.5, `examples/tasks` - and its figures say more about that load than about borgo: time to ready 15.1, 15.7, 22.0, 46.8 and 54.9 s (median 22.0 s); a page edit 5.4, 6.1, 6.1, 10.3 and 15.0 s (median 6.1 s); a Go edit 55.8 and 89.0 s, two runs before the script's deadline stopped it. They are written here so that nobody takes them for the number: run the script on a machine at rest, and put its medians in this place.
+
+## Islands of another framework
+
+What [`adapters`](adapter-islands.md) cost, on a laptop other work was running on, two rounds of nine starts and 2,000 requests each: read the ratios.
+
+| what | before | after |
+| --- | --- | --- |
+| the browser's bundles of the example, an app without adapters (gzipped or not) | 32 files, 316 kB | the same code, 316 kB, the same to the byte |
+| the start of an app without adapters, until `/readyz` answers | 284 and 227 ms | 248 and 296 ms: noise |
+| a page of it, through the go front | 0.70 and 0.55 ms | 0.59 and 0.66 ms: noise |
+| the start of an app with Svelte, Vue and Solid | | 266 and 286 ms |
+| a page with one Svelte island | | 0.68 and 0.56 ms |
+| a page with eight islands of the three | | 0.93 and 0.78 ms |
+
+What the browser downloads, gzipped, once for a page however many islands it has: the loader, 2 kB, and the runtime of each framework the page draws - Solid 6.7 kB, Svelte 25 kB, Vue 28.5 kB. A `hydrate = false` page without a React island downloads no React, which is 69 kB.
 
 ## Unit costs measured on the 1.7 branch
 
@@ -219,6 +277,75 @@ New in 1.7, and one unless `BORGO_RENDER_PROCESSES` says otherwise. On the examp
 - **One supervisor.** A process that dies takes the app down with it, as the only one always did, and what restarts the app starts them all: an instance never goes on with fewer than it was given.
 - **The cost.** Each holds the module graph of the app and its own caches of cards and fonts, about 95 MB under load for the example. `borgo dev` stays at one.
 
+## The page renderer
+
+Since 2.0 `borgo start` can render pages with [borgo's own renderer](architecture.md#the-page-renderer), which is called Intarsio, and with `react-dom/server` only the pages it does not take. It is opt-in: [`borgo build --intarsio`, or one line of `package.json`](intarsio.md#turn-it-on), turns it on, and without it (or with `BORGO_SSR=react`) every page is `react-dom/server`'s, as in 1.x. That stays the default until what the renderer costs a boot and what it does to the slowest requests under load are settled on more than the one machine below. `BORGO_SSR_STATIC=1` adds the static-segment transform, which is not the default; the last paragraphs of this section say why with its numbers.
+
+What 2.0 costs and gains against 1.7, on the finished 2.0 and an idle laptop, 31 December 2026: one app written the 1.x way, built by 1.7.0 and by 2.0, the servers side by side and taking turns, 15 rounds of six seconds, the median with the lowest and the highest round in parentheses. A second server of 1.7 ran beside the first, and came out within 1% of its pages a second.
+
+| through the front | 1.7 | 2.0, `react-dom/server` | 2.0, Intarsio |
+|---|---|---|---|
+| `/page` (2.5 kB), 64 connections pushing: pages per second | 6,206 (6,000–6,296) | 5,945 (5,864–6,051) | 8,008 (7,870–8,255) |
+| median latency | 10.1 ms (10.0–10.5) | 10.3 ms (10.1–10.5) | 7.8 ms (7.4–7.9) |
+| 99th percentile | 13.5 ms (13.2–16.1) | 15.8 ms (15.4–16.4) | 11.6 ms (11.2–12.0) |
+| 99.9th percentile | 20.8 ms (20.0–22.2) | 18.0 ms (16.9–20.2) | 12.9 ms (12.4–16.3) |
+| `/page`, 3,114 a second offered, half of what 1.7 carries: median | 2.2 ms (2.1–2.3) | 2.3 ms (2.3–2.4) | 2.4 ms (2.3–2.4) |
+| 99th percentile | 6.9 ms (6.5–8.0) | 7.6 ms (7.0–8.5) | 5.8 ms (5.6–6.1) |
+| 99.9th percentile | 11.2 ms (8.0–25.1) | 10.5 ms (8.6–28.5) | 8.7 ms (7.0–16.5) |
+| a page with one api call and nothing else, 8 connections: pages per second | 7,881 (7,669–9,410) | 6,920 (6,602–7,924) | 7,631 (7,412–8,793) |
+| 99th percentile | 2.7 ms (2.4–2.8) | 3.5 ms (3.3–3.7) | 2.7 ms (2.4–2.8) |
+
+- **With Intarsio 2.0 serves 29% more normal pages a second than 1.7**, and the slowest visitors wait less.
+- **Without it, 2.0 is slower than 1.7**: about 4% on a normal page, and 13% on a page with almost nothing in it. That is 7 to 26 millionths of a second a page, the price of the checks 2.0 makes for each request (whose it is, how many a client address may have at once, what a visitor who left still has running). The more a page draws the less it weighs, and a page served from the cache never pays it.
+- **With Intarsio a page with almost nothing in it is about level**, 3% under.
+
+The renderers alone, before the release: when it was chosen, every row was measured three ways, with the transform as the third. All of it on one machine, with the load generator beside the server and other work running on it at the time: an 11th Gen Intel Core i7-1165G7 (4 cores, 8 threads), 32 GB, Windows 11 Pro, Bun 1.5.0, React 19.3.1, oha 1.15.0. The page is the bench app's `/page` (`bench/apps/borgo`, a 2.4 kB document: a nav, twenty rows, one hydrated component); the three servers run side by side from one build and take turns, round by round. A figure is the median of 27 rounds — three sessions of nine — with the lowest and the highest round in parentheses. Read the ranges before the medians: on a machine that is doing other things, one round in ten is an outlier for all three, and all of them are slower than on the idle one above.
+
+| `/page`, through the front | `BORGO_SSR=react` (the default) | `BORGO_SSR=borgo` | with `BORGO_SSR_STATIC=1` |
+|---|---|---|---|
+| 64 connections pushing: requests per second | 2,856 (1,732–3,255) | 4,748 (2,103–5,314) | 4,988 (2,334–5,515) |
+| median latency | 20.5 ms (19.2–32.2) | 12.0 ms (11.2–19.4) | 11.5 ms (10.8–16.8) |
+| 99th percentile | 49.8 ms (36.5–165) | 37.0 ms (23.9–190) | 34.2 ms (23.3–220) |
+| 99.9th percentile | 67.8 ms (42.9–573) | 65.1 ms (29.6–291) | 51.5 ms (30.2–318) |
+| half of what `react-dom/server` carries (1,239 to 1,489 requests per second offered): median | 2.9 ms (2.5–773) | 2.6 ms (2.4–1,244) | 2.5 ms (2.2–34.9) |
+| 99th percentile | 16.7 ms (6.8–1,213) | 13.1 ms (5.4–1,993) | 11.8 ms (5.7–652) |
+| 99.9th percentile | 26.0 ms (11.2–1,246) | 26.1 ms (7.8–2,021) | 24.2 ms (8.2–680) |
+| four fifths of it (1,982 to 2,382 offered): median | 3.4 ms (2.5–27.3) | 2.9 ms (2.0–102) | 2.8 ms (1.9–8.7) |
+| 99th percentile | 22.1 ms (12.6–453) | 17.6 ms (7.4–887) | 16.4 ms (5.7–176) |
+| 99.9th percentile | 31.1 ms (15.6–472) | 30.8 ms (10.1–914) | 28.4 ms (8.4–193) |
+| all of it (2,477 to 2,977 offered): requests per second served | 2,776 (1,826–2,976) | 2,935 (2,466–2,975) | 2,940 (2,421–2,976) |
+| median | 10.5 ms (1.6–923) | 3.0 ms (2.4–87.7) | 3.0 ms (2.4–118) |
+| 99th percentile | 94.2 ms (17.0–1,549) | 17.0 ms (9.3–264) | 15.2 ms (8.2–538) |
+| 99.9th percentile | 104 ms (21.9–1,565) | 26.4 ms (11.7–283) | 28.7 ms (11.3–561) |
+| garbage collections while serving 95,000 pages at 2,000 a second | 782 | 577 | 557 |
+| time stopped in them, in total | 5.1 s | 3.8 s | 3.0 s |
+| from `borgo start` to the first page, three sessions | 239, 378, 374 ms | 227, 332, 368 ms | 273, 365, 412 ms |
+| memory of the process tree after 200 pages | 81.0 MB (80.1–82.7) | 78.9 MB (78.2–80.7) | 79.7 MB (78.5–80.3) |
+
+The fixed loads are offered whether or not the last request has come back, and the latencies are counted from the moment a request was due, so a server that falls behind shows it. What the table says:
+
+- **On a busy machine one render thread serves two thirds more pages** (on the idle one above, a third more), and the median page is back in 12 ms where it took 20 with 64 connections waiting.
+- **At every load `react-dom/server` can carry, the tail is at or under its own — and at half load that is as far as these numbers go.** In the table the 99th percentile is lower in each of the four rows, by a quarter at low load and by a factor of five where `react-dom/server` is at its limit and this renderer is not yet; the 99.9th is lower in three and level in one (26.1 ms against 26.0, at half load). Because half load is where the two are closest, it was measured twice more, the default against `BORGO_SSR=react` alone, with rounds of eight seconds, while the machine was busier still (its 99th percentiles were five to ten times the table's, for both). Over all five sessions, 45 rounds a cell, `react-dom/server` → the default:
+
+  | offered | median | 99th | 99.9th | rounds in which the renderer's 99th was the lower |
+  |---|---|---|---|---|
+  | half | 3.4 → 2.7 ms | 40.3 → 24.9 ms | 58.5 → 47.2 ms | 28 of 45 |
+  | four fifths | 4.0 → 3.0 ms | 51.3 → 33.1 ms | 76.8 → 55.3 ms | 31 of 45 |
+  | all | 139.5 → 3.3 ms | 247.5 → 41.0 ms | 256.7 → 56.8 ms | 40 of 45 |
+
+  Every pooled cell is lower. Session by session the answer at half load is not one answer: the renderer's median 99th percentile was the lower one in two sessions of five and the higher in three (9.3 → 10.3 ms, 107.5 → 116.2, 222.3 → 333.2), with single rounds anywhere between 5 ms and 2.8 s for both. At that load neither renderer is short of processor, and the tail is this machine's other work; nothing in these numbers, or in the collector's log below, says the renderer adds to it, and nothing here can show that it takes from it. From four fifths up it is not close: lower in four sessions of five at four fifths, in all five at the limit.
+
+  Half load was measured again after the fixes of the security review (own-property tests on every prop loop, the renderer's element types known by identity, a second field read for a context without a provider), five more sessions of nine interleaved rounds, 8-second windows at 1,450 requests a second, on the same machine with more of its other work running — `react-dom/server`'s median at that load was 11 ms where it had been 3. The default's median 99th percentile was the lower one in **all five** sessions (104.8 → 82.2 ms, 349.3 → 50.0, 133.0 → 84.4, 170.9 → 80.2, 375.5 → 154.6), and in 34 of the 45 rounds (6, 8, 7, 6 and 7 of nine; a sign test of "no difference" gives 0.0004); pooled, 241.4 ms (31.0–4,170) against 84.4 (28.6–3,634). The 99.9th: lower in all five sessions and in 32 of 45 rounds (0.003), pooled 282.7 (43.0–4,204) against 122.2 (43.6–3,822). The median: 11.3 ms against 3.3, lower in 38 of 45. No request failed in either column. These sessions say more than the five before them because the machine was busier, not quieter: with less processor to spare, the renderer that needs less of it queues less. They do not show what the tail is on an idle machine, where the earlier sessions put the two within each other's ranges.
+- **The collector has less to do.** A string per page instead of a tree of small objects: a quarter fewer collections, a quarter less time stopped. The longest single pauses (around 90 to 110 ms, in all three columns, in the same windows) are other processes taking the cores while a collection held the world.
+- **A boot costs nothing.** The renderer is not loaded when the server starts. The first page, and those that arrive in the next few milliseconds, are rendered by `react-dom/server` — the same bytes — while the renderer loads behind them and checks itself against it: 13, 18 and 18 ms in the three sessions (single boots from 10 to 28), in steps that let requests through; it was ready 240, 354 and 381 ms after the start. The boot figures are three sessions of nine starts each, as noisy as the rest; the default was the fastest of the three columns in every session.
+- **Memory** is lower, by about a megabyte. The render service after 200 pages, three sessions of nine boots each: 64.5 MB (64.0–67.5), 64.9 (64.6–67.3) and 64.6 (64.2–66.5) with `react-dom/server`; 63.6 (63.3–65.9), 63.8 (63.3–65.8) and 63.4 (63.1–65.6) with the default. Where it comes from, in one process that renders 200 pages of a 40-row table and then collects (nine pairs): with the renderer loaded the heap holds about 1,900 more objects (14,483 against 12,582: its functions and their strings — `engine.js` is 96 kB of source, the rest of `ssr-string` 34 kB) and is no larger (2.32 MB live against 2.42), and the process grew by 11.3 MB (9.1–12.8) while rendering where `react-dom/server`'s grew by 26.0 (22.8–28.4), because a page is one string and not a tree of small objects. Its tables are bounded: attribute names, style names, tag names and the prop names of server pages stop growing at 4,096 entries each, and the refusals are one entry per route that was handed back; a request's `cache()` store is let go when the request ends. In those three sessions the first page after `borgo start` came after 368, 369 and 382 ms with `react-dom/server` and 386, 357 and 408 with the default, single boots from 302 to 696: no difference these numbers can show.
+
+`borgo build` does not know about any of it: the client bundles of the example app are the same bytes as on the commit before the renderer arrived.
+
+Without the front and the document around it, `packages/borgo/test/bench/renderer.bench.ts` renders six small pages of the example (98 to 464 bytes, the ones that take no props) in one process: 5.8 to 10.2 times `react-dom/server`'s renders per second (medians of nine interleaved rounds; `/hydration`, 464 bytes: 26,516 a second (14,219–31,183) against 154,646 (91,966–163,843)), and 11.4 to 29.4 times with the transform. Pages that small flatter a renderer; a request is mostly not the render, which is why the table above says 1.7 and not 8.
+
+**Why the transform is not the default.** It is the faster column in most rows above, and it is the slower one in the row that decided: the boot. The transform replaces the source of the app's modules as the render process loads them, and Bun offers one way to do that, a loader plugin, which every `.tsx` and `.jsx` of the app then goes through. Loading the example's 35 pages in a process of their own, nine runs each: 65 ms (52–93) as Bun loads them by itself; 85 ms (60–159) through the plugin with the files unchanged; 120 ms (63–235) through the plugin from the transform's cache, the modules being larger for carrying both forms of their markup; plus 8 to 10 ms to install it. What can be removed has been — the parser is never loaded by a boot, since `borgo build` leaves the transform's results in `.borgo/ssr-segments.json` and a file missing from it is loaded as written and transformed afterwards — and what is left is the plugin itself. So it is a switch: for an app that restarts rarely and renders much, `BORGO_SSR_STATIC=1` at build and at start buys the third column for some tens of milliseconds of boot.
+
 ## What borgo does not optimize
 
 The list below is where borgo will lose, and to whom.
@@ -227,22 +354,24 @@ The list below is where borgo will lose, and to whom.
 
 **Images of the app only, and fonts as given.** The build makes the sizes of the images of `images/`, and of nothing else. A picture of `public/`, of `images/` or of the store named at run time is resized by [`/_image`](images.md#a-picture-named-at-run-time) when it is first asked for, once runtime images are on - made once, at a width of the list, and kept; one from another host is served as it is. The ladder of widths and the qualities are the same for every image. [Fonts](fonts.md) are served as the files you give it: a `.ttf` is not converted to `.woff2` and nothing is cut into subsets.
 
-**The page route table is a linear scan.** The render service walks the route array splitting path segments until something matches. The Go front, which asks the same table whether a path is a page, under which pattern it is counted and whether it may be cached, reads it once per request from a compiled copy — every pattern split when the table arrives, patterns grouped by their number of segments — but within one depth it is still a walk in the table's order. Perfectly fine at the scale a `pages/` directory reaches; a framework with a compiled radix trie wins on an app with a thousand routes.
+**The page route table is compiled, and is not a trie.** The render service finds a page without a param in a map and tries the others by depth and first segment ([architecture](architecture.md#honest-limits) has the figures). The Go front, which asks the same table whether a path is a page, under which pattern it is counted and whether it may be cached, reads it once per request from a compiled copy — every pattern split when the table arrives, patterns grouped by their number of segments — but within one depth it is still a walk in the table's order. Perfectly fine at the scale a `pages/` directory reaches; a framework with a compiled radix trie wins on an app with a thousand routes.
 
 **Streamed documents are gzipped through a pooled stream.** Both halves pool: Go its writers, and the render service a small pool of zlib streams reused across documents (a fresh stream's native init and teardown showed plainly in the profile of the bench ssr page before the pool). A finished document flushes its gzip trailer without ending the transform, resets the native stream, and parks it — capped at 32 streams, ~26MB at the ceiling, reached only after a burst of that many concurrent compressed documents; a stream any failure touched dies instead of parking.
 
-**The API hop is a real HTTP round trip.** Every loader call serializes JSON in Go, crosses loopback, and parses it in Bun. A monolith calls a function. Six sequential API calls in one loader cost six round trips — use `Promise.all` — and no amount of framework tuning removes the boundary, because the boundary is the design.
+**The API hop is a real HTTP round trip.** Every call of a server component or a loader serializes JSON in Go, crosses loopback, and parses it in Bun. A monolith calls a function. Six sequential API calls on one page cost six round trips — use `Promise.all`, and [`cache()`](pages-and-routing.md#asking-once-per-request) for a question two components ask — and no amount of framework tuning removes the boundary, because the boundary is the design.
 
-**No component or fragment caching in SSR.** Every document renders the whole tree. There is no memoized subtree, no partial rendering, no equivalent of a server component cache.
+**No component caching in SSR, except in server pages.** Every document renders the whole tree: there is no memoized subtree and no partial rendering. Since 2.0 a [server page](client-navigation.md#server-pages) drawn by [Intarsio](intarsio.md) may hold components whose output is kept, with [`keep`](api-reference.md#borgo-frameworkkeep). What that saves is the data behind the component more than its drawing: a list of five rows costs about as much to look up as to draw. And a page that is kept whole but for a menu asks the render service for the menu alone: [live parts](kept-components.md).
 
-**Loader data is not streamed on client navigations.** One JSON payload, fetched in parallel with the route chunk. Streaming is applied to the initial SSR, where it matters most; a navigation waits for the whole loader result before rendering.
+**A page with a part that comes later is not drawn by Intarsio.** Where a `<Suspense>` of a server page is still waiting as the page is ready, [`react-dom/server` draws it](pages-and-routing.md#streaming-ssr): right, and at that renderer's speed.
 
-**Islands download with the entry.** Island components are registered eagerly, so `client="visible"` defers hydration work, not bytes. A page full of heavy islands ships them all.
+**Loader data is not streamed on client navigations between pages that hydrate.** One JSON payload, fetched in parallel with the route chunk. Streaming is applied to the initial SSR, where it matters most; a navigation waits for the whole loader result before rendering.
+
+**The islands of React are one download.** On a `hydrate = false` page it waits for the first island that is to live, and then brings the code of every island of the app. On a page React hydrates, island code is in the client entry.
 
 **Broadcast fan-out is a loop under a mutex.** The SSE hub holds one mutex while it offers the frame to every subscriber's channel. Correct and cheap for hundreds of connected clients; it is not a message bus, and at tens of thousands of subscribers you want one.
 
 **One render process per instance, unless asked for more.** [`BORGO_RENDER_PROCESSES`](deploy.md#more-than-one-core-for-the-pages) runs several behind the one front. With the default, every page of an instance is rendered on one JavaScript thread, so a page-heavy instance is bounded by one core while the Go front has the others. Past one machine, run more instances behind your reverse proxy, each on its own public port.
 
-**No HTTP/2, no TLS.** Both are the reverse proxy's job. That is a deliberate simplification and it means borgo alone, on port 3000, is not a complete edge.
+**HTTP/2 and TLS are opt-in, and not free.** Since 2.0 the front [serves both itself](deploy.md#tls-and-http2-at-the-front) when given a certificate; unset, they are the reverse proxy's job as before and nothing on the request path changed. Go's HTTP/2 serves fewer requests a second on one connection than HTTP/1.1 does on many, and no number on this page was measured over it.
 
 **Dev is not the thing to measure.** In development React is built unminified, precompression is skipped, the asset index is not built, every module carries react-refresh instrumentation, and the render service restarts on every code change. Benchmark `borgo start` against a `borgo build`, or you are measuring the dev loop.

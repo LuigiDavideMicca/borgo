@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/collide/lib"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/collide/lib"
 )
 
 type Status struct {

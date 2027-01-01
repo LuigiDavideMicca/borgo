@@ -1,6 +1,6 @@
 # Social cards
 
-What this covers: the image a link to a page shows where it is shared - a chat, a social network, a search result - drawn from JSX with the page's own props, rendered to a PNG by the app, and named in the page's head with `og:image` and `twitter:card`. One per page, per language and per address: each blog post its own, each in its own language. New in 1.3: the job of `opengraph-image.tsx` and `ImageResponse` from `next/og` in Next.js ([the move from it](recipes.md#social-cards-from-nextog)).
+What this covers: the image a link to a page shows where it is shared - a chat, a social network, a search result - drawn from JSX with the page's own props, rendered to a PNG by the app, and named in the page's head with `og:image` and `twitter:card`. One per page, per language and per address: each blog post its own, each in its own language. New in 1.3: the job of `opengraph-image.tsx` and `ImageResponse` from `next/og` in Next.js ([the move from it](recipe-next-og.md)).
 
 ## Installing the renderer
 
@@ -22,6 +22,9 @@ import { defineCard, notFound, type LoaderContext } from "borgo-framework";
 import type { Task } from "@/.borgo/api-types";
 import { sans } from "@/fonts";
 
+export const hydrate = false;
+
+// the card is drawn with the page's props: what it shows comes from here
 export async function loader({ params, api }: LoaderContext) {
   const { task } = await api("GET /api/tasks/{id}", { params: { id: String(params.id) } }).catch(() => ({ task: null }));
   return task ? { task } : notFound();
@@ -68,7 +71,7 @@ Every document of `/tasks/7` then carries, in its head:
 <meta name="twitter:image:alt" content="The task Write the docs">
 ```
 
-and `/og/tasks/7.png` is the card. `render` and `alt` are called with the page's props - what its loader returned, the card needing no fetch of its own - and with `{ params, lang, t, layouts }`, what a [`head` function](pages-and-routing.md#the-page-head) is handed, `params` added. `card` is taken out of the browser's bundle with `loader`, so what it imports ships nowhere.
+and `/og/tasks/7.png` is the card. `render` and `alt` are called with the page's props - what its loader returned, the card needing no fetch of its own; what a component asks for with `useApi()` is no prop, and a card does not see it - and with `{ params, lang, t, layouts }`, what a [`head` function](pages-and-routing.md#the-page-head) is handed, `params` added. `card` is taken out of the browser's bundle with `loader`, so what it imports ships nowhere.
 
 | Field | What it is | Default |
 | --- | --- | --- |
@@ -140,7 +143,7 @@ The go front caches a card as it caches a page: under the card's `revalidate` an
 
 ## Guards
 
-A page [`middleware.ts`](middleware-and-authorization.md) can reach has no card, and the boot says so once: a card is drawn and cached at `/og/...`, an address the guard does not cover, and serving it would show anyone what the page says. The same holds for `api/middleware.go`: a page path its `Matcher` covers has no card, and an `api/middleware.go` with no `Matcher` borgo can read - which may guard every page - leaves no page with one. The failure direction is a document without a card, never a card past a guard.
+A page [`middleware.ts`](middleware-and-authorization.md) can reach has no card, and the boot says so once: a card is drawn and cached at `/og/...`, an address the guard does not cover, and serving it would show anyone what the page says. The same holds for `api/middleware.go`: a page path its `Matcher` covers has no card, and an `api/middleware.go` with no `Matcher` borgo can read - which may guard every page - leaves no page with one. The failure direction is a document without a card, never a card past a guard. The same holds, since 2.0, for a page behind [`export const guard`](middleware-and-authorization.md#guards-export-const-guard), its own or a layout's.
 
 ## Languages
 

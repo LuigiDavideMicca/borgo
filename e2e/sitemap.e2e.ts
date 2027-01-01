@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import http from "node:http";
 import { child, children, parseXml } from "../packages/borgo/test/xml-wellformed";
+import { hydrated } from "./page";
 
 // examples/tasks/sitemap.ts, robots.ts and feeds.ts, answered by the render
 // service through the go front of the production build
@@ -145,6 +146,7 @@ test("a client navigation to another language swaps the feeds of the head, and k
   await expect(feeds).toHaveCount(1);
   await expect(feeds).toHaveAttribute("href", "https://example.com/en/guide/feed.xml");
   await expect(feeds).toHaveAttribute("title", "The guide");
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { __kept: boolean }).__kept = true));
   await page.locator("a.switch").click();
   await expect(page).toHaveURL(/\/it$/);

@@ -13,10 +13,14 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Front mode: the go binary answers the public port itself. /api and /healthz
@@ -56,6 +60,15 @@ const (
 	// on its api calls, and the internal listener, once the boot key
 	// checked out, makes it the request's RemoteAddr
 	peerHeader = "X-Borgo-Peer"
+	// whose request it is to the limits of one client (ByClient): the render
+	// service counts by it what goes on when its visitor has left
+	clientHeader = "X-Borgo-Client"
+	// how many requests of that client this front has in flight at most: what
+	// the render service sees above it has left (visits.ts). Stated and not
+	// guessed there: the two may run with an environment of their own each
+	clientShareHeader = "X-Borgo-Client-Share"
+	// "1" from a front that serves TLS itself; a client's is deleted
+	frontTLSHeader = "X-Borgo-Front-Tls"
 	// the hmac keys the session with 32 bytes; the key that guards the
 	// listener carrying that session is held to the same floor
 	internalKeyMinLen = 32
@@ -81,6 +94,19 @@ const (
 // and a key is what turns them from an api into a cable between two
 // processes that recognise each other.
 func internalKey() (string, error) {
+	// the operator's, from a secret file, where the two halves are two
+	// containers and no supervisor mints one for both (link.go)
+	if file := os.Getenv("BORGO_INTERNAL_KEY_FILE"); file != "" {
+		// the file is the link's, and only the link's. Its mode is not
+		// asked about - a secret mount is 0444 by default in a container
+		// that holds one user - so it is not read where the halves talk on
+		// loopback and the machine may hold other users: there the
+		// supervisor mints a key per boot, and no file is needed
+		if strings.TrimSpace(os.Getenv("BORGO_LINK_DIR")) == "" {
+			return "", fmt.Errorf("borgo: BORGO_INTERNAL_KEY_FILE: %s: a key in a file is for two halves joined by BORGO_LINK_DIR, which is not set. With both halves under one borgo start the key is minted at every boot: unset the variable [BORGO_E3124]", file)
+		}
+		return keyFromFile(file)
+	}
 	key := os.Getenv("BORGO_INTERNAL_KEY")
 	if len(key) < internalKeyMinLen {
 		return "", fmt.Errorf("borgo: BORGO_INTERNAL_KEY must be set to at least %d bytes in front mode: the supervisor mints one per boot (openssl rand -base64 48 by hand)", internalKeyMinLen)
@@ -95,6 +121,21 @@ func internalKey() (string, error) {
 // it would be silently joined onto every forwarded request.
 func renderURL() (*url.URL, error) {
 	v := os.Getenv("BORGO_RENDER_URL")
+	// BORGO_LINK_DIR alone makes the binary a front too: the render service
+	// is on the directory's socket, and a front in a container of its own
+	// is told nothing else
+	link, err := linkFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	if link != nil {
+		if v != "" && !strings.HasPrefix(v, "unix:") {
+			return nil, fmt.Errorf("borgo: BORGO_RENDER_URL=%q beside BORGO_LINK_DIR: the directory says the render service is on %s, and the two cannot both be where it is. Unset one [BORGO_E3120]", renderValueShown(v), link.socket(linkRenderSocket))
+		}
+		if v == "" {
+			return unixRenderURL(link.socket(linkRenderSocket)), nil
+		}
+	}
 	if v == "" {
 		return nil, nil
 	}
@@ -105,13 +146,83 @@ func renderURL() (*url.URL, error) {
 	return all[0], nil
 }
 
+// renderValueShown is a value of BORGO_RENDER_URL as a refusal may print
+// it: where it points, and nothing that may be a secret. The error goes to
+// the journal, and the value is refused often because of the credentials
+// in it. A clean URL keeps its scheme and its host; the user, the
+// password, the path, the query and the fragment are never printed. Of anything else
+// - the scheme forgotten, one slash, a space - only the scheme, if one is
+// written, and what reads as a host and a port after the last @.
+var (
+	renderScheme   = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*):/+`)
+	renderHostPort = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?`)
+)
+
+func renderValueShown(v string) string {
+	// nothing that moves a terminal's cursor or reorders its text
+	v = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, v))
+	// in any case: the reader takes the lower-case one alone, and a value
+	// it refuses is printed by the same rule
+	if len(v) >= len("unix:") && strings.EqualFold(v[:len("unix:")], "unix:") {
+		path, _, _ := strings.Cut(v[len("unix:"):], "?")
+		path, _, _ = strings.Cut(path, "#")
+		// a socket has no user: whatever stands before an @ is not the path
+		if i := strings.LastIndex(path, "@"); i >= 0 {
+			path = path[i+1:]
+		}
+		return "unix:" + path
+	}
+	// the secret ends at the last @, whatever is in it. A slash, a question
+	// mark or a hash before that @ is either part of the secret or the end
+	// of the host, with the @ in the path or the query: what follows the @
+	// is then the host or the rest of a secret, and it is not printed
+	if i := strings.LastIndex(v, "@"); i >= 0 {
+		scheme, before := "", v[:i]
+		if m := renderScheme.FindStringSubmatch(before); m != nil {
+			scheme, before = m[1]+"://", before[len(m[0]):]
+		}
+		if strings.ContainsAny(strings.TrimLeft(before, "/"), "/?#") {
+			return scheme + "(not shown)"
+		}
+		v = scheme + v[i+1:]
+	}
+	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.Host != "" && u.Opaque == "" {
+		// no path: a render service is a host and a port, and a path
+		// somebody wrote may be a token
+		return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+	}
+	scheme := ""
+	if m := renderScheme.FindStringSubmatch(v); m != nil {
+		scheme, v = m[1]+"://", v[len(m[0]):]
+	}
+	v = strings.TrimLeft(v, "/")
+	if i := strings.IndexAny(v, "/?#"); i >= 0 {
+		v = v[:i]
+	}
+	if i := strings.LastIndex(v, "@"); i >= 0 {
+		v = v[i+1:]
+	}
+	if host := renderHostPort.FindString(v); host != "" {
+		return scheme + host
+	}
+	return scheme + "(not shown)"
+}
+
 func oneRenderURL(v string) (*url.URL, error) {
+	if strings.HasPrefix(v, "unix:") {
+		return renderSocketURL(v)
+	}
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid url %q (want http://host:port)", v)
+		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid url %q (want http://host:port)", renderValueShown(v))
 	}
 	if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: %q must name a host only, no path, query or credentials", v)
+		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: %q must name a host only, no path, query or credentials", renderValueShown(v))
 	}
 	u.Path = ""
 	return u, nil
@@ -260,6 +371,10 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		// said, and nobody's to read: a handler that hands its headers on would
+		// hand on the key of this listener
+		r.Header.Del(internalKeyHeader)
+		r = withBuildOfCall(r)
 		// believed only past the key: the render service is restating what
 		// the front saw, and nobody without the key gets this far
 		if peer := r.Header.Get(peerHeader); peer != "" {
@@ -282,7 +397,7 @@ func limitBody(maxBody int64, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil && r.Body != http.NoBody {
+		if hasBody(r) {
 			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		}
 		next.ServeHTTP(w, r)
@@ -293,6 +408,10 @@ func limitBody(maxBody int64, next http.Handler) http.Handler {
 // environment once by serveFront and handed in whole so tests can build the
 // same handler without an environment.
 type frontOptions struct {
+	// the public port answers https itself (tls.go): said to the render
+	// service on every request, which in another container cannot read it
+	// off its own environment and must put Secure on the cookie it mints
+	servesTLS bool
 	// the double-submit check bun ran before proxying /api
 	csrf bool
 	// headers on every response this side writes; nil adds nothing
@@ -351,6 +470,9 @@ type frontOptions struct {
 	// BORGO_VITALS: the reports of visitors' browsers, answered on /_vitals;
 	// nil leaves the address to the pages
 	vitals *vitalsBook
+	// the build this handler serves, one of several in the life of a front
+	// that is reloaded (reload.go); nil in a test, and under borgo dev
+	served *servedBuild
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -362,6 +484,8 @@ type front struct {
 	gate *renderGate
 	// the places one client's unfinished bodies may hold: limits.go
 	sending *clientCap
+	// one client's share of the gate (renderShare)
+	renders *clientCap
 	// redirects.ts's hosts and trailing slash, as the build wrote them
 	site bootSite
 	api  http.Handler
@@ -371,8 +495,10 @@ type front struct {
 	assets   *assetIndex
 	isr      *isr
 	policies *policySource
-	proxy    *httputil.ReverseProxy
-	health   http.Handler
+	// whether the render service's build can talk to this one (bridge.go)
+	bridge *bridgeCheck
+	proxy  *httputil.ReverseProxy
+	health http.Handler
 	// /readyz: the status a load balancer reads, in ready.go
 	ready   http.Handler
 	metrics http.Handler
@@ -382,6 +508,8 @@ type front struct {
 	csrf   bool
 	// serveGuarded behind the app's middleware
 	guarded http.Handler
+	// the app's middleware in front of captureSubject (permissions.go)
+	whoIs http.Handler
 	// the proxies whose X-Forwarded-Proto is believed, for the cache key
 	trusted []*net.IPNet
 	// api/middleware.go, asked whether it stands in front of a page a cdn
@@ -426,17 +554,40 @@ func monitorPath(r *http.Request) string {
 // dropStatedNames deletes, from what a client sent, every name the two
 // processes state to each other: the peer, the country, the language and the
 // site, which a handler reads through borgo, and the key, the session, the
-// locals and the shared-render mark, which only the hop to the render
+// locals, the shared-render mark and the strict-render one, which only the hop to the render
 // service used to delete - so api/middleware.go and a handler in this
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader} {
+	for _, name := range [...]string{peerHeader, clientHeader, clientShareHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader, fillHeader, purgedHeader, liveHeader} {
 		r.Header.Del(name)
 	}
 }
 
+// refuseNoTarget answers 400 to a request that names no page and no handler:
+// CONNECT, which asks for a tunnel nothing here opens; a request-target of
+// "*", which only OPTIONS may carry (and net/http answers that one itself);
+// and PRI, the first line of the HTTP/2 preface, from a client that believes
+// a port that speaks HTTP/1.1 speaks h2c. They used to travel on as the path
+// "*" - to the render service, on the front. True when it answered.
+func refuseNoTarget(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodConnect && r.Method != "PRI" && r.RequestURI != "*" && r.URL.Path != "*" {
+		return false
+	}
+	// what follows a preface is frames, not a request: an HTTP/1.1
+	// connection ends here. Over HTTP/2 the stream is answered and the
+	// connection, which carries the client's other streams, stays
+	if r.ProtoMajor < 2 {
+		w.Header().Set("Connection", "close")
+	}
+	http.Error(w, "this request names no path: CONNECT and a request-target of * are not served", http.StatusBadRequest)
+	return true
+}
+
 func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if refuseNoTarget(w, r) {
+		return
+	}
 	// decided on the cleaned path: go leaves dot segments in URL.Path and the
 	// render service normalises them, so /x/../__borgo/routes would pass a
 	// prefix test here and land on the routes handler there (found by the
@@ -466,7 +617,22 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// answered here as an event stream. The orchestrator's pokes for it
 		// go to the internal listener and never through here
 		if f.dev && f.devCh != nil && cleaned == devChannelPath {
+			if !f.devOwnHost(r) {
+				http.Error(w, "borgo dev does not know this name: give it to the app as BORGO_ORIGIN, or open the page at localhost", http.StatusForbidden)
+				return
+			}
 			f.devCh.ServeHTTP(w, r)
+			return
+		}
+		// and, in dev only, the three addresses of the error overlay, which
+		// the render service answers: to this machine, asked by a loopback
+		// name, from one of the app's own pages or from no page
+		if f.dev && devToolPath(cleaned) && r.URL.Path == cleaned {
+			if !devToolCaller(r) {
+				http.Error(w, "the dev tools answer this machine only", http.StatusForbidden)
+				return
+			}
+			f.proxy.ServeHTTP(proxied(w, r), r)
 			return
 		}
 		http.NotFound(w, r)
@@ -499,6 +665,11 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.metrics.ServeHTTP(w, r)
 		return
 	}
+	// a proxy that asks whether to order a certificate: on a name of its own
+	// making, which is no tenant's
+	if serveTenantAsk(w, r, f.trusted) {
+		return
+	}
 	// hosts of redirects.ts: before anything reads the request, so a name the
 	// site moved away from is answered by this and nothing else
 	if f.serveHost(w, r, cleaned) {
@@ -508,6 +679,10 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// site answers under is answered here and goes no further
 	r, ok := f.serveSite(w, r)
 	if !ok {
+		return
+	}
+	// or whose it is, in an app with tenants, which has no sites.ts
+	if w, r, ok = serveTenant(w, r, f.trusted); !ok {
 		return
 	}
 	// the reports of the vitals script, the front's own like /metrics: no
@@ -525,6 +700,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case f.ws != nil && cleaned == "/ws":
 		setKind(r, kindWebSocket)
 	default:
+		r = f.navigates(r)
 		setKind(r, pageKind(r))
 	}
 	// one spelling per page, before anything routes, caches or counts on it.
@@ -534,6 +710,12 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// comes before the app's middleware, whose matcher must see one spelling
 	// /_image is never a page and has one spelling: its picture is in the query
 	if !inProcess(cleaned) && cleaned != imagePath {
+		// no address has a "#" in it: what follows one is the browser's own. One written on the wire is kept in the query
+		// here and cut off by the render service, so the two would read two addresses
+		if strings.Contains(r.URL.RawQuery, "#") {
+			http.Error(w, "a # in an address is refused: write %23", http.StatusBadRequest)
+			return
+		}
 		spelled, slash, status := f.pageSpelling(r, cleaned)
 		if redirectToSpelling(w, r, spelled, status) {
 			setKind(r, kindRedirect)
@@ -576,6 +758,9 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if !inProcess(cleaned) {
+		r = f.withPermissionPage(r, cleaned)
 	}
 	f.guarded.ServeHTTP(w, r)
 }
@@ -650,6 +835,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	apart := f.bridge != nil && f.bridge.apart()
 	// one reading of the route table and one match of the path for the
 	// request, where there were three of each: taken by routeOwns when it
 	// has to ask, and otherwise once the path is known not to be a file
@@ -701,6 +887,20 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if apart {
+		bridgeApart(w)
+		return
+	}
+	// the answer to a navigation, for whoever may ask for one (navigation.go):
+	// behind the app's middleware like the document, ahead of all that answers.
+	// (Asked again: the middleware may have written another address)
+	if r = f.navigates(r); asksNavigation(r) {
+		if refuseNavigation(w, r) {
+			return
+		}
+		answersAlone(w.Header())
+		sayWho(w.Header(), r)
+	}
 	// redirects.ts, read with the table just consulted: behind the app's
 	// middleware like every door, ahead of the cache and the render, so a
 	// moved address costs this answer and nothing more
@@ -749,10 +949,14 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				// decision whether BORGO_CDN is on or not
 				// nor a kept 404: it is the answer to this address for this
 				// visitor, and a cache further out keys on the address
-				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") && !kept404 {
+				// Nor a mirror, in an app with tenants: it keeps the pages of
+				// one site, and knows no tenant
+				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") && !kept404 && (fromMirror(r) == nil || !tenant.On()) && !staleTenant(tenant.From(r.Context())) {
 					reaches := purgeReaches
 					if fromMirror(r) != nil {
 						reaches = func(tagged bool) bool { return mirrorPurgeReaches(f.cdn, tagged) }
+					} else if tenant.On() {
+						reaches = tenantPurgeReaches
 					}
 					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), languageVariesOnCookie(r), f.assetOrigin, f.ownCSP, reaches))
 				}
@@ -765,6 +969,13 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	f.draw(w, r, nil)
+}
+
+// draw has the render service answer a page as its visitor asks for it: the
+// page, or the live parts of one that is kept (isr_live.go), which hold a place
+// of within beside the one of the gate
+func (f *front) draw(w http.ResponseWriter, r *http.Request, within *renderGate) {
 	// what the app's middleware forwarded, encoded before the hop: locals.go
 	r, ok := withEncodedLocals(w, r)
 	if !ok {
@@ -788,7 +999,29 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	// by its answer and not by its headers, which anybody can write - a plain
 	// GET with an Upgrade was a render outside the limit. An open websocket
 	// is not a render, so the place goes back with the 101 (ModifyResponse)
-	if !f.gate.enter(r.Context().Done()) {
+	// its client's share first, waited for as a place is: the client's own
+	// requests are what frees one
+	mine := func() {}
+	if f.renders != nil {
+		release, ok := f.renders.takeWithin(r, f.gate.wait)
+		if !ok {
+			if r.Context().Err() != nil {
+				w.WriteHeader(statusClientClosed)
+				return
+			}
+			rendersRefused.Add(1)
+			rendersBusy(w)
+			return
+		}
+		mine = release
+	}
+	// (after the share: a request that waits for its client's holds no place
+	// another client waits for)
+	if entered := within.enter(r.Context().Done()); !entered || !f.gate.enter(r.Context().Done()) {
+		if entered {
+			within.leave()
+		}
+		mine()
 		if r.Context().Err() != nil {
 			w.WriteHeader(statusClientClosed)
 			return
@@ -796,13 +1029,73 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		rendersBusy(w)
 		return
 	}
-	leave := sync.OnceFunc(f.gate.leave)
+	leave := sync.OnceFunc(func() {
+		f.gate.leave()
+		within.leave()
+		mine()
+	})
 	defer leave()
 	if r.Header.Get("Upgrade") != "" {
 		r = r.WithContext(context.WithValue(r.Context(), renderPlaceKey{}, leave))
 	}
-	f.proxy.ServeHTTP(w, r)
+	r, answered := openPage(r)
+	defer answered()
+	r, forTenant := openTenant(r)
+	defer forTenant()
+	f.proxy.ServeHTTP(proxied(w, r), r)
 	traceOf(r).hopDone()
+}
+
+// livePlaces is how many places of the gate the live parts of kept pages may
+// hold at once: three in four, and one at least. A page with a slow part holds
+// its place for as long as the part takes, and the rest of the site is drawn
+// in what is left. 0 without a gate
+func livePlaces(gate *renderGate) int {
+	if gate == nil {
+		return 0
+	}
+	return max(1, cap(gate.slots)*3/4)
+}
+
+// liveParts is draw for the live parts of a kept page, within their places.
+// With none free the page is shown with its fallbacks.
+//
+// A guard is asked as an uncached page is drawn: in a place of the gate and in
+// none of these, or the slow parts of one page would keep every guard from
+// being asked. Its parts want theirs once it has let the visitor in, and may
+// do without for as long as the page waits for them (liveInPlace): what is
+// ready by then never needed one
+func (f *front) liveParts(places *renderGate) func(http.ResponseWriter, *http.Request) {
+	if places == nil {
+		return func(w http.ResponseWriter, r *http.Request) { f.draw(w, r, nil) }
+	}
+	soon := &renderGate{slots: places.slots, wait: liveInPlace}
+	return func(w http.ResponseWriter, r *http.Request) {
+		a := liveAskOf(r)
+		if a == nil || !a.guarded {
+			f.draw(w, r, places)
+			return
+		}
+		ctx, stop := context.WithCancel(r.Context())
+		defer stop()
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.decided:
+			}
+			if a.verdict != liveLetIn {
+				return
+			}
+			if !soon.enter(ctx.Done()) {
+				stop()
+				return
+			}
+			<-ctx.Done()
+			soon.leave()
+		}()
+		f.draw(w, r.WithContext(ctx), nil)
+	}
 }
 
 // renderPlaceKey carries the way to give back the place of a request that
@@ -813,10 +1106,21 @@ type renderPlaceKey struct{}
 // already wrapped by Middleware; renderer is where everything else goes.
 func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key string, timeout time.Duration) http.Handler {
 	if opts.csrf {
-		api = csrfMiddleware(api)
+		api = csrfMiddleware(api, opts.dev)
 	}
 	api = guardRequests(limitBody(opts.maxBody, api))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// the render service on a socket, where BORGO_LINK_DIR put it: tcp as
+	// before for every other host
+	transport.DialContext = linkDial
+	// and never through a proxy of the environment, which a name that is no
+	// loopback address would otherwise be sent to
+	transport.Proxy = func(r *http.Request) (*url.URL, error) {
+		if linkSocketOf(r.URL.Host) != "" {
+			return nil, nil
+		}
+		return http.ProxyFromEnvironment(r)
+	}
 	// one host, many concurrent pages: the default of two idle connections
 	// per host would open a socket per request under any load
 	transport.MaxIdleConnsPerHost = 256
@@ -838,6 +1142,16 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	transport.DisableCompression = true
 	// one address for whoever asks, every process of the render service behind it
 	renders := newRenderPool(transport, renderer, opts.renderOthers)
+	// the routes written in TypeScript, on places and connections beside the
+	// pages' own (typescript.go)
+	if hasTypeScript() {
+		places := typeScriptPlaces(maxRenders(opts.maxRenders))
+		if gate != nil {
+			transport.MaxConnsPerHost += places
+		}
+		lane := newTypeScriptLane(renderer, key, renders, places, wait, timeout)
+		opts.served.whenServing(func() { typeScript.Store(lane) })
+	}
 
 	// the cache has its own conversations with the render service, on the
 	// same transport: the policy table once per boot, shared renders on demand
@@ -846,6 +1160,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	}, timeout)
 	// the policy table also names pages for the counters, cache or no cache
 	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
+	opts.served.whenServing(func() { frontPolicies.Store(policies) })
+	rc.bridge = bridgeCheckOf(policies)
+	rc.bridge.look = rc.look
+	opts.served.whenServing(rc.bridge.start)
+	opts.served.holds(policies, rc, transport)
 	// and it is told the boot stamp of every shared render too, not only of
 	// what the proxy carried: a render service restarted under a live front
 	// answers cached traffic without the proxy ever seeing a response
@@ -859,7 +1178,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		if every > 5*time.Second {
 			every = 5 * time.Second
 		}
-		go watchRenderDown(probe.reachability, opts.renderDownExit, every, nil, func(why string) {
+		go watchRenderDown(probe.reachability, opts.renderDownExit, every, opts.served.over(), func(why string) {
 			log.Print("borgo: " + why)
 			os.Exit(1)
 		})
@@ -881,6 +1200,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		}
 	}
 	renderDown := &renderOutage{log: sparseLog{every: time.Second}}
+	var f *front
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(renderer)
@@ -911,8 +1231,31 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			// the statement, not the mechanism
 			pr.Out.Header.Del(sessionHeader)
 			pr.Out.Header.Del(sharedRenderHeader)
+			// the name of this request, for a question it asks (permissions.go)
+			pr.Out.Header.Del(pageHeader)
+			if name := openPageName(pr.In); name != "" {
+				pr.Out.Header.Set(pageHeader, name)
+			}
 			pr.Out.Header.Set(internalKeyHeader, key)
 			pr.Out.Header.Set(peerHeader, pr.In.RemoteAddr)
+			pr.Out.Header.Set(clientHeader, ByClient(pr.In))
+			pr.Out.Header.Del(clientShareHeader)
+			if share := clientShare(gate); share != "" {
+				pr.Out.Header.Set(clientShareHeader, share)
+			}
+			pr.Out.Header.Del(frontTLSHeader)
+			if opts.servesTLS {
+				pr.Out.Header.Set(frontTLSHeader, "1")
+			}
+			// in dev, whether the caller is the developer: asked of the
+			// request as it arrived, before this hop wrote its own
+			// X-Forwarded-*. Never in production, and never a client's word
+			pr.Out.Header.Del(devCallerHeader)
+			if opts.dev && devToolCaller(pr.In) {
+				pr.Out.Header.Set(devCallerHeader, "1")
+			} else if opts.dev && !f.devOwnHost(pr.In) {
+				pr.Out.Header.Set(devCallerHeader, "0")
+			}
 			if country := Country(pr.In); country != "" {
 				pr.Out.Header.Set(countryHeader, country)
 			}
@@ -926,6 +1269,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if id := Site(pr.In); id != "" {
 				pr.Out.Header.Set(siteHeader, id)
 			}
+			stateTenant(pr.In.Context(), pr.Out.Header)
+			statePurged(pr.Out.Header)
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}
@@ -940,16 +1285,36 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if encoded := encodedLocals(pr.In); encoded != "" {
 				pr.Out.Header.Set(localsHeader, encoded)
 			}
+			if ask := liveAskOf(pr.In); ask != nil {
+				ask.put(pr.Out)
+			}
 		},
 		// the render service sets neither; if it ever did, the names stay
 		// between the two processes
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del(internalKeyHeader)
 			res.Header.Del(sessionHeader)
+			// a page that asked for a permission: said to the page cache,
+			// which reads its own renders, and held to here for this one
+			if _, asked := res.Header[privateRenderHeader]; asked {
+				delete(res.Header, privateRenderHeader)
+				keepPrivate(res.Header)
+				if res.Request != nil {
+					markAsked(res.Request.Context())
+				}
+			}
+			// from here on a question comes too late, unless they are private
+			if res.Request != nil && res.StatusCode != http.StatusSwitchingProtocols {
+				markOf(res.Request.Context()).settle(res.Request, res.Header)
+			}
 			res.Header.Del(localsHeader)
 			res.Header.Del(countryHeader)
 			res.Header.Del(languageHeader)
 			res.Header.Del(siteHeader)
+			res.Header.Del(tenantHeader)
+			if res.Request == nil || liveAskOf(res.Request) == nil {
+				res.Header.Del(liveHeader)
+			}
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with
@@ -1016,25 +1381,42 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		// and writes it in parts, which at 0 would sit in a buffer until it
 		// filled or ended
 		FlushInterval: -1,
-		ErrorHandler:  renderDown.unavailable,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// borgo dev starts the render service again at every save, and a
+			// page loaded in that moment would stay on a line of text: it asks
+			// again by itself, at the same address
+			if opts.dev && r.Method == http.MethodGet {
+				w.Header().Set("Refresh", "1")
+			}
+			renderDown.unavailable(w, r, err)
+		},
 	}
 	rc.gate = gate
-	f := &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	f = &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), renders: renderShare(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, bridge: rc.bridge, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:
 		// never the path, which may hold a token
 		f.vitals = vitalsHandler(opts.vitals, opts.trusted, func(r *http.Request, p string) (string, string) {
-			if route := policies.resolve(p); route.found {
+			if route := policies.resolveWritten(p); route.found {
 				return route.pattern, Site(r)
 			}
 			return "other", Site(r)
 		})
 	}
 	self = f
+	if opts.isr != nil {
+		opts.isr.parts, opts.isr.partsWait = f.liveParts(newRenderGate(livePlaces(gate), wait)), timeout
+		opts.isr.share = f.renders
+		policies.onTable = opts.isr.newTable
+	}
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withholdFromCrossSite(withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded)))
+	if permissions.Load() != nil {
+		// who a new request for a page would be, by the same chain
+		f.whoIs = withholdFromCrossSite(withAppMiddleware(opts.app, captureSubject))
+	}
 	if opts.app != nil && opts.images != nil {
 		if ri, ok := opts.images.(*runtimeImages); ok {
 			f.imageSource = ri.publicSource
@@ -1195,10 +1577,13 @@ func schemeOf(r *http.Request, believed bool) string {
 	if m := fromMirror(r); m != nil && m.proto != "" {
 		return m.proto
 	}
-	scheme := "http"
+	// a connection that is TLS here is https, and no header makes it
+	// anything else: a believed peer may say what the front cannot see, and
+	// the front sees this
 	if r.TLS != nil {
-		scheme = "https"
+		return "https"
 	}
+	scheme := "http"
 	if prior := r.Header.Get("X-Forwarded-Proto"); prior != "" && believed {
 		first, _, _ := strings.Cut(prior, ",")
 		if p := strings.ToLower(strings.TrimSpace(first)); p == "http" || p == "https" {

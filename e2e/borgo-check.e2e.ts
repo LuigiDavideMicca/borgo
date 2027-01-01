@@ -13,6 +13,7 @@ test("the example passes borgo check --browser --strict", async ({ baseURL }) =>
   const repo = process.cwd();
   const target = baseURL!.replace("localhost", "127.0.0.1");
   const done = spawnSync("bun", [join(repo, "packages", "borgo", "src", "cli.ts"), "check", target, "--browser", "--strict", "--json"], {
+    windowsHide: true,
     cwd: join(repo, "examples", "tasks"),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,

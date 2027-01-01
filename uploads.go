@@ -21,7 +21,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/LuigiDavideMicca/borgo/storage"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
 )
 
 // Uploads stores the files a form sent and serves them back. Decoding is
@@ -154,7 +155,7 @@ func (u *Uploads) SaveAs(ctx context.Context, key, name string, r io.Reader, max
 // under, written again if it is there; "" is a new random one, never
 // written over
 func (u *Uploads) save(ctx context.Context, src io.Reader, key, name string, size, max int64) (Stored, error) {
-	prefix, err := u.prefix()
+	ctx, prefix, err := u.place(ctx)
 	if err != nil {
 		return Stored{}, err
 	}
@@ -195,6 +196,18 @@ func (u *Uploads) save(ctx context.Context, src io.Reader, key, name string, siz
 		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
 	}
 	return stored, nil
+}
+
+// place is prefix with, before it, the folder of the tenant ctx is for: in an
+// app with tenants a key of one is no file of another's. The context it
+// returns tells the store that the folder is in the key already.
+func (u *Uploads) place(ctx context.Context) (context.Context, string, error) {
+	folder, err := tenant.Folder(ctx)
+	if err != nil {
+		return ctx, "", err
+	}
+	prefix, err := u.prefix()
+	return tenant.Placed(ctx), folder + prefix, err
 }
 
 // prefix is Prefix as the store's keys begin with it: "" or segments
@@ -311,7 +324,7 @@ func (u *Uploads) serve(w http.ResponseWriter, r *http.Request, s Stored, previe
 		http.NotFound(w, r)
 		return
 	}
-	prefix, err := u.prefix()
+	ctx, prefix, err := u.place(r.Context())
 	if err != nil {
 		log.Print(err)
 		http.Error(w, "the file store is not configured", http.StatusInternalServerError)
@@ -322,7 +335,7 @@ func (u *Uploads) serve(w http.ResponseWriter, r *http.Request, s Stored, previe
 		modTime time.Time
 	)
 	if u.Store != nil {
-		obj, err := u.Store.Open(r.Context(), prefix+s.Key)
+		obj, err := u.Store.Open(ctx, prefix+s.Key)
 		if errors.Is(err, storage.ErrNotFound) {
 			http.NotFound(w, r)
 			return
@@ -405,7 +418,7 @@ func (u *Uploads) SignedURL(ctx context.Context, s Stored, ttl time.Duration) (s
 	if !ok {
 		return "", storage.ErrUnsupported
 	}
-	prefix, err := u.prefix()
+	ctx, prefix, err := u.place(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -431,7 +444,7 @@ func (u *Uploads) Open(ctx context.Context, key string) (storage.Object, error) 
 	if !validUploadKey(key) {
 		return nil, storage.ErrNotFound
 	}
-	prefix, err := u.prefix()
+	ctx, prefix, err := u.place(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -444,16 +457,24 @@ func (u *Uploads) Open(ctx context.Context, key string) (storage.Object, error) 
 // Remove deletes the file; one already gone is not an error. The copies
 // SaveAs kept under the file's key and a suffix are the app's to remove,
 // each by its own key.
+//
+// In an app with tenants it is RemoveContext, which knows whose the file is.
 func (u *Uploads) Remove(key string) error {
+	return u.RemoveContext(context.Background(), key)
+}
+
+// RemoveContext is Remove with the request's context, which ends a delete in a
+// bucket when it ends.
+func (u *Uploads) RemoveContext(ctx context.Context, key string) error {
 	if !validUploadKey(key) {
 		return fmt.Errorf("borgo.Uploads: %q is not a key Save made", key)
 	}
-	prefix, err := u.prefix()
+	ctx, prefix, err := u.place(ctx)
 	if err != nil {
 		return err
 	}
 	if u.Store != nil {
-		return u.Store.Delete(context.Background(), prefix+key)
+		return u.Store.Delete(ctx, prefix+key)
 	}
 	if err := os.Remove(filepath.Join(u.dir(prefix), key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

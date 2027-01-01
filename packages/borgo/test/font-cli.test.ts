@@ -55,7 +55,7 @@ describe("parseFontArgv", () => {
     [["remove"], /needs a family/],
     [["search"], /needs a query/],
     [["list", "Inter"], /unexpected argument "Inter"/],
-    [["add", "Inter", "--weight", "400"], /unknown option "--weight"/],
+    [["add", "Inter", "--weight", "400"], /--weight says what the file of --url is.*--weights/],
     [["add", "Inter", "--weights"], /--weights needs a value/],
     [["add", "Inter", "--weights="], /--weights needs a value/],
     [["add", "Inter", "--weights", "400", "--weights", "700"], /given twice/],

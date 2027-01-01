@@ -15,10 +15,11 @@
   },
   "devDependencies": {
     "@babel/core": "^7.29.21",
-    "@babel/preset-typescript": "^7.27.0",
-    "babel-preset-solid": "^1.9.0",
+    "@babel/preset-typescript": "^7.29.17",
+    "babel-preset-solid": "^1.9.19",
+    "oxc-transform-react": "0.164.0",
     "solid-js": "^1.9.21",
-    "svelte": "^5.61.1",
+    "svelte": "^5.63.0",
     "vue": "^3.5.48"
   }
 }

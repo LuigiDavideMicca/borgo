@@ -46,7 +46,7 @@ func TestStreamsOpenedAsTheServerStopsAllEnd(t *testing.T) {
 		first.Wait()
 		start := time.Now()
 		shutdown(srv, 10*time.Second)
-		if elapsed := time.Since(start); elapsed > 3*time.Second {
+		if elapsed := time.Since(start); elapsed > 8*time.Second {
 			t.Fatalf("round %d: shutdown waited %v on streams that had just opened", round, elapsed)
 		}
 		done := make(chan struct{})

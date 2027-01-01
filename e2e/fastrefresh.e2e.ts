@@ -81,6 +81,7 @@ test.beforeAll(async () => {
   const { join: joinPath } = await import("node:path");
   const logFd = openSync(joinPath(tmpdir(), "borgo-devserver-e2e.log"), "a");
   server = spawn("bun", ["run", "dev"], {
+    windowsHide: true,
     cwd: appDir,
     shell: process.platform === "win32",
     stdio: ["ignore", logFd, logFd],
@@ -103,7 +104,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   if (server?.pid) {
     if (process.platform === "win32") {
-      spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+      spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     } else {
       server.kill("SIGINT");
     }
@@ -121,6 +122,7 @@ test.afterAll(async () => {
 });
 
 test("component edits fast-refresh and keep state", async ({ page }) => {
+  test.setTimeout(180_000);
   await page.goto(base + "/hydration");
   await page.evaluate(() => ((window as any).__stayed = true));
 
@@ -141,8 +143,11 @@ test("component edits fast-refresh and keep state", async ({ page }) => {
 });
 
 test("css edits hot-swap without a reload", async ({ page }) => {
+  test.setTimeout(180_000);
   await page.goto(base + "/hydration");
   await page.evaluate(() => ((window as any).__stayed = true));
+  // (an edit made before the channel is open is lost)
+  await page.waitForFunction(() => (window as any).__borgoDevConnected, undefined, { timeout: 30_000 });
 
   writeFileSync(cssFile, originals.get(cssFile)! + "\nh1 { letter-spacing: 3px; }\n");
   await expect
@@ -312,7 +317,8 @@ test("a go syntax error mid-edit keeps the previous api serving, a fix recovers"
   await expect.poll(pong, { timeout: 90_000 }).toBe("v1");
 });
 
-test("layout edits fall back to a full reload", async ({ page }) => {
+test("a layout edit is on screen without a page load", async ({ page }) => {
+  test.setTimeout(180_000);
   await page.goto(base + "/");
   await page.waitForFunction(() => (window as any).__borgoDevConnected, undefined, { timeout: 30_000 });
   await page.evaluate(() => ((window as any).__stayed = true));
@@ -326,14 +332,6 @@ test("layout edits fall back to a full reload", async ({ page }) => {
   );
 
   await expect(page.locator("footer")).toContainText("framework — edited", { timeout: 20_000 });
-  // the reload that carried the new footer may still be settling (or a
-  // deduped second reload lands late); evaluating mid-navigation destroys
-  // the execution context, so poll instead of asserting once
-  await expect
-    .poll(
-      () => page.evaluate(() => (window as any).__stayed).catch(() => "navigating"),
-      { timeout: 15_000 },
-    )
-    .toBeUndefined();
+  expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
   writeFileSync(layoutFile, originals.get(layoutFile)!);
 });

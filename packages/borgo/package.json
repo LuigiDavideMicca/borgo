@@ -1,6 +1,6 @@
 {
   "name": "borgo-framework",
-  "version": "1.7.0",
+  "version": "2.0.0",
   "description": "The self-hosted React framework: file-based React SSR on Bun, API routes in Go, typed end to end. Vercel DX, Go performance, no platform lock-in.",
   "type": "module",
   "sideEffects": false,
@@ -9,27 +9,49 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./adapter-islands": "./src/adapter-islands.ts",
+    "./adapters": "./src/adapters/index.ts",
+    "./adapters/solid": "./src/adapters/solid.ts",
+    "./adapters/svelte": "./src/adapters/svelte.ts",
+    "./adapters/vue": "./src/adapters/vue.ts",
+    "./boundary": "./src/boundary.ts",
+    "./cache": "./src/cache.ts",
+    "./client": "./src/client.ts",
     "./internal": "./src/internal.ts",
+    "./keep": "./src/keep.ts",
+    "./kept": "./src/kept.ts",
+    "./mutation": "./src/mutation.ts",
+    "./only-if-drawn": "./src/only-if-drawn.ts",
+    "./permissions": "./src/permissions.ts",
     "./refresh-runtime": "./src/refresh-runtime.ts",
     "./router": "./src/router.ts",
+    "./rules": "./src/rules.ts",
+    "./tailwind": "./src/tailwind.ts",
     "./runtime": "./src/runtime.ts",
+    "./server": "./src/route.ts",
     "./testing": "./src/testing.ts",
     "./package.json": "./package.json"
   },
   "files": [
-    "src"
+    "src",
+    "docs"
   ],
+  "scripts": {
+    "prepack": "bun scripts/copy-docs.ts",
+    "postpack": "bun scripts/copy-docs.ts --clean"
+  },
   "engines": {
     "bun": ">=1.5.0"
   },
   "dependencies": {
-    "marked": "^18.4.2",
+    "marked": "^18.4.4",
+    "oxc-parser": "0.164.0",
     "react-refresh": "^0.19.0",
-    "sass-embedded": "^2.2.0"
+    "sass-embedded": "^2.3.0"
   },
   "peerDependencies": {
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "@resvg/resvg-wasm": "^2.6.2",
     "satori": ">=0.64.0",
     "highlight.js": "^11.13.0"

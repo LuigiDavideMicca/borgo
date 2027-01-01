@@ -334,6 +334,7 @@ type securedWriter struct {
 	http.ResponseWriter
 	cfg       *securityConfig
 	committed bool
+	taken     bool // the connection was taken: hijack.go
 }
 
 func (s *securedWriter) commit() {
@@ -365,6 +366,9 @@ func (s *securedWriter) Flush() { s.FlushError() }
 
 // FlushError is what http.ResponseController asks for: whether it went out
 func (s *securedWriter) FlushError() error {
+	if s.taken {
+		return http.ErrHijacked
+	}
 	s.commit()
 	return http.NewResponseController(s.ResponseWriter).Flush()
 }

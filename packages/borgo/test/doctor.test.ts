@@ -6,9 +6,11 @@ import {
   checkBun,
   checkBunShim,
   checkSecondBun,
+  checkTypeScriptRoutes,
   checkCardRenderer,
   checkDeps,
   checkImageEncoder,
+  checkPageRenderer,
   checkEnginesBun,
   declaredFloor,
   checkDisk,
@@ -886,6 +888,16 @@ describe("checkApiBinary", () => {
   });
 });
 
+test("checkTypeScriptRoutes names the ones anybody may call without limit", () => {
+  const of = (...routes: object[]) => checkTypeScriptRoutes(fakeEnv({ readFile: (p) => (p === ".borgo/api-routes.json" ? JSON.stringify({ routes }) : null) }));
+  expect(checkTypeScriptRoutes(fakeEnv())).toBeNull();
+  expect(of({ pattern: "GET /api/go" })).toBeNull();
+  const kept = [{ session: "required" }, { limit: "2/1h" }, { permit: "notes.write" }].map((one, i) => ({ runtime: "ts", pattern: `GET /api/${i}`, ...one }));
+  expect(of(...kept)).toMatchObject({ ok: true });
+  const said = of(...kept, { runtime: "ts", pattern: "GET /api/open", session: "none" })!;
+  expect([said.ok, said.info, said.detail]).toEqual([false, true, "GET /api/open: anybody may call it, without limit"]);
+});
+
 describe("checkApiTypes", () => {
   test("skipped without an api dir", () => {
     expect(checkApiTypes(fakeEnv())).toBeNull();
@@ -1016,7 +1028,7 @@ describe("project checks", () => {
         "borgo-framework/package.json": '{"version":"0.10.1"}',
         "react/package.json": '{"version":"19.2.0"}',
         "react-dom/package.json": '{"version":"19.1.0"}',
-        "go.mod": "tool github.com/LuigiDavideMicca/borgo/cmd/borgogen",
+        "go.mod": "tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen",
       }),
     );
     expect(r!.ok).toBe(false);
@@ -1033,7 +1045,24 @@ describe("project checks", () => {
       }),
     );
     expect(r!.ok).toBe(false);
-    expect(r!.fix).toContain("tool github.com/LuigiDavideMicca/borgo/cmd/borgogen");
+    expect(r!.fix).toContain("tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen");
+  });
+
+  test("a go.mod on another major than borgo-framework fails, and names the command that moves it", () => {
+    const at = (framework: string, path: string) =>
+      checkDeps(
+        appFs({
+          "borgo-framework/package.json": `{"version":"${framework}"}`,
+          "react/package.json": '{"version":"19.3.1"}',
+          "react-dom/package.json": '{"version":"19.3.1"}',
+          "go.mod": `module app\n\ngo 1.27.5\n\ntool ${path}/cmd/borgogen\n\nrequire (\n\t${path} v1.7.0\n)\n`,
+        }),
+      )!;
+    const borgo = "github.com/LuigiDavideMicca/borgo";
+    expect(at("2.0.0", borgo)).toMatchObject({ ok: false, detail: expect.stringContaining(`goes with ${borgo}/v2`), fix: expect.stringContaining("borgo upgrade --write") });
+    expect(at("2.0.0", `${borgo}/v2`).ok).toBe(true);
+    expect(at("2.0.0-rc.1", `${borgo}/v2`).ok).toBe(true);
+    expect(at("1.7.0", borgo).ok).toBe(true);
   });
 
   test("sane deps pass", () => {
@@ -1042,7 +1071,7 @@ describe("project checks", () => {
         "borgo-framework/package.json": '{"version":"0.10.1"}',
         "react/package.json": '{"version":"19.3.1"}',
         "react-dom/package.json": '{"version":"19.3.1"}',
-        "go.mod": "module app\n\ngo 1.25.0\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
+        "go.mod": "module app\n\ngo 1.25.0\n\ntool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen\n",
       }),
     );
     expect(r!.ok).toBe(true);
@@ -1063,7 +1092,7 @@ describe("project checks", () => {
           "borgo-framework/package.json": '{"version":"1.3.0"}',
           "react/package.json": `{"version":"${version}"}`,
           "react-dom/package.json": `{"version":"${version}"}`,
-          "go.mod": "module app\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
+          "go.mod": "module app\n\ntool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen\n",
         }),
       )!;
     const below = `${major}.${minor - 1}.99`;
@@ -1294,6 +1323,52 @@ describe("the app's optional encoders", () => {
       readFile: (p) => files[p] ?? null,
       resolve: (spec) => (installed.some((name) => spec === `${name}/package.json`) ? `/app/node_modules/${spec}` : null),
     });
+
+  describe("the page renderer", () => {
+    // the renderer is asked for, and its transform
+    const on = { BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" };
+    const withReact = (version: string, installed: string[], env: Record<string, string> = on) => ({
+      ...app({ "/app/node_modules/react/package.json": JSON.stringify({ version }), "/app/node_modules/oxc-parser/package.json": JSON.stringify({ version: "0.164.0" }) }, ["react", ...installed]),
+      env,
+    });
+
+    test("names the parser and the binding of this platform when both are there", () => {
+      const r = checkPageRenderer(withReact("19.3.1", ["oxc-parser", "@oxc-parser/binding-linux-x64-musl"]), "x64");
+      expect(r).toEqual({ name: "page renderer", ok: true, detail: "borgo's renderer, react 19.3.1; oxc-parser 0.164.0 (linux-x64-musl)" });
+    });
+
+    test("no binding for this platform is a note that names the packages, never a failure", () => {
+      const r = checkPageRenderer(withReact("19.3.1", ["oxc-parser", "@oxc-parser/binding-win32-x64-msvc"]), "x64")!;
+      expect(r.ok).toBe(false);
+      expect(r.info).toBe(true);
+      expect(r.detail).toBe(
+        "oxc-parser has no binding installed for linux x64 (@oxc-parser/binding-linux-x64-gnu or @oxc-parser/binding-linux-x64-musl): the static-segment transform is off and pages load as written",
+      );
+      expect(r.fix).toContain("optional dependencies");
+      expect(checkPageRenderer(withReact("19.3.1", []), "arm64")!.detail).toStartWith("oxc-parser is not installed");
+    });
+
+    test("a react the renderer was not compared on is a note that says what renders the pages", () => {
+      const r = checkPageRenderer(withReact("19.99.0", ["oxc-parser", "@oxc-parser/binding-linux-x64-gnu"]), "x64")!;
+      expect(r.info).toBe(true);
+      expect(r.detail).toBe("react 19.99.0 is not one of the versions it was checked against (19.3.1): pages render with react-dom/server");
+    });
+
+    test("says nothing where the renderer is not asked for, or nothing is installed", () => {
+      expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_SSR: "react" }), "x64")).toBeNull();
+      // opt-in: an app that set nothing is told nothing, whatever its react and whatever is installed
+      expect(checkPageRenderer(withReact("19.3.1", [], {}), "x64")).toBeNull();
+      expect(checkPageRenderer(withReact("19.99.0", [], {}), "x64")).toBeNull();
+      expect(checkPageRenderer(withReact("19.99.0", [], { BORGO_SSR_STATIC: "1" }), "x64")).toBeNull();
+      expect(checkPageRenderer(fakeEnv({ env: on }), "x64")).toBeNull();
+    });
+
+    test("without the transform it names the renderer alone", () => {
+      expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_SSR: "borgo" }), "x64")!.detail).toBe("borgo's renderer, react 19.3.1");
+      // BORGO_ENGINE=2 alone brings it for the server pages
+      expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_ENGINE: "2" }), "x64")!.detail).toBe("borgo's renderer, react 19.3.1");
+    });
+  });
 
   test("images/ with an image and no sharp is a note, with what sharp adds", () => {
     const r = checkImageEncoder(app({ "images/hero.JPG": "" }, []));

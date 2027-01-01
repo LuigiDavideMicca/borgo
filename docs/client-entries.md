@@ -2,7 +2,7 @@
 
 What this covers: scripts of an app that are not React — a widget written in Vue, Solid or Svelte, or plain DOM code — bundled by borgo from `client/`, and loaded by the documents of the pages that ask for them, under the same hashing, caching and Content-Security-Policy as the rest of the build. New in 1.4.
 
-Pages are React, and so are [islands](client-navigation.md#islands). A widget in another framework used to be bundled by a script of the app's own into `public/`, under a name that never changes, and loaded with a `<script>` in `index.html` on every page: outside the build's content hashes, so cached only as long as a file that can change; outside its nonce; and outside `borgo dev`. A client entry is the same widget handed to borgo.
+Pages are React, and what is live in them is a [`"use client"` component](client-navigation.md#use-client-in-a-server-page) or an [island](client-navigation.md#islands). Since 2.0 an island may be written in Svelte, Vue or Solid and drawn by the server: [adapter islands](adapter-islands.md). Reach for an entry when a piece needs no drawing on the server, or no framework at all. A widget in another framework used to be bundled by a script of the app's own into `public/`, under a name that never changes, and loaded with a `<script>` in `index.html` on every page: outside the build's content hashes, so cached only as long as a file that can change; outside its nonce; and outside `borgo dev`. A client entry is the same widget handed to borgo.
 
 ## An entry
 
@@ -38,7 +38,7 @@ export default function Home() {
 
 A layout may export `scripts` too, for every page under it. A document loads the entries its layouts ask for, outermost first, then its page's, each once. A page that names an entry `client/` does not hold refuses the boot, naming the page and the entries there are — a misspelt name is a widget that would never mount, with nothing said.
 
-Names are letters, digits, `-` and `_`, starting with a letter or a digit; the build refuses any other, two files with one name (`widgets.ts` and `widgets.tsx`), and a name that starts with `client`, `islands-client` or `refresh`, the prefixes borgo finds its own scripts by.
+Names are letters, digits, `-` and `_`, starting with a letter or a digit; the build refuses any other, two files with one name (`widgets.ts` and `widgets.tsx`), and a name that starts with `client`, `islands-client`, `islands-react` (since 2.0) or `refresh`, the prefixes borgo finds its own scripts by.
 
 ## What the document gets
 
@@ -69,7 +69,7 @@ With [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) set, the entries, the
 - Nothing strips a loader or an action from this bundle, as the pages' bundle does. So an entry whose imports reach a page of `pages/`, `middleware.ts`, a file of `api/`, or a module of borgo that runs on the server (`borgo-framework/testing` among them) fails the build, which names the chain of imports that got there; share code through a module of its own, as `lib/format.ts`.
 - A bundle that calls `eval` or `new Function` is named in one line of the build. It is not refused, since a policy of the app's own may allow it, but [the default policy](security.md#content-security-policy) does not, and the browser would refuse it there.
 
-`borgo dev` rebuilds when a file of `client/` changes, whatever its extension, and when a `.jsx`, `.vue` or `.svelte` file or `client.config.ts` does, wherever it sits. A document that loaded an entry reloads on every rebuild, since nothing refreshes an entry in place; a page React hydrates without entries is not touched by a change under `client/`.
+`borgo dev` rebuilds when a file of `client/` changes, whatever its extension, and when a `.jsx`, `.vue` or `.svelte` file or `client.config.ts` does, wherever it sits. A document that loaded an entry reloads on every rebuild, since nothing refreshes an entry in place; a page without entries is not touched by a change under `client/`.
 
 ## Plugins: client.config.ts
 
@@ -101,7 +101,7 @@ export const client = defineClient({
 - `shared` names the packages the entries and the pages' bundle load as one module: [below](#one-module-for-the-islands-and-the-entries-shared).
 - `defineClient` refuses anything else where it is written.
 
-The file is imported by the process that builds, at each build: the plugins are functions, and a function cannot be handed from another process. A dev edit to it restarts the render service, which builds again with a fresh copy. The [recipes](recipes.md#widgets-in-vue-solid-and-svelte) have the plugins for Vue single-file components, Solid and Svelte 5.
+The file is imported by the process that builds, at each build: the plugins are functions, and a function cannot be handed from another process. A dev edit to it restarts the render service, which builds again with a fresh copy. The [recipes](recipe-widgets.md) have the plugins for Vue single-file components, Solid and Svelte 5.
 
 ## One module for the islands and the entries: shared
 
@@ -178,7 +178,7 @@ export default function Clock() {
 
 ## Beside React, and across navigations
 
-An entry on a `hydrate = false` page is all the JavaScript of that page, and runs alone. On a page React hydrates, both run; React owns the inside of `#root`, and an element an entry fills must be one React leaves alone — an element whose content is `dangerouslySetInnerHTML`, which React neither hydrates nor renders into while the value stays the same:
+On a server page an entry runs beside the client components, and is all the JavaScript there is where the page has none. What a server component drew is the entry's to change; what a client component drew is React's. On a page that hydrates whole, React owns everything; an element an entry fills must be one React leaves alone — an element whose content is `dangerouslySetInnerHTML`, which React neither hydrates nor renders into while the value stays the same:
 
 ```tsx
 export const scripts = ["widgets"];
@@ -193,7 +193,75 @@ export default function Shop() {
 }
 ```
 
-An entry runs once per document, against the document the server rendered. So [client navigation](client-navigation.md#client-side-navigation-and-code-splitting) steps aside wherever entries are involved: a link from a page that loaded one, or to a page that asks for one, is a full page load, and the entry runs against its own page; nothing is left running under a page it was not written for. Between pages that load none, navigation is client-side as before. The same page rendered again in place — `revalidate()`, a form action answering on its own address — keeps the document, and the entry's elements with it.
+An entry runs once per document, against the document the server rendered. So, unless it [says it stays](#an-entry-that-stays-onpage), [client navigation](client-navigation.md#client-side-navigation-and-code-splitting) steps aside wherever entries are involved: a link from a page that loaded one, or to a page that asks for one, is a full page load, and the entry runs against its own page; nothing is left running under a page it was not written for. Between pages that load none, navigation is client-side as before. The same page rendered again in place — `revalidate()`, a form action answering on its own address — keeps the document, and the entry's elements with it.
+
+### An entry that stays: onPage
+
+New in 2.0. An entry that exports `onPage` is called with each page it is on, and says by it that it outlives the page. With [navigation by data](client-navigation.md#going-between-server-pages-without-a-document), pages whose entries all have an `onPage` are gone between without a document; one entry without it, and the page is a document as before.
+
+```ts no-check
+// client/site.ts
+import type { EntryPage } from "borgo-framework";
+
+// once per document: what is every page's
+document.addEventListener("click", (event) => {
+  const button = (event.target as Element).closest("[data-copy]");
+  if (button) void navigator.clipboard.writeText(button.getAttribute("data-copy")!);
+});
+
+// for each page
+export function onPage({ url, signal }: EntryPage) {
+  const seen = new IntersectionObserver((found) => found.forEach((one) => one.target.classList.toggle("seen", one.isIntersecting)));
+  for (const el of document.querySelectorAll("[data-reveal]")) seen.observe(el);
+  signal.addEventListener("abort", () => seen.disconnect());
+}
+```
+
+- **It is called when the page is whole**, its waiting parts included: with the page the document brought, in every app and without any switch, and then with each page that names the entry. `url` is the page's address.
+- **`signal` is aborted when the page goes, and also before it is changed in place**, by `revalidate()` or a mutation; `onPage` is then called again. So what a page is given is given again: hand `signal` to `addEventListener` and `fetch`, end observers and timers on `abort`, and take away there an element the entry put in the page - or mark what is done already, as `:not([data-dressed])`.
+- **The code outside it runs once per document**, and what it started stays on pages that do not name the entry: a listener on `document` there should look for its own elements, as above. A stylesheet the entry imports is there only with the pages that name it.
+- **It is told of pages by data.** On a page React hydrates, an entry is still a document's: links from it and to it are page loads.
+- **`onPage` that throws** is reported as an error of the page, and the other entries are called all the same.
+
+## borgo without React: borgo-framework/client
+
+What borgo does in the browser is not React's: the CSRF token, the typed addresses, the websocket topics, the theme. `borgo-framework/client` is those calls with no React in them, for the code of an entry — a custom element, a Vue or a Svelte component, plain DOM code:
+
+```ts
+// client/widgets.ts
+import { apiFetch, csrfToken, getTheme, href, language, navigate, onTheme, setTheme, subscribe, t } from "borgo-framework/client";
+
+const res = await apiFetch("/api/votes", { method: "POST", body: JSON.stringify({ up: true }) });
+const channel = subscribe("votes", (event, data) => console.log(event, data));
+const stop = onTheme(({ theme, resolved }) => console.log(theme, resolved));
+```
+
+| Name | What it is | The hook or component it stands beside |
+|---|---|---|
+| `apiFetch(input, init?)` | `fetch` with the CSRF header on a request that changes something, to this origin only. | the same `apiFetch` of `borgo-framework` |
+| `csrfToken()` | The token itself, for a request written by hand: the `X-CSRF-Token` header, or the `__borgo_csrf` field of a form posted to a page. Issued when the page had none. | `<CsrfField />` |
+| `t(key, values?)` | A message of the page's language. | `useT()` |
+| `language()` | `{ lang, alternates }`. | `useLanguage()` |
+| `getTheme()` | `{ theme, resolved, axes }`, or `null` in an app without `theme.ts`. | `useTheme()` |
+| `setTheme(choice)` | Repaints the page and keeps the choice. | `useTheme().setTheme` |
+| `onTheme(listener)` | Calls back when what the page is painted in changes; returns what stops it. | `useTheme()` |
+| `subscribe(topic, onEvent, options?)` | A websocket topic, typed against the generated events. | the same `subscribe` |
+| `resubscribe()` | New in 2.0. Every subscription forgets where it stood and dials again, judged with the session the browser holds now: for a page that changes who is signed in without a reload. | the same `resubscribe` |
+| `navigate(to, options?)` | Goes to a page as a link would. | the same `navigate` |
+| `href(route, params?, options?)` | The address of a page, checked against the pages there are. | the same `href` |
+
+Five of the ten are the very functions the root entry exports, under the same names; the other five are the hooks' answers read from the document, which is where a hook's own value came from. The entry imports no React: a test bundles it with `react` and `react-dom` unresolvable, and all ten names together are about 15 kB minified, 6 kB gzipped, most of it the message formatter behind `t` — an entry that imports `apiFetch` alone carries a fraction of that.
+
+What to know before using it:
+
+- **Browser-only.** Each function reads the document; on the server it throws, or (`getTheme`, `setTheme`) does nothing. A component React renders uses the hooks, which work on both sides.
+- **An entry holds its own copy.** `borgo-framework` is in the pages' bundle and, when an entry imports this, in `client/`'s too: [`shared`](#one-module-for-the-islands-and-the-entries-shared) refuses it. Nothing here depends on the two being one — each call reads the cookie, the attributes of `<html>` or the address — with what follows from it said below.
+- **`navigate` from an entry is a page load**, as a link on that page is: [client navigation steps aside](#beside-react-and-across-navigations) on a page that loaded an entry - but for one [that stays](#an-entry-that-stays-onpage), whose `navigate` goes by data where a link would.
+- **`onTheme` hears every change**, a `setTheme` of the pages' bundle included: it watches `<html>`, which both copies write. Under `sync: true`, a `setTheme` called from an entry repaints this tab and writes the cookie, and does not tell the other open tabs; one called from a page does.
+- **`t` needs the page's messages**, which the server sends with a page React hydrates. On a `hydrate = false` page it throws, and `language()` answers with what `<html lang>` says and no alternates: render the text on the server there. `t.rich` returns React elements and stays with `useT()`.
+- **Imported from a page or an island** it is the pages' own copy, the same module the hooks use: an island written for another framework ([`islands: true`](#a-component-of-another-framework-in-an-island-islands)) calls it freely, and `navigate` there is a client navigation.
+
+A custom element built on it is [a recipe](recipe-web-component.md).
 
 ## Content Security Policy
 
@@ -204,7 +272,7 @@ Vue's template compiler is that code: a component with a `template` string is co
 ## Honest limits
 
 - An entry is not hydrated with props: it reads what the page rendered, a `data-` attribute or a `<script type="application/json">` the page wrote, and mounts there.
-- Client navigation does not run entries: a page that asks for one is loaded whole, as above.
+- Between hydrated pages client navigation does not run entries: a page that asks for one is loaded whole, as above. Between server pages it does, for an entry [that stays](#an-entry-that-stays-onpage).
 - One bundle for all of `client/`: a plugin's `filter` decides which files it compiles, so Solid's `.tsx` and a React `.tsx` in `client/` need filters that tell them apart (a folder each).
 - Two bundles, the pages' and `client/`'s: a package or a module of the app both import is in each unless [`shared`](#one-module-for-the-islands-and-the-entries-shared) names it, and `shared` takes ES modules that do not import React.
 - An island cannot import an entry of `client/`, nor an entry an island: what the two have in common is a module named in `shared`, or a component an island loads with [`islands: true`](#a-component-of-another-framework-in-an-island-islands).

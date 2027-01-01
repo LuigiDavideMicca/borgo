@@ -21,6 +21,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 var (
@@ -120,6 +122,35 @@ type SignOptions struct {
 // MaxSignedTTL is the longest a signed address lives: seven days, the most
 // Amazon S3 accepts.
 const MaxSignedTTL = 7 * 24 * time.Hour
+
+// place is where the file of key is kept: under the key itself, and in an
+// app with tenants in the folder of the tenant ctx is for, tenants/<id>/. The
+// caller neither writes nor reads that folder, so a key a request carries
+// names a file of its own tenant and no other's. Work across tenants
+// (borgo.AcrossTenants) sees the whole store, the folders by their names.
+func place(ctx context.Context, key string) (string, error) {
+	if !ValidKey(key) {
+		return "", invalid(key)
+	}
+	folder, err := tenant.Place(ctx)
+	if err != nil {
+		return "", err
+	}
+	if folder == "" {
+		return key, nil
+	}
+	if key = folder + key; !ValidKey(key) {
+		return "", invalid(key)
+	}
+	return key, nil
+}
+
+func named(info Info, key string) Info {
+	if info.Key != "" {
+		info.Key = key
+	}
+	return info
+}
 
 // ValidKey says whether key is one a Store reads or writes: 1 to 1024 bytes
 // of segments separated by "/", each 1 to 255 of the letters A to Z and a to

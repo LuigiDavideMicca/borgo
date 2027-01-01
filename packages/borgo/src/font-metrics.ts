@@ -353,12 +353,42 @@ export const FALLBACK_FACES = {
 
 export type FallbackFace = keyof typeof FALLBACK_FACES;
 
+// the bold and the italic of each system face, measured the same way on the
+// same files, with the names their metric twins go by: a family that declares
+// a bold or an italic has a fallback fitted to that file, drawn in these
+export type FallbackVariant = "regular" | "bold" | "italic" | "boldItalic";
+
+export const FALLBACK_VARIANTS: Record<FallbackFace, Record<Exclude<FallbackVariant, "regular">, { avgWidth: number; local: readonly string[] }>> = {
+  Arial: {
+    bold: { avgWidth: 44044 / 44, local: ["Arial Bold", "Arial-BoldMT", "Liberation Sans Bold", "Arimo Bold"] },
+    italic: { avgWidth: 40639 / 44, local: ["Arial Italic", "Arial-ItalicMT", "Liberation Sans Italic", "Arimo Italic"] },
+    boldItalic: { avgWidth: 44044 / 44, local: ["Arial Bold Italic", "Arial-BoldItalicMT", "Liberation Sans Bold Italic", "Arimo Bold Italic"] },
+  },
+  "Times New Roman": {
+    bold: { avgWidth: 39594 / 44, local: ["Times New Roman Bold", "TimesNewRomanPS-BoldMT", "Liberation Serif Bold", "Tinos Bold"] },
+    italic: { avgWidth: 36971 / 44, local: ["Times New Roman Italic", "TimesNewRomanPS-ItalicMT", "Liberation Serif Italic", "Tinos Italic"] },
+    boldItalic: { avgWidth: 37888 / 44, local: ["Times New Roman Bold Italic", "TimesNewRomanPS-BoldItalicMT", "Liberation Serif Bold Italic", "Tinos Bold Italic"] },
+  },
+  "Courier New": {
+    bold: { avgWidth: 1229, local: ["Courier New Bold", "CourierNewPS-BoldMT", "Liberation Mono Bold", "Cousine Bold"] },
+    italic: { avgWidth: 1229, local: ["Courier New Italic", "CourierNewPS-ItalicMT", "Liberation Mono Italic", "Cousine Italic"] },
+    boldItalic: { avgWidth: 1229, local: ["Courier New Bold Italic", "CourierNewPS-BoldItalicMT", "Liberation Mono Bold Italic", "Cousine Bold Italic"] },
+  },
+};
+
+// the width and the names of a system face in one of its four cuts
+export function fallbackVariant(face: FallbackFace, variant: FallbackVariant): { avgWidth: number; unitsPerEm: number; local: readonly string[] } {
+  const regular = FALLBACK_FACES[face];
+  if (variant === "regular") return regular;
+  return { ...FALLBACK_VARIANTS[face][variant], unitsPerEm: regular.unitsPerEm };
+}
+
 export type FallbackOverrides = { sizeAdjust: number; ascent: number; descent: number; lineGap: number };
 
 // as fractions: the fallback scaled to the font's width, and its line box
 // set to the font's own, in the scaled em
-export function fallbackOverrides(font: FontMetrics, face: FallbackFace): FallbackOverrides {
-  const fallback = FALLBACK_FACES[face];
+export function fallbackOverrides(font: FontMetrics, face: FallbackFace, variant: FallbackVariant = "regular"): FallbackOverrides {
+  const fallback = fallbackVariant(face, variant);
   const sizeAdjust = font.avgWidth / font.unitsPerEm / (fallback.avgWidth / fallback.unitsPerEm);
   const em = font.unitsPerEm * sizeAdjust;
   return {

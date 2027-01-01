@@ -34,6 +34,10 @@ func setAndExtract(t *testing.T, v any, maxAge time.Duration) *http.Cookie {
 		t.Fatal(err)
 	}
 	cookies := w.Result().Cookies()
+	// Secure, it has another name, and the one of 1.x is deleted beside it
+	if len(cookies) == 2 && cookies[0].Secure && cookies[1].Name == sessionCookie && cookies[1].Value == "" {
+		cookies = cookies[:1]
+	}
 	if len(cookies) != 1 {
 		t.Fatalf("want one cookie, got %d", len(cookies))
 	}
@@ -123,7 +127,7 @@ func TestSessionDuplicateCookies(t *testing.T) {
 	})
 
 	t.Run("an empty payload cookie is not a session", func(t *testing.T) {
-		if _, ok := GetSession[testSession](request("." + sessionSign("", sessionSecret()))); ok {
+		if _, ok := GetSession[testSession](request("." + sessionSign("", "", sessionSecret()))); ok {
 			t.Fatal("a signed empty payload must not pass as a session")
 		}
 	})
@@ -346,11 +350,11 @@ func TestSetSessionKeepsShortLivedSessions(t *testing.T) {
 // pooled macs must not outlive the secret they were built for
 func TestSessionSignFollowsTheSecret(t *testing.T) {
 	t.Setenv("SESSION_SECRET", "first-secret-first-secret-first-x")
-	first := sessionSign("a-payload", sessionSecret())
+	first := sessionSign("a-payload", "", sessionSecret())
 	t.Setenv("SESSION_SECRET", "second-secret-second-secret-second")
-	second := sessionSign("a-payload", sessionSecret())
+	second := sessionSign("a-payload", "", sessionSecret())
 	t.Setenv("SESSION_SECRET", "first-secret-first-secret-first-x")
-	again := sessionSign("a-payload", sessionSecret())
+	again := sessionSign("a-payload", "", sessionSecret())
 
 	if first == second {
 		t.Fatal("a rotated secret must produce a different signature")

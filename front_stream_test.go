@@ -26,6 +26,10 @@ import (
 func TestTheFrontDoesNotBufferAStream(t *testing.T) {
 	release := make(chan struct{})
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/page" {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Length", strconv.Itoa(len("<html>shell rest</html>")))
 		w.WriteHeader(200)
@@ -36,7 +40,7 @@ func TestTheFrontDoesNotBufferAStream(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	// registered after front.Close so it runs BEFORE it: closing the front
 	// waits for the proxied request, which waits on this. The other order
@@ -83,6 +87,11 @@ func TestTheFrontNeitherAsksForNorInflatesACoding(t *testing.T) {
 
 	asked := make(chan string, 2)
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/page" {
+			// the front's own question for the pages' rules, as often as it asks it
+			http.NotFound(w, r)
+			return
+		}
 		asked <- r.Header.Get("Accept-Encoding")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
@@ -94,7 +103,7 @@ func TestTheFrontNeitherAsksForNorInflatesACoding(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait)
 
 	// a client that asked for no coding: the render service must not be asked
 	w := httptest.NewRecorder()
@@ -129,7 +138,7 @@ func TestAProxiedEventStreamEndsOnShutdown(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 
 	res, err := http.Get(front.URL + "/events")

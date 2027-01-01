@@ -5,6 +5,8 @@ node_modules
 !.borgo/page-routes.d.ts
 dist
 public/assets
+# the docs as Markdown, copied from ../docs by scripts/docs-md.ts
+public/docs
 *.db
 .DS_Store
 # borgo.Uploads in development: ignored here, so the dev watcher never

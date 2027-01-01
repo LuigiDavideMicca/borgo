@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/sites: three sites from one process, modelled on the
 // smart-state family - the family's and two of one framework each - built by
@@ -19,7 +20,7 @@ let dir = "";
 let server: ChildProcess | null = null;
 
 const run = (args: string[], cwd: string) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
 };
 
@@ -51,6 +52,7 @@ test.beforeAll(async () => {
   run(["bun", cli, "build"], dir);
   const log = openSync(join(tmpdir(), "borgo-sites-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", log, log],
     env: {
@@ -66,7 +68,8 @@ test.beforeAll(async () => {
   const deadline = Date.now() + 120_000;
   for (;;) {
     try {
-      if ((await get("smart-state.test", "/healthz")).status === 200) break;
+      // a page, not /healthz: the front answers that before the render service is up
+      if ((await get("smart-state.test", "/")).status === 200) break;
     } catch {}
     if (Date.now() > deadline) throw new Error("the sites app never answered");
     await new Promise((r) => setTimeout(r, 500));
@@ -75,11 +78,11 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  await remove(dir);
 });
 
 test("each name is its site: the loader, the api it calls, the head and the analytics of that site", async () => {
@@ -190,6 +193,7 @@ test("useSite hydrates, and a client navigation stays on the site", async ({ pag
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   await page.goto(base + "/");
   await expect(page.locator("h1")).toHaveText("React");
+  await hydrated(page);
   await page.locator("#hydrated").click();
   await expect(page.locator("#hydrated")).toHaveText("clicked 1");
   await page.locator("#to-docs").click();

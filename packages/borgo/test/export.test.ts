@@ -30,6 +30,7 @@ import {
   removeScratchBin,
   requestResidue,
   sameButCase,
+  shipsNoScript,
   unsafeParamReason,
   writeSiteFiles,
 } from "../src/export";
@@ -294,6 +295,21 @@ describe("requestResidue", () => {
   // of hydration produces a document with no inline script at all
   test("a zero-js document has nothing to strip", () => {
     expect(requestResidue(doc("<p>static</p>", ""))).toEqual([]);
+  });
+});
+
+describe("what an export says of a hydrate = false page", () => {
+  const page = (tail: string) => `<!doctype html><html><head><link rel="stylesheet" href="/assets/style-1.css"></head><body><div id="root"><main>x</main></div>${tail}</body></html>`;
+  test("zero js only when the document names no script of the build: not with islands, an entry of client/, or \"use client\" boundaries", async () => {
+    const { boundaryTail } = await import("../src/util");
+    expect(shipsNoScript(page(""))).toBe(true);
+    expect(shipsNoScript(page('<script type="module" src="/assets/islands-client-p5d0n9ga.js"></script>'))).toBe(false);
+    expect(shipsNoScript(page('<script type="module" src="https://cdn.example/assets/islands-client-p5d0n9ga.js"></script>'))).toBe(false);
+    expect(shipsNoScript(page('<script type="module" src="/assets/widgets-1.js" data-borgo-entry="widgets"></script>'))).toBe(false);
+    // the end of a server page with boundaries, as the server writes it: built apart, with the pages' bundle, from another origin
+    for (const entry of ["/assets/b-index-aaaa1111.js", "https://cdn.example/assets/b-blog-slug-bbbb2222.js"]) {
+      expect(shipsNoScript(page(boundaryTail({ records: ["k3x9k3x9", [0]], entry, preload: ["/assets/client-react222.js"] }, "")))).toBe(false);
+    }
   });
 });
 
@@ -848,7 +864,7 @@ describe("an export ships what serveAsset would serve, and nothing else", () => 
           stderr: "pipe",
         });
         const said = run.stdout.toString() + run.stderr.toString();
-        expect(run.exitCode).toBe(0);
+        expect(run.exitCode, said).toBe(0);
         const site = join(dir, "dist/site");
         const shipped = filesUnder(site);
         for (const f of [...HIDDEN, ...HIDDEN_DIRS]) expect(shipped).not.toContain(f);
@@ -906,6 +922,9 @@ test("the export's api is given i18n.ts's languages under localePrefix never, an
   const always = defineI18n({ languages: ["en", "it"], defaultLanguage: "en" });
   expect(exportApiEnv({ BORGO_EXPORT_I18N: "forged" }, 4501, 4000, always).BORGO_EXPORT_I18N).toBeUndefined();
   expect(exportApiEnv({}, 4501, 4000).BORGO_EXPORT_I18N).toBeUndefined();
+  // the lane of the routes written in TypeScript: this export's own, or none
+  expect(exportApiEnv({ BORGO_EXPORT_RENDER: "http://127.0.0.1:1" }, 4501, 4000).BORGO_EXPORT_RENDER).toBeUndefined();
+  expect(exportApiEnv({}, 4501, 4000, null, { url: "http://127.0.0.1:2", key: "k" })).toMatchObject({ BORGO_EXPORT_RENDER: "http://127.0.0.1:2", BORGO_INTERNAL_KEY: "k" });
 });
 
 // a fixed probe name was matched by any top-level [slug] page, answered
@@ -1037,4 +1056,83 @@ test.skipIf(!existsSync(join(import.meta.dir, "../../../examples/tasks/node_modu
 test("two paths one disk would hold as one file are found, and a path listed twice is not", () => {
   expect(sameButCase(["/tags/About", "/tags/other", "/tags/about"])).toEqual(["/tags/About", "/tags/about"]);
   expect(sameButCase(["/a", "/b", "/a"])).toBeNull();
+});
+
+// What borgo export refuses of a render that completed as a failure (2.0) is
+// a slot whose loader failed: a broken corner nobody asked for. A suspense
+// boundary that throws on the server is a way of drawing a component in the
+// browser only, and a 1.x app that does so is exported as it always was
+describe("an export and a render that completed as a failure", () => {
+  const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
+  const CLI = join(import.meta.dir, "../src/cli.ts");
+
+  test.skipIf(!existsSync(join(APP_HOST, "node_modules/react")))(
+    "a suspense boundary that threw is exported with its fallback; a slot that failed to load fails the export",
+    async () => {
+      const dir = mkdtempSync(join(APP_HOST, "borgo-errored-"));
+      const run = () => Bun.spawnSync([process.execPath, CLI, "export"], { cwd: dir, env: { ...process.env, BORGO_RELOAD: "1", BORGO_HOST: "127.0.0.1" }, stdout: "pipe", stderr: "pipe" });
+      try {
+        mkdirSync(join(dir, "pages/board/(@side)"), { recursive: true });
+        cpSync(join(APP_HOST, "index.html"), join(dir, "index.html"));
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "errored-scratch", private: true }));
+        writeFileSync(join(dir, "style.scss"), "body { color: #3d2f24; }\n");
+        writeFileSync(
+          join(dir, "pages/index.tsx"),
+          `import { Suspense } from "react";
+function BrowserOnly() {
+  if (typeof window === "undefined") throw new Error("drawn in the browser");
+  return <p>a map</p>;
+}
+export default () => (
+  <Suspense fallback={<p id="fallback">loading the map</p>}>
+    <BrowserOnly />
+  </Suspense>
+);
+`,
+        );
+        const first = run();
+        const said = first.stdout.toString() + first.stderr.toString();
+        expect([first.exitCode, said.includes("rendered with a failure")]).toEqual([0, false]);
+        expect(readFileSync(join(dir, "dist/site/index.html"), "utf8")).toContain("loading the map");
+
+        writeFileSync(join(dir, "pages/board/_layout.tsx"), `import type { LayoutProps } from "borgo-framework";
+export default function Board({ children, side }: LayoutProps<() => {}, "side">) {
+  return (
+    <div>
+      {children}
+      <aside>{side}</aside>
+    </div>
+  );
+}
+`);
+        writeFileSync(join(dir, "pages/board/index.tsx"), "export const prerender = true;\nexport default () => <h1>board</h1>;\n");
+        writeFileSync(
+          join(dir, "pages/board/(@side)/default.tsx"),
+          `export async function loader() {
+  throw new Error("the side service is down");
+}
+export function ErrorBoundary() {
+  return <p>side: resting</p>;
+}
+export default () => <p>side</p>;
+`,
+        );
+        // a loader is there to call the api, so the export builds the app's Go half
+        const repo = join(import.meta.dir, "../../..");
+        for (const file of ["go.mod", "main.go"]) cpSync(join(repo, "e2e/fixtures/routes", file), join(dir, file));
+        cpSync(join(repo, "go.sum"), join(dir, "go.sum"));
+        expect(Bun.spawnSync(["go", "mod", "tidy"], { cwd: dir, stdout: "pipe", stderr: "pipe" }).exitCode).toBe(0);
+        const second = run();
+        const then = second.stdout.toString() + second.stderr.toString();
+        expect(second.exitCode).toBe(1);
+        expect(then).toContain("rendered with a failure (the slot (@side) failed to load): a page is not exported as it failed");
+        // and the export before it is still the one published
+        expect(existsSync(join(dir, "dist/site/board/index.html"))).toBe(false);
+        expect(readFileSync(join(dir, "dist/site/index.html"), "utf8")).toContain("loading the map");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    300_000,
+  );
 });

@@ -3,10 +3,10 @@ module tasks
 go 1.27.5
 
 require (
-	github.com/LuigiDavideMicca/borgo v1.7.0 // x-release-please-version
-	github.com/LuigiDavideMicca/borgo/imagecodec v1.7.0 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo/imagecodec/v2 v2.0.0 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo/v2 v2.0.0 // x-release-please-version
 	github.com/glebarez/sqlite v1.11.0
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.0
 	gorm.io/gorm v1.31.2
 )
 
@@ -32,14 +32,14 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/tools v0.54.0 // indirect
-	modernc.org/libc v1.83.3 // indirect
+	modernc.org/libc v1.83.6 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.2 // indirect
 	modernc.org/sqlite v1.64.0 // indirect
 )
 
-replace github.com/LuigiDavideMicca/borgo => ../..
+replace github.com/LuigiDavideMicca/borgo/v2 => ../..
 
-tool github.com/LuigiDavideMicca/borgo/cmd/borgogen
+tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen
 
-replace github.com/LuigiDavideMicca/borgo/imagecodec => ../../imagecodec
+replace github.com/LuigiDavideMicca/borgo/imagecodec/v2 => ../../imagecodec

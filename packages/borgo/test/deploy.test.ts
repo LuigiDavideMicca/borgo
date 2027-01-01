@@ -17,6 +17,7 @@ import {
   SESSION_SECRET_MIN,
   systemdUnit,
   targets,
+  splitComposeYml,
   unknownArg,
   flyToml,
 } from "../src/deploy";
@@ -211,7 +212,12 @@ describe("templates", () => {
     const parsed = Bun.YAML.parse(composeYml({ ...ctx, port: "8080" })) as {
       services: { app: { ports: string[]; environment: Record<string, string>; restart: string } };
     };
-    expect(parsed.services.app.ports).toEqual(["8080:8080"]);
+    // on this machine alone since 2.0, as the split file and the site
+    // template: published on every address the port is past the host's
+    // firewall, and it speaks plain http
+    expect(parsed.services.app.ports).toEqual(["127.0.0.1:8080:8080"]);
+    // and the file says how to have it on every interface, in one line
+    expect(composeYml({ ...ctx, port: "8080" })).toContain('as it was before 2.0: "8080:8080"');
     expect(parsed.services.app.environment.PORT).toBe("8080");
     expect(parsed.services.app.restart).toBe("unless-stopped");
   });
@@ -220,7 +226,7 @@ describe("templates", () => {
   // the same string quoted or not, so the quotes have to be asserted as text
   test("the port mapping is quoted, whatever the port", () => {
     for (const port of ["22", "8080"]) {
-      expect(composeYml({ ...ctx, port })).toContain(`      - "${port}:${port}"`);
+      expect(composeYml({ ...ctx, port })).toContain(`      - "127.0.0.1:${port}:${port}"`);
     }
   });
 
@@ -352,11 +358,16 @@ describe("the platforms that switch an idle app off", () => {
   test("a clock or a queue in api/ or main.go is work of its own; a test's is not", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-deploy-"));
     mkdirSync(join(dir, "api", "mail"), { recursive: true });
-    writeFileSync(join(dir, "api", "tasks_test.go"), 'package api\nimport "github.com/LuigiDavideMicca/borgo/jobs"\n');
+    writeFileSync(join(dir, "api", "tasks_test.go"), 'package api\nimport "github.com/LuigiDavideMicca/borgo/v2/jobs"\n');
     writeFileSync(join(dir, "main.go"), "package main\n");
     expect(projectContext(dir).background).toBe(false);
-    writeFileSync(join(dir, "api", "mail", "queue.go"), 'package mail\nimport "github.com/LuigiDavideMicca/borgo/jobs"\n');
+    writeFileSync(join(dir, "api", "mail", "queue.go"), 'package mail\nimport "github.com/LuigiDavideMicca/borgo/v2/jobs"\n');
     expect(projectContext(dir).background).toBe(true);
+    // 1.x's path, 2.0's, and a later major's
+    for (const [path, own] of [["borgo/jobs", true], ["borgo/v2/jobs", true], ["borgo/v2/cron", true], ["borgo/v3/jobs", true], ["borgo/v2/mail", false], ["borgo-extras/jobs", false]] as const) {
+      writeFileSync(join(dir, "api", "mail", "queue.go"), `package mail\nimport "github.com/LuigiDavideMicca/${path}"\n`);
+      expect(`${path}: ${projectContext(dir).background}`).toBe(`${path}: ${own}`);
+    }
     writeFileSync(join(dir, "api", "mail", "queue.go"), "package mail\n");
     writeFileSync(join(dir, "main.go"), 'package main\nfunc main() { borgo.Cron("@daily", nil) }\n');
     expect(projectContext(dir).background).toBe(true);
@@ -497,10 +508,41 @@ describe("argument refusals", () => {
         expect(unknownArg(command, [])).toBeNull();
         expect(unknownArg(command, ["--tailwind"])).toBeNull();
       }
-      // recognised, not honoured: cli.ts refuses it naming what replaced it,
-      // which is what someone upgrading from 0.2x needs to read
-      expect(unknownArg("start", ["--front-only"])).toBeNull();
-      expect(unknownArg("start", ["--front-only", "--tailwind"])).toBeNull();
+    });
+
+    // the halves of the split are started by these two, and docker-compose.split.yml
+    // writes one of them: refused here, the render container never started
+    test("borgo start takes --front and --render, each one half", () => {
+      expect(unknownArg("start", ["--render"])).toBeNull();
+      expect(unknownArg("start", ["--front"])).toBeNull();
+      expect(unknownArg("build", ["--render"])).toBe('unknown option "--render"');
+    });
+
+    test("the cli hands --render to the link, which asks for its directory", () => {
+      const { BORGO_LINK_DIR: _dir, ...env } = process.env;
+      const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "src", "cli.ts"), "start", "--render"], {
+        cwd: tmpdir(),
+        env: { ...env, NODE_ENV: "production", BUN_CONFIG_MAX_HTTP_REQUESTS: "16384" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const said = run.stdout.toString() + run.stderr.toString();
+      expect(run.exitCode).toBe(1);
+      expect(said).not.toContain("unknown option");
+      expect(said).toContain("borgo start --render");
+    });
+
+    // 2.0 removed the flag 0.30 had retired. What it is told is not "unknown
+    // option": the line says the flag is gone and what to run instead
+    test("--front-only is gone, and the refusal names what to use", () => {
+      expect(COMMAND_FLAGS.start).not.toContain("--front-only");
+      for (const argv of [["--front-only"], ["--front-only", "--tailwind"], ["--tailwind", "--front-only"]]) {
+        const refusal = unknownArg("start", argv)!;
+        expect(refusal).toContain("--front-only was removed in borgo 2.0");
+        expect(refusal).toContain("`borgo start`");
+        expect(refusal).toContain("one host");
+        expect(refusal).not.toContain("unknown option");
+      }
     });
 
     // a flag borgo does not know is a flag its user believes is doing something
@@ -509,7 +551,7 @@ describe("argument refusals", () => {
       expect(unknownArg("build", ["--minify"])).toBe('unknown option "--minify"');
       expect(unknownArg("dev", ["--tailwnid"])).toBe('unknown option "--tailwnid"');
       expect(unknownArg("export", ["--out", "site"])).toBe('unknown option "--out"');
-      expect(unknownArg("doctor", ["--json"])).toBe('unknown option "--json"');
+      expect(unknownArg("doctor", ["--fix"])).toBe('unknown option "--fix"');
     });
 
     test("a stray positional is refused too", () => {
@@ -517,10 +559,13 @@ describe("argument refusals", () => {
       expect(unknownArg("start", ["8080"])).toBe('unexpected argument "8080"');
     });
 
-    // --front-only is start's alone: on any other command it did nothing
+    // --sourcemap is build's alone: on any other command it would do nothing
     test("one command's flag is not another's", () => {
+      expect(unknownArg("build", ["--sourcemap"])).toBeNull();
+      expect(unknownArg("start", ["--sourcemap"])).toBe('unknown option "--sourcemap"');
+      expect(unknownArg("dev", ["--sourcemap"])).toBe('unknown option "--sourcemap"');
+      // the flag start once had never was any other command's
       expect(unknownArg("build", ["--front-only"])).toBe('unknown option "--front-only"');
-      expect(unknownArg("dev", ["--front-only"])).toBe('unknown option "--front-only"');
     });
 
     // deploy and pwa have their own parser, and an unrecognised command is the
@@ -745,6 +790,82 @@ describe("the container artefacts have a healthcheck", () => {
     await server.stop(true);
     expect(await probe()).toBe(1);
   }, EXTERNAL_TOOL_TIMEOUT);
+
+  // the front that holds the certificate (BORGO_TLS_CERT, BORGO_TLS_KEY)
+  // answers plain http with a 400: the probe reads the same two variables
+  // and asks https by itself. The certificate is one openssl makes here
+  test("with the certificate in the front the probe asks https, and plain http otherwise", async () => {
+    const openssl = Bun.which("openssl");
+    if (!openssl) return void console.log("skipped: openssl not found - the probe over https is not run");
+    const dir = mkdtempSync(join(tmpdir(), "borgo-probe-tls-"));
+    const made = Bun.spawnSync(
+      [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", "/CN=example.com", "-keyout", "key.pem", "-out", "cert.pem"],
+      { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, MSYS_NO_PATHCONV: "1" } },
+    );
+    expect(made.exitCode).toBe(0);
+    const state = { status: "ok", uptime: 3, render: "reachable" };
+    const secure = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      tls: { cert: readFileSync(join(dir, "cert.pem"), "utf8"), key: readFileSync(join(dir, "key.pem"), "utf8") },
+      fetch: () => Response.json(state),
+    });
+    const argv = health(composeYml({ ...ctx, port: String(secure.port) }))!.test!.slice(1);
+    argv[0] = process.execPath;
+    const { BORGO_TLS_CERT: _cert, BORGO_TLS_KEY: _key, ...plain } = process.env;
+    // awaited, never spawnSync: the server it asks is in this process
+    const ask = (cmd: string[], env: Record<string, string | undefined>) => Bun.spawn(cmd, { env, stdout: "ignore", stderr: "ignore" }).exited;
+    const probe = (env: Record<string, string | undefined>) => ask(argv, env);
+    try {
+      // both variables, as the front has them: https, and it passes
+      expect(await probe({ ...plain, BORGO_TLS_CERT: "/run/tls/fullchain.pem", BORGO_TLS_KEY: "/run/tls/privkey.pem" })).toBe(0);
+      // neither, or one alone (which the front refuses to start with): plain
+      // http, which a TLS port does not answer
+      expect(await probe(plain)).toBe(1);
+      expect(await probe({ ...plain, BORGO_TLS_CERT: "/run/tls/fullchain.pem" })).toBe(1);
+    } finally {
+      await secure.stop(true);
+    }
+    // and against a plain port the two variables make it fail, as they
+    // would make the front itself speak TLS there
+    const open = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json(state) });
+    const plainArgv = health(composeYml({ ...ctx, port: String(open.port) }))!.test!.slice(1);
+    plainArgv[0] = process.execPath;
+    try {
+      expect(await ask(plainArgv, plain)).toBe(0);
+      expect(await ask(plainArgv, { ...plain, BORGO_TLS_CERT: "a", BORGO_TLS_KEY: "b" })).toBe(1);
+    } finally {
+      await open.stop(true);
+    }
+  }, EXTERNAL_TOOL_TIMEOUT);
+
+  // the certificate is not checked for 127.0.0.1 alone: a redirect would
+  // take the probe, with the check still off, wherever the answer says
+  test("a redirect from /healthz fails the probe: it is not followed", async () => {
+    const elsewhere = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ status: "ok" }) });
+    const redirecting = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.redirect(`http://127.0.0.1:${elsewhere.port}/healthz`, 302) });
+    const { BORGO_TLS_CERT: _cert, BORGO_TLS_KEY: _key, ...plain } = process.env;
+    try {
+      for (const yml of [composeYml({ ...ctx, port: String(redirecting.port) }), splitComposeYml({ ...ctx, port: String(redirecting.port) })]) {
+        const argv = (Bun.YAML.parse(yml) as { services: Record<string, { healthcheck?: { test: string[] } }> }).services;
+        const test = (argv.app ?? argv.front)!.healthcheck!.test.slice(1);
+        test[0] = process.execPath;
+        expect(await Bun.spawn(test, { env: plain, stdout: "ignore", stderr: "ignore" }).exited).toBe(1);
+      }
+      // and the place it was sent to does answer ok: followed, it would pass
+      expect((await (await fetch(`http://127.0.0.1:${redirecting.port}/healthz`)).json()).status).toBe("ok");
+    } finally {
+      await redirecting.stop(true);
+      await elsewhere.stop(true);
+    }
+  }, EXTERNAL_TOOL_TIMEOUT);
+
+  test("the file says why the probe does not check the certificate, and where alone that holds", () => {
+    for (const yml of [composeYml(ctx), splitComposeYml(ctx)]) {
+      expect(yml).toContain("rejectUnauthorized:false");
+      expect(yml).toContain("asks 127.0.0.1, which no certificate names");
+    }
+  });
 
   test("docker compose parses the file, healthcheck included", async () => {
     const docker = validator("BORGO_TEST_DOCKER", "docker");

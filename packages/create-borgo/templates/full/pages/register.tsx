@@ -1,4 +1,5 @@
 import { ApiError, CsrfField, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
+import { FormError } from "@/lib/form-error";
 import { pageHead } from "@/lib/head";
 
 export const head = pageHead("Register · {{name}}", "/register");
@@ -36,12 +37,12 @@ export default function Register({ actionData }: { actionData?: { error?: string
       <h1>Register</h1>
       <form method="post">
         <CsrfField />
-        <input name="username" placeholder="Username" autoComplete="username" />
-        <input name="email" type="email" placeholder="Email" autoComplete="email" />
-        <input name="password" type="password" placeholder="Password" autoComplete="new-password" />
+        <input name="username" aria-label="Username" placeholder="Username" autoComplete="username" />
+        <input name="email" type="email" aria-label="Email" placeholder="Email" autoComplete="email" />
+        <input name="password" type="password" aria-label="Password" placeholder="Password" autoComplete="new-password" />
         <button type="submit">Create account</button>
       </form>
-      {actionData?.error && <p className="error">{actionData.error}</p>}
+      <FormError of={actionData} />
       <p>
         Already registered? <a href="/login">Log in</a>
       </p>

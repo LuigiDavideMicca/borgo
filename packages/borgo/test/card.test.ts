@@ -172,6 +172,30 @@ describe("cardRoutes", () => {
     expect(w.lines).toEqual([expect.stringContaining("pages/account.tsx has a card and middleware.ts guards it")]);
   });
 
+  // (2.0) a guard is a guard: the card is drawn from an anonymous run and kept
+  // for everybody, so a page behind `export const guard` has none either
+  test("a page behind a guard export - its own, or a layout's - has no card", () => {
+    const guard = () => new Response(null, { status: 303, headers: { Location: "/login" } });
+    const own = route("account.tsx", { card: card({ origin }), guard });
+    const under = route("team/index.tsx", { card: card({ origin }) }, { layouts: [{ default: () => null, guard }] as never });
+    const open = route("about.tsx", { card: card({ origin }) });
+    const w = wiring([own, under, open]);
+    const cards = cardRoutes(w);
+    for (const [one, path] of [[own, "/account"], [under, "/team"]] as const) {
+      expect(cards.head(one, path, {}, {}, ctx, {})).toEqual({});
+      expect(cards.resolve(`/og${path}.png`, "")).toEqual({ missing: "the page here has no card" });
+    }
+    expect(cards.head(open, "/about", {}, {}, ctx, {}).meta).toHaveLength(8);
+    expect(w.lines).toEqual([
+      expect.stringContaining("pages/account.tsx has a card and a guard export covers it"),
+      expect.stringContaining("pages/team/index.tsx has a card and a guard export covers it"),
+    ]);
+    // a layout's card is a default: the guarded pages under it have none, and nothing is said
+    const quiet = wiring([route("in/index.tsx", {}, { layouts: [{ default: () => null, guard, card: card({ origin }) }] as never })]);
+    expect(cardRoutes(quiet).any).toBe(false);
+    expect(quiet.lines).toEqual([]);
+  });
+
   test("a page path api/middleware.go covers has no card, while its siblings do", () => {
     const post = route("blog/[slug].tsx", { card: card({ origin }) });
     const cards = cardRoutes(wiring([post], { pathGuard: (p) => p === "/blog/private" }));
@@ -346,6 +370,28 @@ describe("answerCard", () => {
     expect(lines).toEqual([expect.stringContaining("pages/broken.tsx: the card of /broken was not drawn - it threw: boom")]);
   });
 
+  test("a card that failed for one tenant is drawn for another", async () => {
+    let broken = true;
+    const page = route("tenant.tsx", { card: card({ origin }) });
+    const cards = cardRoutes(wiring([page]));
+    let runs = 0;
+    const ask = (said: string, minted = "4f2a") =>
+      answerCard(new Request("http://x/og/tenant.png"), new URL("http://x/og/tenant.png"), cards, {
+        runLoader: async () => {
+          runs++;
+          if (broken) throw new Error("boom");
+          return Response.redirect("http://x/login", 302);
+        },
+        contextFor: () => ctx, root: APP, publicDir, warn: () => {}, headers: { "X-Borgo-Tenant": `${minted}.${said}` },
+      });
+    expect((await ask("YQ"))!.status).toBe(500);
+    broken = false;
+    expect((await ask("Yg"))!.status).toBe(404);
+    // the first is remembered, whatever name its next page was minted
+    expect((await ask("YQ", "77aa"))!.status).toBe(500);
+    expect(runs).toBe(2);
+  });
+
   test("a card answers GET and HEAD only", async () => {
     const cards = cardRoutes(wiring([route("a.tsx", { card: card({ origin }) })]));
     const res = await answerCard(new Request("http://x/og/a.png", { method: "POST" }), new URL("http://x/og/a.png"), cards, {} as never);
@@ -481,16 +527,18 @@ describe("drawCard", () => {
     await drawCard(card, {}, ctx2, where);
     const order: string[] = [];
     const drawing = drawCard(card, {}, ctx2, where).then(() => order.push("card"));
-    await new Promise((r) => setTimeout(r, 20)).then(() => order.push("timer"));
+    await new Promise((r) => setTimeout(r, 1)).then(() => order.push("timer"));
     await drawing;
     expect(order).toEqual(["timer", "card"]);
   });
 
   test("a card that will not finish is stopped, and the next one is drawn", async () => {
     const card = defineCard({ render: () => frame("Hello") as never, alt: "x", fonts: [inter] });
+    // (one that takes three hundred milliseconds, so that a worker that is warm is not done within the one)
+    const slow = defineCard({ render: () => frame(String.fromCharCode(0x915, 0x94d).repeat(CARD_LIMITS.text / 2)) as never, alt: "x", fonts: [inter] });
     setCardTimeout(1);
     try {
-      await expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/took over 0.001s to draw and was stopped/);
+      await expect(drawCard(slow, {}, ctx2, where)).rejects.toThrow(/took over 0.001s to draw and was stopped/);
       await Bun.sleep(50);
     } finally {
       setCardTimeout(8_000);
@@ -508,8 +556,8 @@ describe("drawCard", () => {
       // the load longer than the draw is allowed, and the draw given room for a
       // cold worker's first card on a slow machine: 200 ms stopped it in a
       // container, where the first draw alone took longer
-      setCardLoadDelay(1_500);
-      setCardTimeout(1_000);
+      setCardLoadDelay(5_500);
+      setCardTimeout(5_000);
       expect(pngSize(await drawCard(card, {}, ctx2, where))).toEqual([1200, 630]);
     } finally {
       setCardTimeout(8_000);

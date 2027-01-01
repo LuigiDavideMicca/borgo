@@ -50,7 +50,7 @@ func agreementFront(t *testing.T, app *appMiddleware) http.Handler {
 	renderer := httptest.NewServer(routerLikeRenderer())
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	return newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {}), app: app}, u, testInternalKey, time.Second)
+	return newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {}), app: app}, u, testInternalKey, testRenderWait)
 }
 
 func agreementGet(h http.Handler, target string) *httptest.ResponseRecorder {

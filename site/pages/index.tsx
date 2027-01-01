@@ -39,7 +39,7 @@ const APP_BOX: Array<{ title: string; say: string; href: string }> = [
 const NEW: Array<{ title: string; say: string; href: string }> = [
   { title: "Pages on more than one core", say: "BORGO_RENDER_PROCESSES=2 runs two render processes behind the one Go front, and each request goes to the less busy one. The page cache and the limits stay shared; variables in your page modules do not.", href: doc("deploy", "more-than-one-core-for-the-pages") },
   { title: "Switched off when idle", say: "borgo deploy init fly and borgo deploy init cloudrun write the platform's configuration, for the image your Dockerfile already builds. An app with cron or jobs keeps one instance on.", href: doc("deploy", "switched-off-when-idle-fly-cloud-run") },
-  { title: "Every module of a folder", say: "import.meta.glob imports them all in one line, on the server and in the browser.", href: doc("recipes", "every-module-of-a-folder") },
+  { title: "Every module of a folder", say: "import.meta.glob imports them all in one line, on the server and in the browser.", href: doc("recipe-import-glob") },
   { title: "Pictures without sharp", say: "In an app without sharp, Bun now makes each picture in several sizes, in WebP and its own format. With sharp nothing changes, and you still get AVIF.", href: doc("images", "the-encoder") },
 ];
 
@@ -82,9 +82,9 @@ const SITE_BOX: Array<{ title: string; say: string; href: string }> = [
 const BOX = [...APP_BOX, ...SITE_BOX, ...SINCE_1_4, ...SINCE_1_6];
 
 const NOT: Array<{ title: string; say: string }> = [
-  { title: "No React Server Components", say: "Loaders returning serialized props are the model, with a runtime small enough to read." },
+  { title: "No React Flight", say: "Server components run on borgo's own engine, when you ask for it. Libraries that need React's protocol for them do not work here." },
   { title: "No edge or serverless targets", say: "One box, two processes, a reverse proxy. borgo will not deploy you to someone else's runtime." },
-  { title: "No plugin system", say: "The framework is small enough that the extension mechanism is reading the source and changing it." },
+  { title: "Packages add, and never change", say: "Code from elsewhere can add pages, routes, tables and jobs, listed in a file of yours. It gets no hook into your own pages and handlers." },
   { title: "Auth is mechanics, not policy", say: "Cookies, hashing, handlers, CSRF and sign-in through an OpenID Connect provider are provided. The user store, and who may do what, stay in your hands." },
 ];
 
@@ -538,7 +538,7 @@ export default function Home({ status, quickstart, greetGo, ssr, drift }: Props)
             Small, self-governing, <em>self-hosted</em>.
           </h2>
           <p className="sub" data-reveal>
-            You can read the whole thing: roughly thirty thousand lines of TypeScript and Go, comments included, with the reasoning threaded through them.
+            The source is there to read, in TypeScript and Go, with a comment line for every four of code saying why.
           </p>
           <p className="actions" data-reveal>
             <a className="btn primary" href={doc("getting-started")}>

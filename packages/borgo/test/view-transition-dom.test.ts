@@ -10,6 +10,7 @@ GlobalRegistrator.register({ url: "https://app.test/a" });
 Object.assign(globalThis, native);
 const { mount } = await import("../src/runtime");
 const { navigate, revalidate } = await import("../src/index");
+const { registerCsrf } = await import("../src/internal");
 
 const page = (name: string, extra: Partial<ClientPageModule> = {}): ClientPageModule => ({ default: () => name, ...extra }) as ClientPageModule;
 const route = (pattern: string, module: ClientPageModule, layouts: ClientRoute["layouts"] = []): ClientRoute => ({
@@ -51,6 +52,9 @@ const settle = async () => {
 };
 
 beforeAll(async () => {
+  // the react a file before this one registered put providers around the page,
+  // which the root below does not walk through (the files run in any order)
+  registerCsrf(null);
   document.body.innerHTML = '<div id="root"></div>';
   // the server's props answer for any page, naming the page it rendered
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -51,9 +51,12 @@ const ROOT_VALUES = [
   "redirect",
   "rewrite",
   "registerServiceWorker",
+  "resubscribe",
   "revalidate",
   "subscribe",
   // 1.3: what a time in the visitor's zone waits for (piazza's F27)
+  // for a component of a server page: an app writes it by hand
+  "useApi",
   "useHydrated",
   // 1.3: a site in more than one language - i18n.ts, and a language switcher
   "defineI18n",
@@ -94,6 +97,7 @@ const ROOT_VALUES = [
   // error for each field - and the pending state of an enhanced form
   "defineForm",
   "field",
+  "formMessage",
   "DEFAULT_FORM_MESSAGES",
   "useActionPending",
   // 1.4: the address of a page, from its route and its params, checked by tsc
@@ -102,7 +106,7 @@ const ROOT_VALUES = [
   // 1.4: sites.ts, more than one site from one process, and the hook a page
   // reads its site with
   "defineSites",
-  "useSite",
+  "useSite", "useTenant",
   // 1.6: pwa.ts, the app installed on a desk and on a phone; the hooks for what
   // opens its window again and for the browser's offer to install it; and a
   // link of the app's own read as a path of it (piazza's F47)
@@ -110,6 +114,14 @@ const ROOT_VALUES = [
   "openLink",
   "useInstall",
   "useLaunch",
+  // 2.0: a list walked a page at a time, as the api writes a borgo.Page
+  "pageItems",
+  "pages",
+  // 2.0: packages.ts, the list of the app's packages, and a package's record
+  // (what the app accepts of one is a file, packages.lock.json: no export)
+  "PackagesAdmin",
+  "definePackage",
+  "definePackages",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -121,7 +133,14 @@ const INTERNAL_VALUES = [
   "callExport",
   // what navigate() and revalidate() reach, and what the runtime fills
   "clientNavigator",
+  "dataPage",
   "csrfRuntime",
+  // 2.0: what the runtime tells borgo-framework/mutation of the data the browser holds
+  "heldPages",
+  "holdPages",
+  // and which page a component is rendered in: its address, and when its data was asked for
+  "pageFrames",
+  "withFrame",
   "islandRegistry",
   "registerCsrf",
   "registerIslands",
@@ -151,6 +170,8 @@ const INTERNAL_VALUES = [
   // the generated client entries for <Image> of a picture named at run time
   "registerImageRuntime",
   "imageRuntime",
+  // 2.0: the other sites of images.ts, registered apart so that an app that lists none ships no code for them
+  "registerImageRemote",
   // 1.4: the form action in flight, which the runtime sets and useActionPending reads
   "IDLE_ACTION",
   "setActionPending",
@@ -256,8 +277,10 @@ describe("package.json exports map", () => {
   // Removing an entry from `exports` is breaking, so it happens before 1.0 or
   // never. Re-adding one later is additive, which is why this is the safe
   // order: publish nothing you have no consumer for, add it back on demand.
-  test("./server is not published - nothing ever imported it", () => {
-    expect(Object.keys(pkg.exports)).not.toContain("./server");
+  // 2.0 gave the name to something else that has one: what a file of routes in
+  // api/*.ts imports
+  test("./server is what declares a route in TypeScript, and not the front server", () => {
+    expect(pkg.exports["./server"]).toBe("./src/route.ts");
   });
 
   // once a package declares `exports`, every path not listed is blocked,

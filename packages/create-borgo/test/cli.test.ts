@@ -165,14 +165,14 @@ const blockingHook = (label: string, which: string, body = "sleep 15\n") => {
 describe("template selection", () => {
   test("defaults to base when nothing is passed and stdin is not a tty", () => {
     expect(run(["app", NG]).code).toBe(0);
-    // base is the only template with islands/
-    expect(existsSync(join(cwd, "app", "islands"))).toBe(true);
+    // base is the only template with a counter
+    expect(existsSync(join(cwd, "app", "components", "Counter.tsx"))).toBe(true);
     expect(existsSync(join(cwd, "app", "pages", "live.tsx"))).toBe(true);
   });
 
   for (const [template, marker] of [
     ["minimal", "pages/index.tsx"],
-    ["base", "islands/Counter.tsx"],
+    ["base", "components/Counter.tsx"],
     ["full", "pages/login.tsx"],
     ["site", "theme.ts"],
   ] as const) {
@@ -240,7 +240,7 @@ describe("template selection", () => {
       "lib/content.ts",
       "lib/head.ts",
       "lib/card.tsx",
-      "islands/ThemeToggle.tsx",
+      "components/ThemeToggle.tsx",
       "fonts.ts",
       "fonts/newsreader/LICENSE.txt",
       "images/hero.jpg",
@@ -291,6 +291,54 @@ describe("template selection", () => {
   });
 });
 
+describe("intarsio", () => {
+  const engine = (app: string) => (pkg(app) as unknown as { borgo?: { engine?: string } }).borgo?.engine;
+
+  for (const template of ["base", "minimal", "full", "site"]) {
+    test(`${template}: suggested, and taken when nothing is asked`, () => {
+      const { code, out } = run(["app", "--template", template, NG]);
+      expect(code).toBe(0);
+      expect(engine("app")).toBe("intarsio");
+      expect(out).toMatch(/engine +intarsio/);
+    });
+
+    // a page of the one with the engine of the other does not build, or ships
+    // the whole page where it meant a button
+    for (const flag of ["--intarsio", "--no-intarsio"]) {
+      test(`${template} ${flag}: the pages and the readme are those of that answer, and nothing of the other is left`, () => {
+        expect(run(["app", "--template", template, flag, NG]).code).toBe(0);
+        const files = [...new Bun.Glob("**/*").scanSync({ cwd: join(cwd, "app"), dot: true })].map((f) => f.replaceAll("\\", "/"));
+        const text = (f: string) => readFileSync(join(cwd, "app", f), "utf8");
+        const code = files.filter((f) => f.endsWith(".tsx"));
+        expect(files.filter((f) => f.startsWith("_intarsio"))).toEqual([]);
+        expect(text("README.md")).not.toMatch(/<!-- (if|end)/);
+        expect(text("README.md")).toContain(`"engine": "${flag === "--intarsio" ? "intarsio" : "react"}"`);
+        if (flag === "--intarsio") {
+          expect(files.filter((f) => f.startsWith("islands/") || f === "lib/emptied.tsx")).toEqual([]);
+          for (const page of code.filter((f) => f.startsWith("pages/") && !f.endsWith("_layout.tsx"))) {
+            expect(`${page} ${text(page).includes("export const hydrate = false")}`).toBe(`${page} true`);
+          }
+        } else {
+          expect(code.filter((f) => /"use client"|useApi/.test(text(f)))).toEqual([]);
+        }
+        // what a page imports of the app is there
+        for (const f of code) {
+          for (const [, from] of text(f).matchAll(/from "@\/((?:components|lib)\/[^"]+)"/g)) {
+            expect(`${f}: ${from} ${files.some((x) => x === `${from}.tsx` || x === `${from}.ts`)}`).toBe(`${f}: ${from} true`);
+          }
+        }
+      });
+    }
+
+    test(`${template}: --no-intarsio leaves the pages to react, and says so in package.json`, () => {
+      const { code, out } = run(["app", "--template", template, "--no-intarsio", NG]);
+      expect(code).toBe(0);
+      expect(engine("app")).toBe("react");
+      expect(out).toMatch(/engine +react/);
+    });
+  }
+});
+
 describe("tailwind", () => {
   test("off by default: scss stays, the tailwind stylesheet is removed", () => {
     run(["app", NG]);
@@ -299,6 +347,7 @@ describe("tailwind", () => {
     expect(existsSync(join(cwd, "app", "tailwind.css"))).toBe(false);
     expect(pkg("app").scripts.dev).toBe("borgo dev");
     expect(pkg("app").devDependencies.tailwindcss).toBeUndefined();
+    expect(existsSync(join(cwd, "app", "packages.ts"))).toBe(false);
   });
 
   for (const template of ["minimal", "base", "full"] as const) {
@@ -314,14 +363,21 @@ describe("tailwind", () => {
       expect(css.length).toBeGreaterThan(200);
 
       const p = pkg("app");
-      // export compiles css too: without the flag it deletes the app's only
-      // stylesheet out of a gitignored directory
+      // the stylesheet's first import is what makes it Tailwind's (borgo
+      // 2.0): the scripts carry no flag, and none has to be remembered
+      expect(css.trimStart().startsWith('@import "tailwindcss";')).toBe(true);
       for (const script of ["dev", "build", "start", "export"] as const) {
-        expect(`${script}: ${p.scripts[script]}`).toContain("--tailwind");
+        expect(`${script}: ${p.scripts[script]}`).not.toContain("--tailwind");
       }
       expect(p.devDependencies.tailwindcss).toBeTruthy();
       expect(p.devDependencies["@tailwindcss/postcss"]).toBeTruthy();
       expect(p.devDependencies.postcss).toBeTruthy();
+      // Tailwind is a package the app lists (borgo 2.0): the line that compiles style.css
+      const listed = readFileSync(join(app, "packages.ts"), "utf8");
+      expect(listed).toContain('import tailwind from "borgo-framework/tailwind";');
+      expect(listed).toContain("definePackages([tailwind()])");
+      // and accepted, so the first build needs no other command
+      expect(JSON.parse(readFileSync(join(app, "packages.lock.json"), "utf8"))).toEqual({ version: 2, packages: { tailwind: { adds: ["style"] } } });
     });
   }
 
@@ -340,7 +396,7 @@ describe("tailwind", () => {
     expect(css).toContain(".theme button[aria-pressed=true]");
     const p = pkg("web");
     for (const script of ["dev", "build", "start"] as const) {
-      expect(`${script}: ${p.scripts[script]}`).toContain("--tailwind");
+      expect(`${script}: ${p.scripts[script]}`).not.toContain("--tailwind");
     }
   });
 
@@ -1030,18 +1086,18 @@ describe("git", () => {
   // long and still prints the same words.
   test("a follow-up probe that hangs is bounded far shorter than the first", () => {
     const fsmonitor = join(cwd, "slow-fsmonitor.sh");
-    writeScript(fsmonitor, "#!/bin/sh\nsleep 15\n");
+    writeScript(fsmonitor, "#!/bin/sh\nsleep 30\n");
     const env = gitConfig(
       "fsmonitor",
       `[core]\n\tfsmonitor = ${fsmonitor.replaceAll("\\", "/")}\n${IDENTITY_CONFIG}`,
     );
     const started = Date.now();
-    const { code, out } = run(["app"], { ...env, BORGO_SPAWN_TIMEOUT_MS: "5000" });
+    const { code, out } = run(["app"], { ...env, BORGO_SPAWN_TIMEOUT_MS: "12000" });
     const elapsed = Date.now() - started;
     expect(code).toBe(0);
     onlyGitLine(out, "unresponsive");
     // one full bound for the command, a tenth of it for the probe - not two
-    expect(elapsed).toBeLessThan(8_500);
+    expect(elapsed).toBeLessThan(22_000);
     // and with nothing confirmed, nothing is claimed
     expect(out).toContain("the repository is at app/");
     expect(out).toContain("git log");
@@ -1348,7 +1404,8 @@ describe("linter", () => {
     run(["app", "--linter", "biome", "--tailwind", NG]);
     const p = pkg("app");
     expect(p.scripts.dev).toContain("borgo dev");
-    expect(p.scripts.dev).toContain("--tailwind");
+    expect(p.scripts.dev).not.toContain("--tailwind");
+    expect(p.devDependencies.tailwindcss).toBeTruthy();
     expect(p.scripts.build).toContain("borgo build");
   });
 });
@@ -1361,7 +1418,7 @@ describe("--yes", () => {
     expect(code).toBe(0);
     expect(out).toContain("created app/");
     // the documented defaults
-    expect(existsSync(join(cwd, "app", "islands"))).toBe(true); // base
+    expect(existsSync(join(cwd, "app", "components", "Counter.tsx"))).toBe(true); // base
     expect(existsSync(join(cwd, "app", "style.scss"))).toBe(true); // no tailwind
     expect(existsSync(join(cwd, "app", "Dockerfile"))).toBe(true); // docker
     expect(existsSync(join(cwd, "app", ".vscode"))).toBe(true); // vscode
@@ -1464,6 +1521,8 @@ describe("the scaffolded tree", () => {
     expect(tsconfig).toContain(".borgo/api-types.d.ts");
     // 1.4: the routes href() is typed by, which the build writes
     expect(tsconfig).toContain(".borgo/page-routes.d.ts");
+    // 2.0: the types a package of packages.ts writes, in a folder "**/*" does not reach
+    expect(tsconfig).toContain(".borgo/packages/**/*.d.ts");
     // and kept, like the api's types, so a clone that was never built checks its links
     expect(readFileSync(join(cwd, "app", ".gitignore"), "utf8").split(/\r?\n/)).toContain("!.borgo/page-routes.d.ts");
   });
@@ -1483,7 +1542,8 @@ describe("the scaffolded tree", () => {
     run(["app", "--template", "full", "--tailwind", "--linter", "eslint", NG]);
     const p = pkg("app");
     expect(p.name).toBe("app");
-    expect(p.scripts.dev).toContain("--tailwind");
+    expect(p.scripts.dev).not.toContain("--tailwind");
+    expect(p.devDependencies.tailwindcss).toBeTruthy();
     expect(p.scripts.lint).toBe("eslint .");
     expect(p.dependencies["borgo-framework"]).toBeTruthy();
   });
@@ -1558,7 +1618,7 @@ describe("the export script every template advertises", () => {
 
   for (const template of ["minimal", "base", "full"] as const) {
     test(`${template} advertises export and ships a page export can prerender`, async () => {
-      expect(run([template, "--template", template, NG]).code).toBe(0);
+      expect(run([template, "--template", template, ...(template === "full" ? ["--no-intarsio"] : []), NG]).code).toBe(0);
       linkDeps(template);
       // the promise, in both places it is made
       expect(pkg(template).scripts.export).toContain("borgo export");
@@ -1588,7 +1648,7 @@ describe("the export script every template advertises", () => {
     const gomod = join(cwd, app, "go.mod");
     writeFileSync(
       gomod,
-      `${readFileSync(gomod, "utf8")}\nreplace github.com/LuigiDavideMicca/borgo => ${repoRoot.replaceAll("\\", "/")}\n`,
+      `${readFileSync(gomod, "utf8")}\nreplace github.com/LuigiDavideMicca/borgo/v2 => ${repoRoot.replaceAll("\\", "/")}\n`,
     );
     writeFileSync(join(cwd, app, "go.sum"), readFileSync(join(repoRoot, "go.sum")));
     const tidy = Bun.spawnSync(["go", "mod", "tidy"], { cwd: join(cwd, app), stdout: "pipe", stderr: "pipe" });
@@ -1608,9 +1668,13 @@ describe("the export script every template advertises", () => {
   // the command itself, exit code read: a page export refuses (a csrf token, a
   // nonce) is invisible to the partition above and still exits 1. Skipped
   // where there is no go, the way the golden borgogen test is; ci has one.
-  for (const template of ["minimal", "base", "full"] as const) {
-    test.skipIf(!hasGo)(`${template}'s \`bun run export\` exits 0 and publishes a site`, () => {
-      expect(run([template, "--template", template, NG]).code).toBe(0);
+  // go mod tidy, a go build and a bundle, in that order and mostly the first: 6 to 10
+  // seconds with the modules on disk, more than 80 with a cache that is cold or
+  // a machine at other work. The limit is for a hang, not for that
+  const EXPORT_LIMIT = 600_000;
+  for (const [template, engine] of [["minimal", "--intarsio"], ["base", "--intarsio"], ["minimal", "--no-intarsio"], ["base", "--no-intarsio"], ["full", "--no-intarsio"]] as const) {
+    test.skipIf(!hasGo)(`${template} ${engine}: \`bun run export\` exits 0 and publishes a site`, () => {
+      expect(run([template, "--template", template, engine, NG]).code).toBe(0);
       linkDeps(template);
       pointGoAtCheckout(template);
       const { code, out } = exportSite(template);
@@ -1620,8 +1684,15 @@ describe("the export script every template advertises", () => {
       const site = join(cwd, template, "dist", "site");
       const pages = [...new Bun.Glob("**/*.html").scanSync({ cwd: site })];
       expect(`${template}: ${pages.length > 0}`).toBe(`${template}: true`);
-    }, 180_000);
+    }, EXPORT_LIMIT);
   }
+
+  // every page of it says who is signed in, which no file can
+  test("full with intarsio offers no export, in its scripts or its readme", () => {
+    expect(run(["app", "--template", "full", NG]).code).toBe(0);
+    expect(pkg("app").scripts.export).toBeUndefined();
+    expect(readFileSync(join(cwd, "app", "README.md"), "utf8")).not.toContain("bun run export");
+  });
 
   // base's home is the page a static host serves first, so it is the one page
   // that has to export: the form action lives on /hello/:name, whose loader
@@ -1636,12 +1707,12 @@ describe("the export script every template advertises", () => {
     expect(existsSync(home)).toBe(true);
     expect(readFileSync(home, "utf8")).not.toContain("__borgo_csrf");
     expect(out).toMatch(/\/hello\/:name\s+skipped/);
-  }, 180_000);
+  }, EXPORT_LIMIT);
 
   // minimal has one page and that page has a loader, so it can only be
   // exportable by opting in - there is no second page to carry the export
   test("minimal's only page opts in, because its loader would otherwise skip it", async () => {
-    run(["app", "--template", "minimal", NG]);
+    run(["app", "--template", "minimal", "--no-intarsio", NG]);
     linkDeps("app");
     const page = (await import(
       pathToFileURL(join(cwd, "app", "pages", "index.tsx")).href
@@ -1878,6 +1949,7 @@ describe("refusals", () => {
     expect(code).toBe(0);
     for (const flag of [
       "--template",
+      "--intarsio",
       "--tailwind",
       "--git",
       "--docker",
@@ -1888,7 +1960,7 @@ describe("refusals", () => {
       expect(out).toContain(flag);
     }
     // the negative twins are documented too
-    for (const flag of ["--no-tailwind", "--no-git", "--no-docker", "--no-vscode", "--no-linter"]) {
+    for (const flag of ["--no-intarsio", "--no-tailwind", "--no-git", "--no-docker", "--no-vscode", "--no-linter"]) {
       expect(out).toContain(flag);
     }
     for (const t of ["minimal", "base", "full"]) expect(out).toContain(t);
@@ -1963,16 +2035,16 @@ describe("the process ends", () => {
   };
 
   test("an interactive run exits on its own once every question is answered", async () => {
-    // template, tailwind, linter, git, docker, vscode, install+start
-    expect(await interactive("2\ny\n1\ny\ny\ny\nn\n")).toBe(0);
+    // template, intarsio, tailwind, linter, git, docker, vscode, install+start
+    expect(await interactive("2\ny\ny\n1\ny\ny\ny\nn\n")).toBe(0);
     expect(existsSync(join(cwd, "app"))).toBe(true);
   }, 30_000);
 
   test("the interactive answers are the tree that gets built", async () => {
-    // minimal, tailwind, biome, no git, no docker, no vscode, no install
-    expect(await interactive("2\ny\n1\nn\nn\nn\nn\n")).toBe(0);
+    // minimal, no intarsio, tailwind, biome, no git, no docker, no vscode, no install
+    expect(await interactive("2\nn\ny\n1\nn\nn\nn\nn\n")).toBe(0);
     const app = join(cwd, "app");
-    expect(existsSync(join(app, "islands"))).toBe(false); // minimal
+    expect(existsSync(join(app, "components"))).toBe(false); // minimal
     expect(existsSync(join(app, "style.css"))).toBe(true); // tailwind
     expect(existsSync(join(app, "biome.json"))).toBe(true); // biome
     expect(existsSync(join(app, ".git"))).toBe(false);
@@ -1981,9 +2053,9 @@ describe("the process ends", () => {
   }, 30_000);
 
   test("a bare enter at every question takes the documented defaults", async () => {
-    expect(await interactive("\n\n\n\n\n\n\n")).toBe(0);
+    expect(await interactive("\n\n\n\n\n\n\n\n")).toBe(0);
     const app = join(cwd, "app");
-    expect(existsSync(join(app, "islands"))).toBe(true); // base
+    expect(existsSync(join(app, "components", "Counter.tsx"))).toBe(true); // base
     expect(existsSync(join(app, "style.scss"))).toBe(true); // no tailwind
     expect(existsSync(join(app, "biome.json"))).toBe(false); // no linter
     expect(existsSync(join(app, ".git"))).toBe(true); // git
@@ -2145,11 +2217,11 @@ describe("installing and starting", () => {
     return finished;
   };
 
-  // template, tailwind, linter, git, docker, vscode - and nothing after them
-  const SIX_ANSWERS = "2\nn\n3\nn\nn\nn\n";
+  // template, intarsio, tailwind, linter, git, docker, vscode - and nothing after them
+  const SEVEN_ANSWERS = "2\nn\nn\n3\nn\nn\nn\n";
 
   test("--no-install asks nothing about installing, and reads no answer for it", async () => {
-    const { code, out } = await prompted(["app", "--no-install"], SIX_ANSWERS);
+    const { code, out } = await prompted(["app", "--no-install"], SEVEN_ANSWERS);
     expect(code).toBe(0);
     // the question that used to be asked and thrown away
     expect(out).not.toContain("install dependencies and start");
@@ -2161,7 +2233,7 @@ describe("installing and starting", () => {
   }, 40_000);
 
   test("--no-install with --start still asks nothing: both halves are written", async () => {
-    const { code, out } = await prompted(["app", "--no-install", "--start"], SIX_ANSWERS);
+    const { code, out } = await prompted(["app", "--no-install", "--start"], SEVEN_ANSWERS);
     expect(code).toBe(0);
     expect(out).not.toContain("install dependencies");
     expect(existsSync(join(cwd, "app", "node_modules"))).toBe(false);
@@ -2171,8 +2243,8 @@ describe("installing and starting", () => {
   test("--install asks about the dev server alone, not about installing again", async () => {
     const empty = join(cwd, ".no-tools");
     mkdirSync(empty, { recursive: true });
-    // seven answers: the six above plus the start question this run may ask
-    const { out } = await prompted(["app", "--install"], `${SIX_ANSWERS}n\n`, {
+    // eight answers: the seven above plus the start question this run may ask
+    const { out } = await prompted(["app", "--install"], `${SEVEN_ANSWERS}n\n`, {
       PATH: empty,
       Path: empty,
     });
@@ -2183,7 +2255,7 @@ describe("installing and starting", () => {
 
   test("the last of --install and --no-install wins, and only it decides", async () => {
     // --install last: installing is settled, starting is still open
-    const on = await prompted(["a", "--no-install", "--install"], `${SIX_ANSWERS}n\n`, {
+    const on = await prompted(["a", "--no-install", "--install"], `${SEVEN_ANSWERS}n\n`, {
       PATH: join(cwd, ".no-tools"),
       Path: join(cwd, ".no-tools"),
     });
@@ -2191,7 +2263,7 @@ describe("installing and starting", () => {
     expect(on.out).not.toContain("install dependencies and start");
 
     // --no-install last: nothing is open, so nothing is asked
-    const off = await prompted(["b", "--install", "--no-install"], SIX_ANSWERS);
+    const off = await prompted(["b", "--install", "--no-install"], SEVEN_ANSWERS);
     expect(off.code).toBe(0);
     expect(off.out).not.toContain("install dependencies");
     expect(existsSync(join(cwd, "b", "node_modules"))).toBe(false);

@@ -1,6 +1,8 @@
 # Design note: packages that add to an app
 
-Status: a design, not built. Nothing on this page exists in 1.4, and no app should write code against it. It is here so that the first package that needs it - a CMS built for borgo - is built against a surface decided in advance, and so that the commitments below can be argued with before they are made.
+Status: superseded. 2.0 built this surface, with changes: the guide is [packages.md](../packages.md) and the decisions as made are in [design/packages.md](packages.md). What follows is the earlier note, kept as it was written.
+
+Status then: a design, not built. Nothing on this page exists in 1.4, and no app should write code against it. It is here so that the first package that needs it - a CMS built for borgo - is built against a surface decided in advance, and so that the commitments below can be argued with before they are made.
 
 ## The problem
 

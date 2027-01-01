@@ -1,4 +1,5 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Request } from "@playwright/test";
+import { hold, hydrated } from "./page";
 
 async function seedTasks(request: APIRequestContext, prefix: string, count: number) {
   const ids: number[] = [];
@@ -13,6 +14,22 @@ async function deleteTasks(request: APIRequestContext, ids: number[]) {
   for (const id of ids) await request.delete(`/api/tasks/${id}`);
 }
 
+// Pressed, the loader has run once more: the number on screen is the one the answer to this very press brought. (The
+// counter is the server's, and other specs open the same page meanwhile)
+async function again(page: Page, before: number): Promise<number> {
+  const asked: string[] = [];
+  const note = (r: Request) => void (r.url().includes("__borgo=props") && asked.push(r.url()));
+  page.on("request", note);
+  const answer = page.waitForResponse((r) => r.url().includes("__borgo=props"));
+  await page.getByTestId("again").click();
+  const runs = Number(/"runs":(\d+)/.exec(await (await answer).text())![1]);
+  expect(runs).toBeGreaterThan(before);
+  await expect(page.getByTestId("runs")).toHaveText(String(runs));
+  expect(asked).toHaveLength(1);
+  page.off("request", note);
+  return runs;
+}
+
 test("viewport links prefetch their route chunk without interaction", async ({ page }) => {
   const chunk = page.waitForRequest(/\/assets\/(slow|hydration)-\w+\.js/, { timeout: 10_000 });
   await page.goto("/");
@@ -21,7 +38,7 @@ test("viewport links prefetch their route chunk without interaction", async ({ p
 
 test("hover prefetches props once and the click consumes them", async ({ page }) => {
   await page.goto("/");
-  await page.waitForTimeout(300);
+  await hydrated(page);
 
   const propsRequests: string[] = [];
   page.on("request", (r) => {
@@ -29,7 +46,7 @@ test("hover prefetches props once and the click consumes them", async ({ page })
   });
 
   await page.hover('nav a[href="/slow"]');
-  await expect.poll(() => propsRequests.length, { timeout: 5000 }).toBe(1);
+  await expect.poll(() => propsRequests.length).toBe(1);
 
   await page.evaluate(() => ((window as any).__stayed = true));
   await page.click('nav a[href="/slow"]');
@@ -93,6 +110,42 @@ test("scroll position restores on back and forward", async ({ page, request }) =
   }
 });
 
+// the position goes back two frames after the page is drawn, and on a slow machine those take long. A page that is
+// shorter than the one it follows is moved by the browser at once, and that is saved under its entry after 100 ms: where
+// it was must have been read before
+test("a step back goes where the page was when the frames after it are slow", async ({ page, request }) => {
+  const ids = await seedTasks(request, "slow frames seed", 25);
+  try {
+    await page.addInitScript(() => {
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (then) => frame(() => setTimeout(() => then(performance.now()), 300));
+    });
+    await page.goto("/");
+    await page.addStyleTag({ content: "main { min-height: 3000px; } html { overflow-anchor: none; }" });
+    await page.waitForTimeout(700);
+    await page.evaluate(() => window.scrollTo(0, 200));
+    const scrollY = () => page.evaluate(() => window.scrollY).catch(() => NaN);
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem(`borgo:scroll:${history.state?.__borgo}`))).toBe("0,200");
+    await page.locator('ul a[href^="/tasks/"]').first().dispatchEvent("click");
+    await expect(page.locator("a", { hasText: "Back home" })).toBeVisible();
+    await expect.poll(scrollY).toBe(0);
+    // what the browser does to a page that is shorter, at a moment the test knows: when the page is there again
+    await page.evaluate(() => {
+      new MutationObserver((_, seen) => {
+        if (!document.querySelector('ul a[href^="/tasks/"]')) return;
+        seen.disconnect();
+        window.scrollTo(0, 90);
+        (window as any).__moved = true;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.goBack();
+    // (the page that is left stands at 0: nothing but the restore brings 200)
+    await expect.poll(() => page.evaluate(() => [(window as any).__moved, window.scrollY])).toEqual([true, 200]);
+  } finally {
+    await deleteTasks(request, ids);
+  }
+});
+
 // going back renders the destination only when its props arrive, and until
 // then the page being left is still on screen and still scrollable. A scroll
 // of that page in the meantime must be saved as its own position: saved under
@@ -102,9 +155,10 @@ test("a scroll while going back does not overwrite the position the page returns
   try {
     await page.goto("/");
     await page.addStyleTag({ content: "main { min-height: 3000px; } html { overflow-anchor: none; }" });
+    await hydrated(page);
     await page.evaluate(() => scrollTo(0, 300));
     // the debounced save lands
-    await page.waitForTimeout(300);
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem(`borgo:scroll:${history.state?.__borgo}`))).toBe("0,300");
     const href = await page.evaluate(() => {
       const links = [...document.querySelectorAll('ul a[href^="/tasks/"]')];
       const hit = links.find((a) => {
@@ -146,18 +200,17 @@ test("a scroll while going back does not overwrite the position the page returns
 test("a second navigation wins over a slower first one", async ({ page }) => {
   // must start on a hydrated page: hydrate=false pages have no client nav
   await page.goto("/");
-  await page.waitForTimeout(300);
+  await hydrated(page);
   // hold the first navigation's props fetch so the second finishes first
-  await page.route(/\/slow\?.*__borgo=props/, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    await route.continue();
-  });
+  const first = await hold(page, /\/slow\?.*__borgo=props/);
 
   await page.click('nav a[href="/slow"]');
+  await first.asked;
   await page.click('nav a[href="/"]');
   await expect(page.locator("h1")).toHaveText("Tasks");
 
   // the delayed response lands now: it must not render /slow over home
+  await first.go();
   await page.waitForTimeout(1200);
   await expect(page.locator("h1")).toHaveText("Tasks");
   expect(new URL(page.url()).pathname).toBe("/");
@@ -166,6 +219,7 @@ test("a second navigation wins over a slower first one", async ({ page }) => {
 test("head updates on client navigation", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveTitle("Tasks · borgo");
+  await hydrated(page);
   await page.click('nav a[href="/slow"]');
   await expect(page).toHaveTitle("Streaming · borgo tasks");
 });
@@ -193,14 +247,12 @@ test("a clobbered history.state degrades to top-scroll, not a crash", async ({ p
 // link and a redirecting action, called from a page's own code (piazza's F19)
 test("revalidate() runs the loader again and keeps the page's state", async ({ page }) => {
   await page.goto("/steps");
+  await hydrated(page);
   await expect(page.getByTestId("clicks")).toHaveText("0");
   const first = Number(await page.getByTestId("runs").textContent());
   await page.evaluate(() => ((window as any).__stayed = true));
 
-  await page.getByTestId("again").click();
-  await expect(page.getByTestId("runs")).toHaveText(String(first + 1));
-  await page.getByTestId("again").click();
-  await expect(page.getByTestId("runs")).toHaveText(String(first + 2));
+  await again(page, await again(page, first));
   await expect(page.getByTestId("clicks")).toHaveText("2"); // state a reload would have lost
   expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
   expect(new URL(page.url()).pathname).toBe("/steps");
@@ -208,6 +260,7 @@ test("revalidate() runs the loader again and keeps the page's state", async ({ p
 
 test("navigate() goes there as a clicked link would, with a history entry", async ({ page }) => {
   await page.goto("/steps");
+  await hydrated(page);
   await page.evaluate(() => ((window as any).__stayed = true));
   await page.getByTestId("go").click();
   await expect(page.locator("h1")).toHaveText("Streaming SSR");
@@ -222,6 +275,7 @@ test("navigate() goes there as a clicked link would, with a history entry", asyn
 test("navigate(to, { replace: true }) leaves no entry to come back to", async ({ page }) => {
   await page.goto("/");
   await page.goto("/steps");
+  await hydrated(page);
   await page.getByTestId("swap").click();
   await expect(page.locator("h1")).toHaveText("About");
   expect(new URL(page.url()).pathname).toBe("/about");
@@ -235,6 +289,7 @@ test("navigate(to, { replace: true }) leaves no entry to come back to", async ({
 // csrf, so a mutation that arrives proves the header rode along
 test("api() from a hydrated page reaches a mutating route, and a refusal is an ApiError", async ({ page, request }) => {
   await page.goto("/steps");
+  await hydrated(page);
   await page.getByTestId("make").click();
   await expect(page.getByTestId("made")).toHaveText(/^\d+$/);
   const id = Number(await page.getByTestId("made").textContent());
@@ -260,6 +315,7 @@ test("a rewritten page hydrates as the page that was rendered, at the address th
   await page.goto("/walk");
   await expect(page.locator("h1")).toHaveText("Steps");
   expect(new URL(page.url()).pathname).toBe("/walk");
+  await hydrated(page);
   await page.evaluate(() => ((window as any).__stayed = true));
   await page.getByTestId("again").click();
   await expect(page.getByTestId("clicks")).toHaveText("1"); // hydrated: the click was heard
@@ -273,9 +329,8 @@ test("a client navigation to a rewritten address renders the page the server cho
   // the layout asks who is signed in once it has hydrated: a link put into a
   // <main> react has not taken over yet is removed by the hydration, and the
   // click then waits for an element that is gone (seen under a loaded machine)
-  const hydrated = page.waitForResponse("**/api/session");
   await page.goto("/steps");
-  await hydrated;
+  await hydrated(page);
   await page.evaluate(() => ((window as any).__stayed = true));
   await page.evaluate(() => {
     const a = document.createElement("a");
@@ -297,7 +352,7 @@ test("a client navigation to a rewritten address renders the page the server cho
 // it read as a link to the page itself and fetched its props again
 test('a bare "#" link is the browser\'s: no props are fetched and the page stays', async ({ page }) => {
   await page.goto("/steps");
-  await page.waitForTimeout(300);
+  await hydrated(page);
   const fetched: string[] = [];
   page.on("request", (r) => {
     if (r.url().includes("__borgo=props")) fetched.push(r.url());
@@ -330,11 +385,11 @@ test("a rewritten address with no page of its own revalidates in place", async (
   await page.goto("/ramble");
   await expect(page.locator("h1")).toHaveText("Steps");
   expect(new URL(page.url()).pathname).toBe("/ramble");
+  await hydrated(page);
   const runs = Number(await page.getByTestId("runs").textContent());
   await page.evaluate(() => ((window as any).__stayed = true));
-  await page.getByTestId("again").click();
+  await again(page, runs);
   await expect(page.getByTestId("clicks")).toHaveText("1");
-  await expect(page.getByTestId("runs")).toHaveText(String(runs + 1));
   expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
   expect(new URL(page.url()).pathname).toBe("/ramble");
   expect(errors).toEqual([]);

@@ -9,14 +9,14 @@
 //
 // It lives under testdata/ so the go tool never builds or vets it as part of
 // the repo module; golden.test.ts copies it into a throwaway module that
-// replaces github.com/LuigiDavideMicca/borgo with this checkout, and runs
+// replaces github.com/LuigiDavideMicca/borgo/v2 with this checkout, and runs
 // borgogen there.
 package api
 
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 type Note struct {
@@ -78,5 +78,5 @@ func GetNote(w http.ResponseWriter, r *http.Request) {
 //borgo:route DELETE /api/notes/{id}
 func DeleteNote(w http.ResponseWriter, r *http.Request) {
 	borgo.Push("notes", "deleted", 1)
-	borgo.WriteJSON(w, http.StatusOK, Deleted{OK: true})
+	borgo.JSON(w, http.StatusOK, Deleted{OK: true})
 }

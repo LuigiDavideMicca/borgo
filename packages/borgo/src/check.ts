@@ -17,6 +17,10 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { blocks, readLimited, unescapeXml } from "./indexnow";
+import { bridgeNotes } from "./openapi";
+import { appQuestions, mistakeLine, themeLine } from "./permission-calls";
+import { staleGuards } from "./route-attributes";
+import { INTARSIO_FLAG } from "./ssr-string/switches";
 import { startEnv } from "./util";
 
 export type Severity = "error" | "warning";
@@ -82,7 +86,7 @@ export type CheckArgv =
   | { ok: false; reason: string };
 
 export const CHECK_USAGE =
-  "borgo check [http://127.0.0.1:3000] [--max-pages 500] [--widths 360,393,430] [--no-browser | --browser] [--ignore /_u/] [--fragments error|warn|off] [--site <id> | --host <name> | --all-sites] [--strict] [--json]";
+  "borgo check [http://127.0.0.1:3000] [--max-pages 500] [--widths 360,393,430] [--no-browser | --browser] [--ignore /_u/] [--fragments error|warn|off] [--site <id> | --host <name> | --all-sites] [--strict] [--json] [--intarsio]";
 export const PHONE_WIDTHS = [360, 393, 430];
 const TIMEOUT_MS = 20_000;
 const HTML_BYTES = 10 * 1024 * 1024;
@@ -105,7 +109,7 @@ export function parseCheckArgv(argv: readonly string[]): CheckArgv {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const value = () => (arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i]);
-    if (arg === "--tailwind" || arg === "--debug") continue;
+    if (arg === "--tailwind" || arg === "--debug" || arg === INTARSIO_FLAG) continue;
     if (arg === "--help" || arg === "-h") help = true;
     else if (arg === "--strict") strict = true;
     else if (arg === "--json") json = true;
@@ -321,6 +325,22 @@ class Site {
     url.hash = "";
     return this.target + url.pathname + url.search;
   }
+}
+
+// what the browser of the check may ask for. `loopbackOnly`: an address of
+// this machine, by a loopback name or address, and what is no request at all
+export function browserMayAsk(address: string, loopbackOnly: boolean): boolean {
+  if (!loopbackOnly) return true;
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "about:") return true;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
 }
 
 async function follow(url: string, fetcher: NonNullable<CheckOptions["fetcher"]>, site: Site, method: "GET" | "HEAD"): Promise<Fetched> {
@@ -748,6 +768,14 @@ async function browserChecks(
     for (const width of widths) {
       const context = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
       await context.addInitScript(LISTEN_CSP);
+      // a check an agent's tool started (borgo mcp) is this machine's alone:
+      // what a page names elsewhere - a script, an image, a redirect - is not fetched
+      if (process.env.BORGO_CHECK_LOOPBACK_ONLY === "1") {
+        await context.route(
+          (url: URL) => !browserMayAsk(url.href, true),
+          (route: any) => route.abort("blockedbyclient"),
+        );
+      }
       // what --ignore leaves to the proxy is not asked of the app here either:
       // answered empty, so a counter's script is no 404 in the console
       if (site.ignore.length) {
@@ -774,6 +802,8 @@ async function browserChecks(
         page.on("pageerror", (e: Error) => errors.push(e.message));
         try {
           await page.goto(url, { waitUntil: "load", timeout: TIMEOUT_MS });
+          // (a page whose client components wait to be near is looked at as it is once they are live: boundary-wait.ts)
+          await page.evaluate("self.__bw && void dispatchEvent(new Event('keydown'))");
           // what hydration lays out after load
           await page.waitForTimeout(250);
           const m = (await page.evaluate(MEASURE)) as { width: number; scroll: number; past: string[] };
@@ -823,19 +853,19 @@ async function freePort(): Promise<number> {
 
 function stopTree(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
   else child.kill("SIGTERM");
 }
 
 // `borgo start` of this app, on this machine and ports nobody else holds:
 // the production build, served the way it will be
-async function startHere(log: (line: string) => void): Promise<{ target: string; stop: () => void } | { error: string }> {
+async function startHere(log: (line: string) => void, flags: string[]): Promise<{ target: string; stop: () => void } | { error: string }> {
   const port = await freePort();
   // a port just given back may be handed out again
   let apiPort = await freePort();
   while (apiPort === port) apiPort = await freePort();
   const out: string[] = [];
-  const child = spawn(process.execPath, [import.meta.dir + "/cli.ts", "start"], {
+  const child = spawn(process.execPath, [import.meta.dir + "/cli.ts", "start", ...flags], { windowsHide: true,
     cwd: process.cwd(),
     stdio: ["ignore", "pipe", "pipe"],
     env: {
@@ -908,10 +938,18 @@ export async function check(argv: readonly string[]): Promise<number> {
     // a site with no name of its own - an origin on this machine - is the one a loopback request gets
     wanted = chosen.map((s) => ({ site: s.id, origin: s.origin, ...(s.host ? { host: s.host } : {}) }));
   }
+  // the app of this folder, before anything of it answers: a guard the
+  // generated file does not mount, and a question whose answer nobody reads
+  const questions = await appQuestions();
+  const local = [
+    ...staleGuards().map((s) => `${s.file}:${s.line} //borgo:route ${s.route} is not in api/borgo.gen.go: a binary built from it serves the route without that guard. Run borgo build [BORGO_E3140]`),
+    ...questions.mistakes.map(mistakeLine),
+  ];
+  for (const line of local) console.error(`  ${c.red(g.err)} ${line}`);
   let target = parsed.url;
   let stop = () => {};
   if (!target) {
-    const started = await startHere(log);
+    const started = await startHere(log, argv.filter((arg) => arg === INTARSIO_FLAG));
     if ("error" in started) {
       console.log(`  ${c.red(g.err)} ${started.error}\n`);
       return 2;
@@ -963,7 +1001,7 @@ export async function check(argv: readonly string[]): Promise<number> {
     else console.log(`  ${c.red(g.err)} --browser: ${unran.browserNote ?? "the browser checks did not run"}\n`);
     return 2;
   }
-  const failed = errors > 0 || (parsed.strict && warnings > 0);
+  const failed = errors > 0 || local.length > 0 || (parsed.strict && warnings > 0);
   if (quiet) {
     console.log(JSON.stringify(whole, null, 2));
     return failed ? 1 : 0;
@@ -976,8 +1014,14 @@ export async function check(argv: readonly string[]): Promise<number> {
     }
     if (report.browser === "skipped") console.log(`  ${c.dim("!")} ${of}${"browser".padEnd(14)} ${c.dim(`skipped: ${report.browserNote}`)}`);
   }
+  // what borgogen could not follow in the api of this folder: said, never counted
+  for (const { pattern, note } of bridgeNotes()) console.log(`  ${c.dim("!")} ${"typed bridge".padEnd(14)} ${pattern}  ${c.dim(note)}`);
+  // nor is a theme asked for in an app without theme.ts: the crawl counts the page that answers 500 for it
+  for (const one of questions.themes) console.log(`  ${c.dim("!")} ${"theme".padEnd(14)} ${c.dim(themeLine(one))}`);
+  // nor is a permission asked with the imported can where one is handed over
+  for (const { file, line, column, said } of questions.imported) console.log(`  ${c.dim("!")} ${"permission".padEnd(14)} ${file}:${line}:${column}  ${c.dim(said)}`);
   const pages = reports.reduce((n, r) => n + r.pages.length, 0);
-  const summary = `${reports.length > 1 ? `${reports.length} sites, ` : ""}${pages} pages, ${errors} errors, ${warnings} warnings${reports.every((r) => r.browser === "ran") ? `, checked at ${parsed.widths.join(", ")}px` : ""}`;
+  const summary = `${reports.length > 1 ? `${reports.length} sites, ` : ""}${pages} pages, ${errors} errors, ${warnings} warnings${local.length ? `, ${local.length} errors in the sources` : ""}${reports.every((r) => r.browser === "ran") ? `, checked at ${parsed.widths.join(", ")}px` : ""}`;
   console.log(`\n  ${failed ? c.red(g.err) : c.sage(g.ok)} ${summary}\n`);
   return failed ? 1 : 0;
 }

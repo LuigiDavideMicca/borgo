@@ -7,12 +7,16 @@
 //
 // What the build writes is recorded in the build's inventory, so `borgo start`
 // on a built tree, the render service and the exporter read one answer.
-import { existsSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
 import { checkClientConfig, isSharedFile, packageOf, type ClientConfig } from "./client-config";
 import { c, g } from "./colors";
+import { learnUses } from "./client-uses";
+import { dropEmptyScripts } from "./empty-outputs";
+import { rulesTable } from "./rules-table";
+import { serverRoutes } from "./ts-routes";
 
 export const CLIENT_DIR = "client";
 export const CLIENT_CONFIG = "client.config.ts";
@@ -22,7 +26,7 @@ const ENTRY_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs"]);
 const ENTRY_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 // borgo's own entries are found by these prefixes - by the runtime (its own
 // build), the dev shell and the exporter - so an entry may not start with one
-const OWN_PREFIXES = ["client", "islands-client", "refresh"];
+const OWN_PREFIXES = ["client", "islands-client", "islands-react", "refresh"];
 
 export type ClientEntrySource = { name: string; file: string };
 
@@ -83,7 +87,15 @@ export async function readClientConfig(dir = process.cwd()): Promise<ClientConfi
 // what a document needs to run one entry, as file names under /assets/: the
 // entry itself, the chunks it imports (preloaded, so the browser does not
 // discover them one round trip at a time) and the stylesheets it imported
-export type BuiltClientEntry = { js: string; preload: string[]; css: string[] };
+// stays: it exports onPage, and so outlives a navigation by data (navigation-router.ts)
+export type BuiltClientEntry = { js: string; preload: string[]; css: string[]; stays?: true };
+// What an entry's onPage is told of the page that has come
+export type EntryPage = {
+  /** The address of the page. */
+  url: URL;
+  /** Aborted when the page goes, or is about to be changed: for listeners, observers, timers and requests of this page. */
+  signal: AbortSignal;
+};
 export type ClientEntryIndex = Record<string, BuiltClientEntry>;
 
 type MetaOutput = { imports?: Array<{ path: string; kind: string }>; entryPoint?: string; cssBundle?: string; inputs?: Record<string, unknown> };
@@ -132,6 +144,7 @@ export type ClientBuild = {
   index: ClientEntryIndex;
   // every file written, maps excluded: kept or swept with the rest of the build
   outputs: Array<{ path: string; kind: string; hash: string | null; size: number }>;
+  filesOf: (source: string) => string[];
 };
 
 // What `shared` of client.config.ts was built into: each package named there
@@ -262,7 +275,7 @@ export async function buildSharedModules(
         }
       : null;
   const entrypoints = [...new Set(resolved.values())];
-  const result = await Bun.build({
+  const result = await dropEmptyScripts(await Bun.build({
     entrypoints,
     outdir: options.outDir,
     target: "browser",
@@ -273,11 +286,11 @@ export async function buildSharedModules(
     naming: { entry: "shared-[hash].[ext]", chunk: "shared-[hash].[ext]", asset: "[name]-[hash].[ext]" },
     publicPath: "/assets/",
     define: options.define,
-    plugins: [...(guard ? [guard.plugin] : []), noSecondReact, ...(envShim ? [envShim] : []), ...(locals.length ? (options.plugins ?? []) : [])],
+    plugins: [...(guard ? [guard.plugin] : []), noSecondReact, ...serverRoutes(), ...rulesTable(), ...(envShim ? [envShim] : []), ...(locals.length ? (options.plugins ?? []) : [])],
     metafile: true,
     ...(options.dev ? { sourcemap: "inline" as const } : options.sourceMaps ? { sourcemap: "external" as const } : {}),
     throw: false,
-  } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+  } as Parameters<typeof Bun.build>[0] & { metafile: boolean }));
   const outputs = result.outputs.map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
   // a file the last build that worked wrote too, unchanged, is still served
   const served = new Set(options.previous ?? []);
@@ -414,6 +427,9 @@ export type ClientBuildOptions = {
   previous?: readonly string[] | null;
   // what `shared` of client.config.ts was built into, when it names any
   shared?: SharedBuild | null;
+  // another bundle than client/'s, by the same rules (adapter-build.ts): how a
+  // refusal of it is said, and what its plugins found wrong
+  failing?: { title: string; who: string; problems: readonly string[] };
 };
 
 // borgo's modules a browser may run: what its browser entry points - the
@@ -423,10 +439,10 @@ export type ClientBuildOptions = {
 // server module added tomorrow is refused without being named here; a test
 // holds it to what those entry points actually reach
 export const BROWSER_MODULES = new Set([
-  "api", "asset-origin", "card", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "env", "feeds",
-  "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "index", "internal", "islands-runtime",
-  "isr", "llms", "localize-head", "messages", "mount", "page-middleware", "page-state", "pwa-app", "redirects", "refresh-runtime",
-  "robots", "router", "runtime", "shared-socket", "sitemap", "sites", "theme", "translator", "view-transition",
+  "adapter-islands", "api", "asset-origin", "card", "changed", "client", "client-api", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "dev-report", "env", "feeds",
+  "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "images-remote", "index", "internal", "island-table", "islands-react", "islands-runtime",
+  "isr", "llms", "localize-head", "messages", "mount", "mutation", "packages", "page-middleware", "page-state", "pwa-app", "redirects", "refresh-runtime",
+  "robots", "route-boundary", "router", "runtime", "shared-socket", "sitemap", "sites", "tab", "theme", "translator", "undecided", "view-transition",
 ]);
 
 // one file, whichever way each path spells it: the bundler hands a loader the
@@ -458,6 +474,7 @@ export function serverCodeRefusal(file: string, roots: readonly string[], borgoS
     const rel = relative(root, real).replaceAll("\\", "/");
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
     if (rel.startsWith("node_modules/")) return null;
+    if (/(?:^|\/)\.env(?:\.[^/]*)?$/.test(rel)) return `${rel} holds the server's variables`;
     if (rel.startsWith("pages/")) return `${rel} is a page, whose loader and action are stripped only from the pages' bundle`;
     if (rel === "middleware.ts" || rel === "middleware.tsx") return `${rel} runs on the server alone`;
     if (rel.startsWith("api/")) return `${rel} is a file of the api, which runs on the server alone`;
@@ -483,7 +500,7 @@ type BuiltMeta = { metafile?: { inputs?: Record<string, MetaInput> } };
 // watches every import of the entries' bundle, and names each one refused
 // with the chain of imports that reached it. Collected rather than thrown, so
 // that a build names every one of them
-export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(process.cwd())], borgoSrc = realPath(import.meta.dir)) {
+export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(process.cwd())], borgoSrc = realPath(import.meta.dir), who = "an entry of client/ may not reach it") {
   const refused: string[] = [];
   // the files refused, by their real path
   const seen = new Set<string>();
@@ -503,7 +520,8 @@ export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(proce
       steps.unshift(shown(at));
       at = parent.get(realPath(at));
     }
-    return steps.join(" -> ");
+    // (an entry that stays is reached through a file of ours: stayingEntries)
+    return steps.filter((step) => !step.startsWith(".borgo/entries/")).join(" -> ");
   };
   const plugin: BunPlugin = {
     name: "borgo-server-code-guard",
@@ -521,7 +539,7 @@ export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(proce
         if (!parent.has(key)) parent.set(key, args.importer);
         const why = args.path === "borgo-framework/testing" ? "borgo-framework/testing runs in tests alone" : serverCodeRefusal(to, roots, borgoSrc);
         if (why) {
-          const line = `${chain(args.importer)} imports ${args.path}: ${why} - an entry of client/ may not reach it`;
+          const line = `${chain(args.importer)} imports ${args.path}: ${why} - ${who}`;
           if (!refused.includes(line)) refused.push(line);
           seen.add(key);
         }
@@ -541,7 +559,7 @@ export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(proce
         const why = serverCodeRefusal(file, roots, borgoSrc);
         if (!why) continue;
         seen.add(file);
-        refused.push(`${chain(resolve(importer))} imports ${original ?? path}: ${why} - an entry of client/ may not reach it`);
+        refused.push(`${chain(resolve(importer))} imports ${original ?? path}: ${why} - ${who}`);
       }
     }
   };
@@ -550,20 +568,51 @@ export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(proce
 
 export class ClientBundleFailed extends Error {
   readonly details: string[];
-  constructor(details: string[]) {
-    super(`the client entries failed to build${details.length ? `:\n${details.join("\n")}` : ""}`);
+  constructor(
+    details: string[],
+    readonly title = "the client entries of client/ failed to build",
+  ) {
+    super(`${title}${details.length ? `:\n${details.join("\n")}` : ""}`);
     this.name = "ClientBundleFailed";
     this.details = details;
   }
 }
 
 // null when client/ holds no entry: nothing is built and nothing is said
+// An entry that exports onPage is called with each page it is on: with the one of the document by itself, here, and with
+// the ones that come after it, in the same tab, by the router. The app's module is imported as it is
+const wrapped = (file: string) => `export { onPage } from ${JSON.stringify(file)};
+import { onPage } from ${JSON.stringify(file)};
+const page = Object.hasOwn(globalThis, "__be") ? globalThis.__be : (globalThis.__be = { stop: new AbortController() });
+if (!page.later) onPage({ url: new URL(location.href), signal: page.stop.signal });
+`;
+export function entryStays(file: string): boolean {
+  const loader = extname(file).slice(1).replace("mjs", "js") as "ts";
+  try {
+    return new Bun.Transpiler({ loader }).scan(readFileSync(file, "utf8")).exports.includes("onPage");
+  } catch {
+    // (the bundler says what is wrong with it)
+    return false;
+  }
+}
+function stayingEntries(entries: ClientEntrySource[], dir = join(".borgo", "entries")): ClientEntrySource[] {
+  rmSync(dir, { recursive: true, force: true });
+  return entries.map((entry) => {
+    if (!entryStays(entry.file)) return entry;
+    mkdirSync(dir, { recursive: true });
+    const file = `${dir.replaceAll("\\", "/")}/${entry.name}.ts`;
+    writeFileSync(file, wrapped(`../../${entry.file}`));
+    return { name: entry.name, file };
+  });
+}
+
 export async function buildClientEntries(options: ClientBuildOptions, format: (log: unknown) => string = String): Promise<ClientBuild | null> {
-  const entries = options.entries ?? listClientEntries();
+  const listed = options.entries ?? listClientEntries();
+  const entries = stayingEntries(listed);
   const config = options.config === undefined ? await readClientConfig() : options.config;
   if (!entries.length) {
     // with islands: true the plugins have the islands to compile for
-    if (config && !config.islands) console.warn(`  ${c.terracotta(g.change)} ${CLIENT_CONFIG} configures the entries of client/, and client/ holds none`);
+    if (config && !config.islands && !config.adapters?.length) console.warn(`  ${c.terracotta(g.change)} ${CLIENT_CONFIG} configures the entries of client/, and client/ holds none`);
     return null;
   }
   const define = { ...(config?.define ?? {}), ...options.define };
@@ -576,8 +625,8 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
         },
       }
     : null;
-  const guard = serverCodeGuard();
-  const result = await Bun.build({
+  const guard = serverCodeGuard(undefined, undefined, options.failing?.who);
+  const bundle = async () => dropEmptyScripts(await Bun.build({
     entrypoints: entries.map((entry) => entry.file),
     outdir: options.outDir,
     target: "browser",
@@ -595,23 +644,29 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     // the env shim first: a plugin of the app must not get env.ts as written
     // the guard before everything: it watches every import, the plugins' own
     // a shared package is sent to its file before a plugin of the app can load it
-    plugins: [guard.plugin, ...(options.shared ? [options.shared.plugin] : []), ...(envShim ? [envShim] : []), ...((config?.plugins ?? []) as BunPlugin[])],
+    plugins: [guard.plugin, ...serverRoutes(), ...rulesTable(), ...(options.shared ? [options.shared.plugin] : []), ...(envShim ? [envShim] : []), ...((config?.plugins ?? []) as BunPlugin[])],
     metafile: true,
     // dev reads the source in the browser's tools; production writes a map
     // only on request, and it is taken out of what is served
     ...(options.dev ? { sourcemap: "inline" as const } : options.sourceMaps ? { sourcemap: "external" as const } : {}),
     throw: false,
-  } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+  } as Parameters<typeof Bun.build>[0] & { metafile: boolean }));
+  let result = await bundle();
+  if (result.success && learnUses(define, (result as unknown as BuiltMeta).metafile)) {
+    const kept = new Set(options.previous ?? []);
+    for (const output of result.outputs) if (!kept.has(fileName(output.path))) rmSync(output.path, { force: true });
+    result = await bundle();
+  }
   // before the bundler's own verdict: a build that compiled is refused all the
   // same, and its files are never recorded or served
   guard.inspect((result as unknown as BuiltMeta).metafile?.inputs);
-  if (guard.refused.length) {
+  const problems = options.failing?.problems ?? [];
+  if (guard.refused.length || problems.length || !result.success) {
     // a file of the last build that worked, written again with the same bytes, stays
     const kept = new Set(options.previous ?? []);
     for (const output of result.outputs) if (!kept.has(fileName(output.path))) rmSync(output.path, { force: true });
-    throw new ClientBundleFailed(guard.refused);
+    throw new ClientBundleFailed(problems.length ? [...problems] : guard.refused.length ? guard.refused : result.logs.map(format), options.failing?.title);
   }
-  if (!result.success) throw new ClientBundleFailed(result.logs.map(format));
   // an entry took a part of a shared package the config does not name
   if (options.shared?.unnamed.length) {
     const kept = new Set(options.previous ?? []);
@@ -625,8 +680,14 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
   const renamedNames = new Map([...renamed].map(([from, to]) => [fileName(from), fileName(to)]));
   // with the shared files in the graph: an entry that imports one preloads it, and what it imports
   const index = entryIndexFromMeta(entries, graphWithShared(metafile, options.shared), (file) => renamedNames.get(file) ?? file);
+  entries.forEach((entry, i) => entry !== listed[i] && (index[entry.name]!.stays = true));
   const outputs = result.outputs.map((o) => ({ path: after(o.path), kind: o.kind, hash: o.hash, size: o.size }));
-  return { index, outputs };
+  // the file a module asked for by import() went into, and what that one imports
+  const filesOf = (source: string) => {
+    const [one] = Object.values(entryIndexFromMeta([{ name: "one", file: source }], graphWithShared(metafile, options.shared), (file) => renamedNames.get(file) ?? file));
+    return [one!.js, ...one!.preload];
+  };
+  return { index, outputs, filesOf };
 }
 
 // a source map written for a production build goes where the pages' maps go
@@ -657,10 +718,10 @@ export function readClientEntryIndex(raw: unknown): ClientEntryIndex {
   const plain = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-][A-Za-z0-9._-]*\.(js|css)$/.test(v);
   for (const [name, entry] of Object.entries(raw as Record<string, unknown>)) {
     if (!ENTRY_NAME.test(name) || !entry || typeof entry !== "object") continue;
-    const { js, preload, css } = entry as Record<string, unknown>;
+    const { js, preload, css, stays } = entry as Record<string, unknown>;
     if (!plain(js)) continue;
     const list = (v: unknown) => (Array.isArray(v) ? v.filter(plain) : []);
-    index[name] = { js, preload: list(preload), css: list(css) };
+    index[name] = { js, preload: list(preload), css: list(css), ...(stays === true ? { stays } : {}) };
   }
   return index;
 }
@@ -678,6 +739,9 @@ export function routeScripts(route: { module: ScriptsModule; layouts: readonly S
   }
   return names;
 }
+
+// whether a page may come and go in a tab with the entries it asks for
+export const entriesStay = (names: readonly string[], index: ClientEntryIndex): boolean => names.every((name) => Object.hasOwn(index, name) && index[name]!.stays === true);
 
 // refused at boot, naming the file: a typo in `scripts` is a widget that
 // silently never mounts
@@ -723,18 +787,19 @@ export function clientEntryTags(
   if (!names.length) return "";
   const url = (file: string) => escapeAttr(base + file);
   const styles: string[] = [];
+  const staying = new Set<string>();
   const preloads: string[] = [];
   const scripts: string[] = [];
   const own = new Set(names.map((name) => (Object.hasOwn(index, name) ? index[name]!.js : undefined)).filter(Boolean));
   for (const name of names) {
     if (!Object.hasOwn(index, name)) continue;
     const entry = index[name]!;
-    for (const css of entry.css) if (!styles.includes(css)) styles.push(css);
+    for (const css of entry.css) if (!styles.includes(css)) styles.push(css), entry.stays && staying.add(css);
     for (const chunk of entry.preload) if (!own.has(chunk) && !preloads.includes(chunk) && !preloaded.has(base + chunk)) preloads.push(chunk);
     scripts.push(`<script type="module" src="${url(entry.js)}" data-borgo-entry="${escapeAttr(name)}"${nonceAttr}></script>`);
   }
   return (
-    styles.map((css) => `<link rel="stylesheet" href="${url(css)}">`).join("") +
+    styles.map((css) => `<link rel="stylesheet" href="${url(css)}"${staying.has(css) ? " data-borgo-entry" : ""}>`).join("") +
     preloads.map((chunk) => `<link rel="modulepreload" href="${url(chunk)}"${nonceAttr}>`).join("") +
     scripts.join("")
   );

@@ -15,7 +15,7 @@ import (
 
 	"github.com/beevik/etree"
 
-	"github.com/LuigiDavideMicca/borgo/saml/samltest"
+	"github.com/LuigiDavideMicca/borgo/saml/v2/samltest"
 )
 
 const (

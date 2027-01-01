@@ -15,11 +15,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/sealed"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 const (
 	sessionCookie = "borgo_session"
+	// what the two cookies are called where they are Secure: a browser takes
+	// this name from the host itself alone, never from a page of a sibling
+	// subdomain with a Domain of the parent. The bare names are for plain
+	// http - borgo dev on localhost - and are read over https until 3.0, for
+	// who was signed in when the app was upgraded from 1.x
+	// (docs/upgrading.md). packages/borgo/src/internal.ts says the same
+	hostPrefix        = "__Host-"
+	hostSessionCookie = hostPrefix + sessionCookie
 	// browsers silently drop cookies over 4 KB, which would surface as a
 	// login loop of 200 responses
 	sessionCookieMaxLen = 4096
@@ -62,11 +74,51 @@ func sessionSecure() (bool, error) {
 // off, where a Secure cookie on http://localhost is one Safari does not
 // keep. util.ts's sessionSecure reads the same rule.
 func unsetSessionSecure() bool {
+	// the front answers https itself (tls.go): the port has no plain http
+	// for a cookie to be sent over, under borgo dev as anywhere
+	if tlsRequested() {
+		return true
+	}
 	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
 		return false
 	}
 	origin := os.Getenv("BORGO_ORIGIN")
 	return len(origin) > len("https://") && strings.EqualFold(origin[:len("https://")], "https://")
+}
+
+// tenantSecure is unsetSessionSecure for an answer of a tenant: BORGO_ORIGIN
+// is nobody's in an app with tenants, and each has the origin it is served
+// under. server.ts asks the same of the csrf cookie
+func tenantSecure(t *tenant.T) bool {
+	if t == nil || os.Getenv("SESSION_SECURE") != "" {
+		return false
+	}
+	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
+		return false
+	}
+	return strings.HasPrefix(t.Origin, "https://")
+}
+
+// hostCookiesOnly: a tenant served over https. Its siblings are other
+// customers, and it has no cookies of 1.x to go on reading
+func hostCookiesOnly(t *tenant.T) bool {
+	if t == nil {
+		return false
+	}
+	secure, _ := sessionSecure()
+	return secure || tenantSecure(t)
+}
+
+// dropOldSession deletes the cookie of 1.x beside a __Host- one, which would
+// otherwise sign its visitor in again when that one is gone. A tenant's is
+// never read
+func dropOldSession(w http.ResponseWriter, beside *http.Cookie) {
+	if beside.Name != hostSessionCookie || tenant.On() {
+		return
+	}
+	old := *beside
+	old.Name, old.Value, old.MaxAge = sessionCookie, "", -1
+	http.SetCookie(w, &old)
 }
 
 type sessionEnvelope struct {
@@ -82,6 +134,46 @@ type sessionEnvelope struct {
 // or shorter than sessionSecretMinLen.
 var ErrNoSessionSecret = errors.New("borgo: SESSION_SECRET must be set to at least 32 bytes to use sessions (openssl rand -base64 48)")
 
+// sessionsUsedAt is where the app was first seen to use sessions: the place
+// borgogen found in api/, or whatever the app passed to UsesSessions itself.
+// nil is an app that never said it has any.
+var sessionsUsedAt atomic.Pointer[string]
+
+// UsesSessions says this app signs or reads sessions, so that a boot without
+// SESSION_SECRET is refused in production instead of answering the first
+// sign-in with a 500 under a healthy /healthz. where names the place, and is
+// repeated in the refusal: "api/auth.go:12: borgo.SetSession".
+//
+// borgo build and borgo dev write the call into api/borgo.gen.go when api/
+// uses SetSession, GetSession, Authed, Auth, Signup, CheckSession or one of
+// the oidc, saml and ldap modules. Call it yourself, before Serve, only when
+// the sessions are written somewhere borgogen does not read: another package
+// of the app, or a program with no api/ at all. An app that never calls it
+// and has no such use boots without a key exactly as before.
+func UsesSessions(where string) {
+	sessionsUsedAt.CompareAndSwap(nil, &where)
+}
+
+// sessionsWithoutSecret is the boot's answer to an app that uses sessions
+// and has no key. Production is refused; borgo dev is warned, every start,
+// with the same words: the developer's machine is where to learn of it.
+func sessionsWithoutSecret() error {
+	where := sessionsUsedAt.Load()
+	if where == nil || os.Getenv("SESSION_SECRET") != "" {
+		return nil
+	}
+	at := ""
+	if *where != "" {
+		at = " (" + *where + ")"
+	}
+	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
+		log.Printf("borgo: this app uses sessions%s and SESSION_SECRET is not set: every sign-in answers 500 until it is, and outside borgo dev the app refuses to start. Add it to .env: SESSION_SECRET=$(openssl rand -base64 48)", at)
+		return nil
+	}
+	return fmt.Errorf("borgo: this app uses sessions%s and SESSION_SECRET is not set, so borgo refuses to start rather than answer the first sign-in with a 500. "+
+		"Set it in the environment or in .env.production to at least %d bytes (openssl rand -base64 48) [BORGO_E2001]", at, sessionSecretMinLen)
+}
+
 // The output size of the hash it keys. Below it one captured cookie is an
 // offline oracle on the key.
 const sessionSecretMinLen = 32
@@ -96,6 +188,11 @@ const sessionSecretMinLen = 32
 // does use them still learns on request one, once, and the request itself
 // fails closed beside the log line.
 var noSecretWarned sync.Once
+
+// what the sign-ins of oidc and saml leave with a browser is sealed under it
+func init() {
+	sealed.Secrets = func() (string, []string) { return sessionSecret(), previousSecrets() }
+}
 
 func sessionSecret() string {
 	secret := os.Getenv("SESSION_SECRET")
@@ -150,12 +247,14 @@ func previousSecretsRefusal() error {
 // signedByAny reports whether sig is the signature of payload under the
 // current key or one that came before it. Each comparison takes the same
 // time whatever the signature; how many keys there are is not a secret.
-func signedByAny(payload, sig, secret string) bool {
-	if hmac.Equal([]byte(sessionSign(payload, secret)), []byte(sig)) {
+//
+// of is what is signed after the payload: sessionFor
+func signedByAny(payload, of, sig, secret string) bool {
+	if hmac.Equal([]byte(sessionSign(payload, of, secret)), []byte(sig)) {
 		return true
 	}
 	for _, old := range previousSecrets() {
-		if hmac.Equal([]byte(sessionSign(payload, old)), []byte(sig)) {
+		if hmac.Equal([]byte(sessionSign(payload, of, old)), []byte(sig)) {
 			return true
 		}
 	}
@@ -177,18 +276,35 @@ var sessionSigners sync.Pool
 // process state can disagree with the caller's check, and with an empty
 // secret hmac.Equal on two empty slices is TRUE - a cookie shaped "<payload>."
 // verified. The caller is responsible for having refused an unusable key.
-func sessionSign(payload, secret string) string {
+func sessionSign(payload, of, secret string) string {
 	s, _ := sessionSigners.Get().(*sessionSigner)
 	if s == nil || s.secret != secret {
 		s = &sessionSigner{secret: secret, mac: hmac.New(sha256.New, []byte(secret))}
 	}
 	s.mac.Reset()
-	s.buf = append(s.buf[:0], payload...)
+	s.buf = append(append(s.buf[:0], payload...), of...)
 	s.mac.Write(s.buf)
 	s.sum = s.mac.Sum(s.sum[:0])
 	sig := base64.RawURLEncoding.EncodeToString(s.sum)
 	sessionSigners.Put(s)
 	return sig
+}
+
+// sessionFor is what a session's signature is over after its payload: in an
+// app with tenants whose it is, so that a cookie carried from one tenant's
+// name to another's is no session there. A dot is in neither half, and a
+// payload with no tenant after it is another message.
+//
+// host is the __Host- name, and is signed as well: a session issued under it
+// is none under the name a sibling can set
+func sessionFor(tenantID string, host bool) string {
+	if host {
+		return ".." + tenantID
+	}
+	if tenantID == "" {
+		return ""
+	}
+	return "." + tenantID
 }
 
 // SetSession stores v, JSON-encoded and HMAC-signed with SESSION_SECRET, in
@@ -222,7 +338,19 @@ func SetSession(w http.ResponseWriter, v any, maxAge time.Duration) error {
 		return err
 	}
 	payload := base64.RawURLEncoding.EncodeToString(envelope)
-	cookie.Value = payload + "." + sessionSign(payload, secret)
+	of := ""
+	if tenant.On() {
+		t := writerTenant(w)
+		cookie.Secure = cookie.Secure || tenantSecure(t)
+		if t == nil {
+			return fmt.Errorf("borgo.SetSession: the answer is for no tenant, and a session signed for none would be read by none: %w", ErrTenantMissing)
+		}
+		of = t.ID
+	}
+	if cookie.Secure {
+		cookie.Name = hostSessionCookie
+	}
+	cookie.Value = payload + "." + sessionSign(payload, sessionFor(of, cookie.Secure), secret)
 	// -1 is what net/http serializes as Max-Age=0, the deletion; a MaxAge of 0
 	// omits the attribute, a browser-session cookie, so no non-positive age
 	// may reach it - a sub-second age would truncate to that same 0, and a
@@ -235,6 +363,7 @@ func SetSession(w http.ResponseWriter, v any, maxAge time.Duration) error {
 		return fmt.Errorf("borgo: session cookie is %d bytes, over the %d-byte browser limit; store a smaller principal (see Auth.Principal)", n, sessionCookieMaxLen)
 	}
 	http.SetCookie(w, cookie)
+	dropOldSession(w, cookie)
 	// best effort: recoverMiddleware's exit is the airtight guard, and only
 	// the pipeline borgo.Serve builds has it. On an embedder's own mux this
 	// closes the common order, cache then session, and nothing can close the
@@ -266,6 +395,13 @@ func GetSession[T any](r *http.Request) (T, bool) {
 // the same bytes GetSession would - without the render service ever holding
 // the key that made them trustworthy.
 func sessionData(r *http.Request) (json.RawMessage, bool) {
+	noteRead(r.Context(), "session")
+	return sessionUnread(r)
+}
+
+// sessionUnread is sessionData for a caller that says itself whether the
+// session was read (keepmark.go)
+func sessionUnread(r *http.Request) (json.RawMessage, bool) {
 	if sessionWithheld(r) {
 		return nil, false
 	}
@@ -319,7 +455,10 @@ func sessionPayload(r *http.Request) (string, bool) {
 	// cookie-less page view of an app with no sessions is not told about a
 	// secret it does not need - the front asks this of every request (found
 	// by hunt 3)
-	cookies := r.CookiesNamed(sessionCookie)
+	if !cookieMentions(r, sessionCookie) {
+		return "", false
+	}
+	cookies, host := sessionCookies(r)
 	if len(cookies) == 0 {
 		return "", false
 	}
@@ -329,6 +468,15 @@ func sessionPayload(r *http.Request) (string, bool) {
 	if secret == "" {
 		return "", false
 	}
+	of := ""
+	if tenant.On() {
+		t := tenant.From(r.Context())
+		if t == nil {
+			return "", false
+		}
+		of = t.ID
+	}
+	whose := sessionFor(of, host)
 	var found string
 	var valid int
 	for _, cookie := range cookies {
@@ -342,7 +490,7 @@ func sessionPayload(r *http.Request) (string, bool) {
 			continue
 		}
 		payload, sig := cookie.Value[:dot], cookie.Value[dot+1:]
-		if !signedByAny(payload, sig, secret) {
+		if !signedByAny(payload, whose, sig, secret) {
 			continue
 		}
 		if valid++; valid > 1 {
@@ -353,6 +501,38 @@ func sessionPayload(r *http.Request) (string, bool) {
 	return found, valid == 1
 }
 
+// sessionCookies are the ones that may hold this request's session. Where
+// cookies are Secure those of the __Host- name, and beside them nothing else
+// is looked at; with none, the bare name, unless this is a tenant's
+func sessionCookies(r *http.Request) (cookies []*http.Cookie, host bool) {
+	t := tenant.From(r.Context())
+	// with no such cookie and no tenant there is nothing to choose, and the
+	// environment is not read
+	if held := cookieMentions(r, hostSessionCookie); held || t != nil {
+		secure, _ := sessionSecure()
+		if secure = secure || tenantSecure(t); secure {
+			if held {
+				cookies = r.CookiesNamed(hostSessionCookie)
+			}
+			if len(cookies) > 0 || t != nil {
+				return cookies, true
+			}
+		}
+	}
+	return r.CookiesNamed(sessionCookie), false
+}
+
+// cookieMentions is whether a cookie may have the name: a look at the text,
+// which costs nothing, before the parse
+func cookieMentions(r *http.Request, name string) bool {
+	for _, header := range r.Header["Cookie"] {
+		if strings.Contains(header, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // ClearSession deletes the session cookie.
 func ClearSession(w http.ResponseWriter) {
 	cookie, err := newSessionCookie()
@@ -361,8 +541,15 @@ func ClearSession(w http.ResponseWriter) {
 		// https origin, and a logout that failed would leave the session live
 		log.Printf("borgo: %v; clearing the session cookie without Secure", err)
 	}
+	if tenant.On() {
+		cookie.Secure = cookie.Secure || tenantSecure(writerTenant(w))
+	}
+	if cookie.Secure {
+		cookie.Name = hostSessionCookie
+	}
 	cookie.MaxAge = -1
 	http.SetCookie(w, cookie)
+	dropOldSession(w, cookie)
 	// best effort, as in SetSession
 	privateIfCookies(w.Header())
 }

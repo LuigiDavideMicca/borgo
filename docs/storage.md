@@ -4,7 +4,7 @@ What this covers: where the bytes of an app's files live - a directory of the se
 
 ## A store
 
-Package `github.com/LuigiDavideMicca/borgo/storage` has one interface and two of it:
+Package `github.com/LuigiDavideMicca/borgo/v2/storage` has one interface and two of it:
 
 | Store | Where the files are | Made with |
 | --- | --- | --- |

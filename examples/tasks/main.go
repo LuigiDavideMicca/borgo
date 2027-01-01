@@ -5,9 +5,9 @@ import (
 	"log"
 	"os"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 	// the AVIF and WebP encoders /_image writes with, as images.ts asks
-	_ "github.com/LuigiDavideMicca/borgo/imagecodec"
+	_ "github.com/LuigiDavideMicca/borgo/imagecodec/v2"
 
 	"tasks/api"
 	"tasks/db"

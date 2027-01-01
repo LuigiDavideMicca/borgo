@@ -2,14 +2,17 @@ package jobs
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-// Count is how many jobs of a kind are in a state: ready, running, done or
-// dead.
+// Count is how many jobs of a kind are in a state: ready, scheduled,
+// retrying, waiting, running, done or dead. Until 2.0 a job that waited for
+// its time was counted as ready.
 type Count struct {
 	Kind  string `json:"kind"`
 	State string `json:"state"`
@@ -22,7 +25,16 @@ func (q *Queue) Counts(ctx context.Context) ([]Count, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.db.QueryContext(ctx, sq.counts)
+	of, err := mine(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts, args := sq.counts, []any{}
+	if of != "" {
+		counts = strings.Replace(counts, " group by ", " where key like "+sq.mark(1)+" group by ", 1)
+		args = append(args, of+"%")
+	}
+	rows, err := q.db.QueryContext(ctx, counts, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -44,6 +56,7 @@ type Dead struct {
 	ID        int64     `json:"id"`
 	Kind      string    `json:"kind"`
 	Key       string    `json:"key"`
+	Tenant    string    `json:"tenant,omitempty"`
 	Attempts  int       `json:"attempts"`
 	LastError string    `json:"lastError"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -56,7 +69,16 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.db.QueryContext(ctx, sq.dead, limit)
+	of, err := mine(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dead, args := sq.dead, []any{limit}
+	if of != "" {
+		dead = strings.Replace(dead, " where state = 'dead'", " where state = 'dead' and key like "+sq.mark(2), 1)
+		args = append(args, of+"%")
+	}
+	rows, err := q.db.QueryContext(ctx, dead, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +90,7 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 		if err := rows.Scan(&d.ID, &d.Kind, &d.Key, &d.Attempts, &d.LastError, &created, &died); err != nil {
 			return nil, err
 		}
+		d.Tenant, d.Key = ofRow(d.Key)
 		d.CreatedAt, d.DiedAt = sq.at(created), sq.at(died)
 		out = append(out, d)
 	}
@@ -76,41 +99,71 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 
 // Retry gives a dead job all its attempts again, from now. False when no
 // dead job has that id.
+//
+// A job that waits for others still - one that was cancelled because a job
+// it waited for failed - waits again, and is looked at before Retry returns:
+// it is cancelled anew when that job is still dead or gone, so the job that
+// failed is retried first. Retry of a job brings back none of those that
+// were cancelled for it. When the job that failed is gone - discarded, or
+// swept - no Retry brings this one back: Discard it and enqueue it again.
 func (q *Queue) Retry(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
 		return false, err
 	}
-	res, err := q.db.ExecContext(ctx, sq.retry, id)
+	if own, err := q.owns(ctx, sq, id); !own {
+		return false, err
+	}
+	var waiting int
+	err = q.db.QueryRowContext(ctx, sq.retry, id).Scan(&waiting)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
+	if waiting == 1 {
+		s, err := q.settle(ctx, sq, id)
+		if err != nil {
+			return true, err
+		}
+		if s.died && s.awaited {
+			q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
+		}
+		return true, nil
 	}
-	if n == 1 {
-		q.Wake()
-	}
-	return n == 1, nil
+	q.Wake()
+	return true, nil
 }
 
 // Discard deletes a dead job, its key with it: the same key can be enqueued
-// again. False when no dead job has that id.
+// again. False when no dead job has that id. What waited for it was settled
+// when it died; a job that has been retried since and waits for it again is
+// settled before Discard returns.
 func (q *Queue) Discard(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
 		return false, err
 	}
-	res, err := q.db.ExecContext(ctx, sq.discard, id)
+	if own, err := q.owns(ctx, sq, id); !own {
+		return false, err
+	}
+	var awaited bool
+	err = q.db.QueryRowContext(ctx, sq.discard, id).Scan(&awaited)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
+	_ = awaited
+	// the job is gone, and its rows of what it waited for after it, never
+	// before: a job with no row is one a Retry would make ready
+	if _, err := q.db.ExecContext(ctx, sq.after.dropDeps, id); err != nil {
+		q.logf("borgo jobs: what the discarded job %d waited for: %v", id, err)
 	}
-	return n == 1, nil
+	q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
+	return true, nil
 }
 
 var (

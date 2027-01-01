@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 	"weak"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // per frame: one blackholed client cannot pin its goroutine and hub slot
@@ -111,26 +113,26 @@ func latchFor(srv *http.Server) *streamLatch {
 	actual, loaded := streamLatches.m.LoadOrStore(key, fresh)
 	if !loaded {
 		// neither may capture srv: the hook lives inside the server, the cleanup
-		// must not reference what it waits on. net/http runs the hook as `go f()`
-		// without waiting, so it can fire after a later latch took the key:
-		// CompareAndDelete drops its own entry only
-		srv.RegisterOnShutdown(func() {
-			fresh.trip()
-			streamLatches.m.CompareAndDelete(key, fresh)
-		})
+		// must not reference what it waits on. A latch that tripped stays the
+		// server's, which net/http never lets serve again: a handler that asks
+		// for it late would otherwise be given a new one that nothing trips. The
+		// cleanup drops it with the server
+		srv.RegisterOnShutdown(fresh.trip)
 		runtime.AddCleanup(srv, dropLatch, key)
 	}
 	return actual.(*streamLatch)
 }
 
-// the returned func trips the latch and forgets the server; serveContext
-// defers it, so a run that never reached Shutdown leaves nothing behind
+// the returned func trips the latch; serveContext defers it, so a run that
+// never reached Shutdown leaves no stream waiting
 func armStreamShutdown(srv *http.Server) func() {
 	latch := latchFor(srv)
-	key := weak.Make(srv)
+	// and what its handlers take (hijack.go): armed before the first request,
+	// closed when the run ends however it ends
+	taken := takenOf(srv)
 	return func() {
 		latch.trip()
-		streamLatches.m.CompareAndDelete(key, latch)
+		taken.shut()
 	}
 }
 
@@ -343,6 +345,9 @@ func (s *SSEStream) watch(r *http.Request) {
 	if latch := shutdownLatch(r); latch != nil {
 		add(latch.onTrip(e, s.end))
 	}
+	if t := tenant.From(r.Context()); t != nil {
+		add(watchTenant(s, t))
+	}
 }
 
 // Send writes one named event with data encoded as JSON. The event name must
@@ -442,6 +447,14 @@ type SSEHub struct {
 	subs   map[chan []byte]struct{}
 	closed chan struct{}
 	shut   bool
+	// it published or served: Keep comes before either
+	began bool
+	// the history of a hub Keep was called on, and its streams: sse_keep.go
+	kept *hubHistory
+	// in an app with tenants, the hub of each inside this one, and in such a
+	// hub whose it is: tenants_realtime.go
+	tenants tenantHubs
+	of      string
 }
 
 func NewSSEHub() *SSEHub {
@@ -468,6 +481,9 @@ func (h *SSEHub) subsSet() map[chan []byte]struct{} {
 // up skip messages instead of blocking the publisher. A payload that will not
 // encode is logged and dropped. Publishing to a closed hub does nothing.
 func (h *SSEHub) Publish(event string, data any) {
+	if h.of == "" && unnamedTenant("SSEHub.Publish", "SSEHub.PublishIn") {
+		return
+	}
 	frame, err := sseFrame(event, data)
 	if err != nil {
 		log.Printf("borgo: sse publish: %v", err)
@@ -478,6 +494,11 @@ func (h *SSEHub) Publish(event string, data any) {
 	if h.shut {
 		return
 	}
+	if h.kept != nil {
+		h.publishKept(frame)
+		return
+	}
+	h.began = true
 	for ch := range h.subs {
 		select {
 		case ch <- frame:
@@ -498,8 +519,14 @@ func (h *SSEHub) Publish(event string, data any) {
 // It is a sample: a client can connect or drop the instant after it returns.
 // On a closed hub it reads 0 from the moment Close returns.
 func (h *SSEHub) Subscribers() int {
+	if h.of == "" && unnamedTenant("SSEHub.Subscribers", "SSEHub.SubscribersIn") {
+		return 0
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.kept != nil {
+		return len(h.kept.streams)
+	}
 	return len(h.subs)
 }
 
@@ -518,13 +545,27 @@ func (h *SSEHub) Close() {
 	}
 	h.shut = true
 	close(h.closedChan())
+	for _, held := range h.tenants.byID {
+		held.hub.Close()
+	}
 	// here and not in each handler, so Subscribers is 0 the moment Close returns
 	clear(h.subs)
+	if h.kept != nil {
+		clear(h.kept.streams)
+		h.kept.empty()
+	}
 }
 
 // ServeHTTP streams hub events to one client until it disconnects, the server
 // shuts down, or the hub is closed.
 func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h, leave, ok := h.forTenant(w, r)
+	if !ok {
+		return
+	}
+	if leave != nil {
+		defer leave()
+	}
 	stream, err := SSE(w, r)
 	if err != nil {
 		return
@@ -538,11 +579,20 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	closed := func() chan struct{} {
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		if h.kept != nil {
+			return nil
+		}
+		h.began = true
 		if !h.shut {
 			h.subsSet()[ch] = struct{}{}
 		}
 		return h.closedChan()
 	}()
+	if closed == nil {
+		// a kept hub: the stream reads from the history, and has no queue
+		h.serveKept(stream, r)
+		return
+	}
 	defer func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()

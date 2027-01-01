@@ -28,7 +28,7 @@ export interface Credentials$Request {
 declare module "borgo-framework" {
   interface ApiRoutes {
     "POST /api/explicit": { response: User; request: SignupBody$Request };
-    "POST /api/invite": { response: User; request: Credentials$Request };
+    "POST /api/invite": { response: User; request: Credentials$Request; errors: { 401: { error: string } } };
     "POST /api/register": { response: User; request: SignupBody$Request };
   }
 }

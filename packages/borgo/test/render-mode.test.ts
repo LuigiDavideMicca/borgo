@@ -88,17 +88,21 @@ describe("render mode is wired where it must be", () => {
 
   test("render mode binds loopback, not every interface", () => {
     expect(server).toContain('const hostname = render ? "127.0.0.1" : process.env.BORGO_HOST || undefined;');
-    expect(server).toContain("...(hostname ? { hostname } : {}),");
+    // (2.0) joined to its front by a directory (BORGO_LINK_DIR) it listens on the socket there and on no port at all
+    expect(server).toContain("...(link ? { unix: link.render } : { port, ...(hostname ? { hostname } : {}) }),");
   });
 
   // there is no cache in this process any more: the front asks for the copy
   // it may share, and this side renders it and drains it, so the
   // errored-render mark can travel as a header on a finished document
   test("a shared render is drained here, and no cache is left to answer from", () => {
-    const shared = server.indexOf('if (render && req.headers.get(SHARED_RENDER_HEADER) === "1") {');
-    expect(shared).toBeGreaterThan(-1);
-    const branch = server.slice(shared, shared + 900);
-    expect(branch).toContain("const html = await res.text();");
+    // (2.0) the branch is keptRender's, which borgo export's renders pass through too
+    expect(server).toContain('const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";');
+    expect(server).toContain("if (keeps) return keptRender(req, matched.route, matched.params, 200, shared);");
+    const kept = server.indexOf("async function keptRender(");
+    expect(kept).toBeGreaterThan(-1);
+    const branch = server.slice(kept, kept + 900);
+    expect(branch).toContain("const body = await res.arrayBuffer();");
     expect(branch).toContain("RENDER_ERRORED_HEADER");
     expect(server).not.toContain("new Isr(");
     expect(server).not.toContain("isr.handle(");
@@ -178,7 +182,10 @@ describe("the orchestrators wire the topology", () => {
   test("every launcher resolves the render port before building the topology", () => {
     const before = (source: string, first: string, then: string) =>
       source.indexOf(first) >= 0 && source.indexOf(first) < source.indexOf(then);
-    expect(before(cli, "await resolveRenderPort(process.env)", "const topology = frontTopology(process.env)")).toBe(true);
+    // (2.0) start's is assigned in a try, a refusal of the link's key being said as the port's is; a render
+    // service alone (--render) has the directory's socket and no port to resolve
+    expect(before(cli, "await resolveRenderPort(process.env)", "topology = frontTopology(process.env);")).toBe(true);
+    expect(cli).not.toContain("const topology = frontTopology(");
     expect(before(dev, "await pickRenderPort(process.env)", "const topology = frontTopology(process.env)")).toBe(true);
     expect(before(exp, "process.env.BORGO_RENDER_PORT = String(renderPort)", "const topology = frontTopology(process.env)")).toBe(true);
   });
@@ -204,12 +211,13 @@ describe("the orchestrators wire the topology", () => {
   // and a go binary is built only when a loader needs the api - an app of
   // pages alone has no go module, and the suite caught that export dying
   test("borgo export: the pages come from the render service, go only when a loader needs it", () => {
-    expect(exp).toContain("if (needApi) {");
+    expect(exp).toContain("if (needApi && !(await startApi())) return 1;");
     expect(exp).toContain("fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: \"manual\" })");
     expect(exp).toContain("const probe = `http://127.0.0.1:${apiPort}/`;");
     expect(exp).not.toContain("goFrontEnv");
     // the flag is gone: nothing in the three commands asks whether to do this
-    for (const src of [cli, dev, exp]) expect(src).not.toContain("BORGO_FRONT");
+    // (BORGO_FRONT_DOWN_EXIT is another thing: the exit code of a render service whose front went)
+    for (const src of [cli, dev, exp]) expect(src).not.toMatch(/BORGO_FRONT(?!_DOWN_EXIT\b)/);
   });
 });
 

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { hydrated } from "./page";
 
 // examples/tasks/i18n.ts names en and it; the pages under pages/[lang]/
 // answer at their translated addresses through the go front and the render
@@ -39,6 +40,7 @@ test("a catch-all page receives its segments, and keeps one copy per address", a
 test("switching language is a client navigation, and the head follows", async ({ page }) => {
   await page.goto("/en");
   await expect(page.locator("h1")).toHaveText("Welcome");
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { __kept: boolean }).__kept = true));
   await page.locator("a.switch").click();
   await expect(page).toHaveURL(/\/it$/);
@@ -86,6 +88,7 @@ test("a client navigation to another language brings its messages, and back need
   page.on("request", (r) => r.url().includes("__borgo=props") && asked.push(r.url()));
   await page.goto("/en");
   await expect(page.locator("p.hello")).toHaveText("Hello Ada, welcome back.");
+  await hydrated(page);
   await page.locator("a.switch").click();
   await expect(page.locator("p.hello")).toHaveText("Ciao Ada, bentornato.");
   await expect(page.locator("p.hello em")).toHaveText("bentornato");

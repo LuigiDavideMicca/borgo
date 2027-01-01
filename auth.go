@@ -510,7 +510,8 @@ func (a *Auth[U]) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 // store is written, more parallel hashes than the box can take a 503 with
 // Retry-After - and on success it starts the session and responds 201 with
 // the principal. What the app validates beyond that it says in its own
-// words: a form with a Validate() error method is asked before the password
+// words: the check tags of the form are enforced as BindValid enforces them,
+// and then a form with a Validate() error method is asked before the password
 // is hashed, and an error from it, or a Refuse from register - an email
 // already registered - answers with the status and body the app chose; any
 // other error from Validate is a 400 with its message, and from register a
@@ -538,8 +539,11 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 	if t := reflect.TypeFor[S](); holdsFile(t, map[reflect.Type]bool{}) {
 		panic("borgo.Signup: the form " + t.String() + " holds a borgo.File, and a JSON body carries no upload - only the fields the client wrote; take the upload in a route of its own that reads it with borgo.BindMultipart")
 	}
+	if err := planOf(reflect.TypeFor[S]()).err; err != nil {
+		panic("borgo.Signup: " + err.Error())
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		form, err := Bind[S](r)
+		form, err := bindTagged[S](r)
 		if err != nil {
 			BindError(w, err)
 			return

@@ -31,13 +31,22 @@ var fanOut atomic.Pointer[fanOutFunc]
 
 // FanOut sets where Push sends an event when this process is one of several.
 // nil takes it away, and Push delivers to this process's sockets again.
+// Called before Serve, like UseMiddleware: it is handed every event the app
+// pushes and may drop it, so who set it - or took it away - is held to the
+// rule of routes when serving starts (owners.go), and after that it stays.
 func FanOut(send func(topic, event string, data json.RawMessage) error) {
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	if served {
+		panic("borgo.FanOut: called after borgo.Serve: where events go is settled when serving starts; call it in init() or before calling Serve")
+	}
 	if send == nil {
 		fanOut.Store(nil)
-		return
+	} else {
+		f := fanOutFunc(send)
+		fanOut.Store(&f)
 	}
-	f := fanOutFunc(send)
-	fanOut.Store(&f)
+	recordOwner("fan-out", "FanOut", "")
 }
 
 // Deliver gives an event to the sockets this process holds, and to no bus:
@@ -48,9 +57,19 @@ func Deliver(topic, event string, data json.RawMessage) error {
 	if relay == nil {
 		return fmt.Errorf("borgo.Deliver: no relay in this process: borgo.Serve mounts one at /ws, and a server of your own mounts borgo.Realtime()")
 	}
+	relay, topic, err := relayOnBus(relay, topic)
+	if err != nil {
+		return err
+	}
+	if relay == nil {
+		// nobody of that tenant is connected to this instance
+		if !json.Valid(data) {
+			return fmt.Errorf("borgo.Deliver: the data for %s/%s is not json", topic, event)
+		}
+		return nil
+	}
 	// nil is not handed on: it would go out as null, and a bus that brought
 	// nothing has failed
-	var err error
 	if len(data) > 0 {
 		err = relay.publishEvent(topic, event, data)
 	}

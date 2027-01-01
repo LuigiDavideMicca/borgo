@@ -2,6 +2,8 @@
 
 How one borgo app serves several sites - each under its own names and origin, with its own sitemap, `robots.txt`, feeds, cards, `llms.txt`, canonical links, analytics and look - from one process: which site a request is for and who decides it, what a page and a handler read of it, what is kept apart per site in the page cache and at a CDN, and what a name no site answers under gets. New in 1.4, and stable.
 
+Customers that sign up and leave while the app runs, each with sessions and files of its own, are [tenants](tenancy.md#tenants-or-sites) and not sites.
+
 ## sites.ts
 
 One file at the root of the app names the sites:
@@ -61,41 +63,50 @@ A reverse proxy in front passes the browser's `Host` on - Caddy does by default;
 ## What a page reads
 
 ```tsx
-import { useSite, type Head, type HeadContext, type LoaderContext } from "borgo-framework";
+// pages/index.tsx
+import { useApi, useSite, type Head, type HeadContext } from "borgo-framework";
 
 // what sites.ts declares as data, exported there beside the table
 type SiteData = { brand: string; pkg: string; color: string };
 
-export async function loader({ site, api }: LoaderContext) {
-  const { tasks } = await api("GET /api/tasks");
-  return { count: tasks?.length ?? 0, pkg: (site!.data as SiteData).pkg };
-}
+export const hydrate = false;
 
 export const head = (_: unknown, { site }: HeadContext): Head => ({
   title: (site!.data as SiteData).brand,
   links: [{ rel: "canonical", href: site!.origin + "/" }],
 });
 
-export default function Home({ count, pkg }: { count: number; pkg: string }) {
-  const site = useSite<SiteData>();
+async function Count() {
+  const api = useApi();
+  const { data } = useSite<SiteData>();
+  const { tasks } = await api("GET /api/tasks");
   return (
-    <main style={{ borderTop: `4px solid ${site.data.color}` }}>
-      <h1>{site.data.brand}</h1>
-      <p>
-        {pkg}: {count}
-      </p>
+    <p>
+      {data.pkg}: {tasks?.length ?? 0}
+    </p>
+  );
+}
+
+export default function Home() {
+  const { data } = useSite<SiteData>();
+  return (
+    <main style={{ borderTop: `4px solid ${data.color}` }}>
+      <h1>{data.brand}</h1>
+      <Count />
     </main>
   );
 }
 ```
 
-- **`useSite<D>()`** is `{ id, origin, data }` of the site the page is served for, in a page, a layout, a component and an island, on the server and in the browser. The document carries it once, as JSON; a tab stays on its host, so every page it navigates to is of the same site.
+- **`useSite<D>()`** is `{ id, origin, data }` of the site the page is served for, in a page, a layout, a component of either side and an island, on the server and in the browser. The document carries it once, as JSON; a tab stays on its host, so every page it navigates to is of the same site. Call it at the top of the component, never in a callback: `batch.then(() => useSite())` is run by whoever settles the batch, and in another visitor's page it answers with that visitor's site.
 - **`site`** is the same in the context of a loader, an action, `head`, a card, `middleware.ts`, and the functions of `sitemap.ts`, `feeds.ts` and `llms.ts`. It is there in every app with `sites.ts`, and absent without one.
 
 A page that belongs to some sites only says so in its loader: `notFound()` on the others.
 
 ```tsx
 import { notFound, type LoaderContext } from "borgo-framework";
+
+export const hydrate = false;
 
 export async function loader({ site }: LoaderContext) {
   if (site!.id !== "family") return notFound();
@@ -168,7 +179,7 @@ A site's `analytics` is one `<script defer>` in the head of every document of th
 
 That is what a visit counter such as Umami or Plausible needs to count each site under its own id, with nothing generated per host and no script that reads `location.hostname` to pick an id. A `src` of the site's own, as above, is allowed by the default policy's `'self'`, and keeps a page a CDN may keep shareable; the counter's endpoint is then proxied there - `/_u/` in Caddy, say. An `https://` address of another host needs that host in `script-src` and `connect-src` of [`BORGO_CSP`](security.md#content-security-policy), and a page that loads it is not shared at a CDN, which would have to trade the nonce of a third-party script for nothing.
 
-The access log names the site of every request in `site`, beside `route` and `country`, so the [visit counting from the log](recipes.md#counting-visits-without-following-anyone) is per site too.
+The access log names the site of every request in `site`, beside `route` and `country`, so the [visit counting from the log](recipe-counting-visits.md) is per site too.
 
 ## The page cache and a CDN
 

@@ -8,6 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 const testSubmission = "0b5a3c1e-7f2d-4c8a-9e61-3d2b8f4a7c10"
@@ -164,7 +167,8 @@ func TestContactSaysWhenTheLetterWasNotKept(t *testing.T) {
 
 func TestContactLimitIsFivePerAddress(t *testing.T) {
 	got := withOutbox(t, nil)
-	limited := contactLimit(SendContact)
+	// as the directive of SendContact mounts it: limit=5/1h
+	limited := borgo.Limit(5, time.Hour, nil)(SendContact)
 	for i := range 5 {
 		if w := postContact(t, limited, "198.51.100.7", goodMessage()); w.Code != http.StatusAccepted {
 			t.Fatalf("message %d: %d", i+1, w.Code)

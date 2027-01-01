@@ -62,7 +62,7 @@ func (p *devPeer) next(within time.Duration) string {
 	select {
 	case line := <-got:
 		return line
-	case <-time.After(within):
+	case <-time.After(max(within, peerWait)):
 		p.t.Fatal("nothing arrived")
 		return ""
 	}
@@ -72,7 +72,7 @@ func (p *devPeer) next(within time.Duration) string {
 // browser's side closes
 func awaitNoStreams(t *testing.T, ch *devChannel) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(peerWait)
 	for time.Now().Before(deadline) {
 		ch.mu.Lock()
 		n := len(ch.subs)
@@ -137,6 +137,19 @@ func TestDevChannelCarriesThePokesToEveryBrowser(t *testing.T) {
 			t.Fatalf("css: got %q", got)
 		}
 	}
+	// a session that begins says it to the pages loaded before it, and a
+	// stamp of the future is not one
+	older := openDevChannel(t, public.URL)
+	defer older.close()
+	older.next(2 * time.Second)
+	devPoke(t, internal.URL, testInternalKey, "/__borgo/dev/reload?since=12345", "")
+	if got := older.next(2 * time.Second); got != `data: {"stamp":12345,"type":"reload"}` {
+		t.Fatalf("since: %q", got)
+	}
+	older.close()
+	for _, p := range []*devPeer{a, b} {
+		p.next(2 * time.Second)
+	}
 	before := time.Now().UnixMilli()
 	if code := devPoke(t, internal.URL, testInternalKey, "/__borgo/dev/reload", ""); code != 204 {
 		t.Fatalf("reload poke answered %d", code)
@@ -198,6 +211,13 @@ func TestDevChannelCarriesThePokesToEveryBrowser(t *testing.T) {
 	if got := a.next(2 * time.Second); got != `data: {"chunks":{},"files":[],"stamp":9,"type":"js"}` {
 		t.Fatalf("empty js: got %q", got)
 	}
+	// what the build moved is passed on, its fields and no others
+	if code := devPoke(t, internal.URL, testInternalKey, "/__borgo/dev/js", `{"stamp":10,"graph":{"frames":"/assets/f.js?h=1","entry":"e","css":"c","id":"b","since":"a","other":1}}`); code != 204 {
+		t.Fatalf("js poke with a graph answered %d", code)
+	}
+	if got := a.next(2 * time.Second); got != `data: {"chunks":{},"files":[],"graph":{"frames":"/assets/f.js?h=1","moved":[],"id":"b","since":"a","entry":"e","css":"c"},"stamp":10,"type":"js"}` {
+		t.Fatalf("js with a graph: got %q", got)
+	}
 	// and when every browser goes, nothing of them stays
 	for _, p := range []*devPeer{a, b, c, d} {
 		p.close()
@@ -237,6 +257,26 @@ func (e errString) Error() string { return string(e) }
 
 // the pokes are the internal listener's and the key's: the public port
 // answers 404 to them (front_test.go), and without the key nothing is heard
+// a page asked for in the moment the render service starts again comes back by
+// itself: plain text has no channel to be told on. Production sets no such thing
+func TestDevPageAskedWhileTheRenderServiceRestartsComesBack(t *testing.T) {
+	var seen http.Header
+	renderer := fakeRenderer(t, &seen)
+	dev := frontWith(t, renderer, frontOptions{trusted: trustAll, dev: true, devCh: newDevChannel()})
+	prod := frontWith(t, renderer, frontOptions{trusted: trustAll})
+	renderer.Close()
+	for _, tc := range []struct {
+		name, method, want string
+		h                  http.Handler
+	}{{"dev", "GET", "1", dev}, {"dev, a form", "POST", "", dev}, {"production", "GET", "", prod}} {
+		w := httptest.NewRecorder()
+		tc.h.ServeHTTP(w, httptest.NewRequest(tc.method, "/tasks/7", nil))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Refresh") != tc.want {
+			t.Errorf("%s: %d, Refresh %q, want 503 and %q", tc.name, w.Code, w.Header().Get("Refresh"), tc.want)
+		}
+	}
+}
+
 func TestDevChannelPokesNeedTheKeyAndAShape(t *testing.T) {
 	ch := newDevChannel()
 	// the app's middleware never sees a poke: they are borgo's own, ahead
@@ -271,6 +311,10 @@ func TestDevChannelPokesNeedTheKeyAndAShape(t *testing.T) {
 		{"/__borgo/dev/js", `{"files":[],"chunks":{"p":"https://evil.test/x.js"},"stamp":5}`, 400},
 		{"/__borgo/dev/js", `{"files":[],"chunks":{"p":"//evil.test/x.js"},"stamp":5}`, 400},
 		{"/__borgo/dev/js", `{"files":[],"chunks":{"p":"/assets/p-abc.js"},"stamp":5}`, 204},
+		{"/__borgo/dev/js", `{"files":[],"chunks":{},"stamp":5,"graph":{"frames":"https://evil.test/x.js"}}`, 400},
+		{"/__borgo/dev/js", `{"files":[],"chunks":{},"stamp":5,"graph":{"frames":"//evil.test/x.js"}}`, 400},
+		{"/__borgo/dev/js", `{"files":[],"chunks":{},"stamp":5,"graph":{"frames":"/assets/dev-frames.js?h=1"}}`, 204},
+		{"/__borgo/dev/js", `{"files":[],"chunks":{},"stamp":5,"graph":{"frames":""}}`, 204},
 	} {
 		if code := devPoke(t, internal.URL, testInternalKey, tc.path, tc.body); code != tc.want {
 			t.Errorf("%s %q: %d, want %d", tc.path, tc.body[:min(len(tc.body), 40)], code, tc.want)
@@ -334,5 +378,48 @@ func TestDevChannelSkipsABrowserThatStoppedReading(t *testing.T) {
 	}
 	if got := live.next(5 * time.Second); !bytes.Equal([]byte(got), bytes.TrimSpace(frame)) {
 		t.Fatalf("the live browser got %d bytes, want %d", len(got), len(bytes.TrimSpace(frame)))
+	}
+}
+
+// The names a page of the web can be served under and pointed here with are
+// the ones the public dns knows; every other way to reach a dev session - this
+// machine, an address on the network, a name of the app's own - keeps its
+// hot reload.
+func TestDevChannelIsNotForANameThatIsNotTheApps(t *testing.T) {
+	t.Setenv("BORGO_ORIGIN", "https://shop.example.com")
+	was := machineName
+	machineName = func() (string, error) { return "Laptop", nil }
+	defer func() { machineName = was }()
+	var seen http.Header
+	renderer := fakeRenderer(t, &seen)
+	defer renderer.Close()
+	public := httptest.NewServer(frontWith(t, renderer, frontOptions{trusted: trustAll, dev: true, devCh: newDevChannel()}))
+	defer public.Close()
+	ask := func(path, host string) (int, string) {
+		req, _ := http.NewRequest(http.MethodGet, public.URL+path, nil)
+		req.Host = host
+		seen = nil
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode, seen.Get(devCallerHeader)
+	}
+	for _, host := range []string{"localhost:3000", "app.localhost", "127.0.0.1:3000", "[::1]:3000", "192.168.1.10:3000", "[fe80::1]:3000", "laptop:3000", "laptop.local", "shop.example.com", "SHOP.example.com."} {
+		if code, _ := ask("/__borgo/dev", host); code != 200 {
+			t.Errorf("%s: the stream answered %d", host, code)
+		}
+		if _, said := ask("/tasks", host); said == "0" {
+			t.Errorf("%s: called a stranger's", host)
+		}
+	}
+	for _, host := range []string{"rebound.evil.test:3000", "evil.com", "127.0.0.1.evil.com", "localhost.evil.com:3000", "shop.example.com.evil.com", "local.evil.com", "printer:3000", "x.local", "laptop.evil.local", "com."} {
+		if code, _ := ask("/__borgo/dev", host); code != 403 {
+			t.Errorf("%s: the stream answered %d", host, code)
+		}
+		if _, said := ask("/tasks", host); said != "0" {
+			t.Errorf("%s: passed on as %q", host, said)
+		}
 	}
 }

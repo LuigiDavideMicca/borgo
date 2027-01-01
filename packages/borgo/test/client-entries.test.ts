@@ -9,6 +9,8 @@ import {
   ClientBundleFailed,
   entryIndexFromMeta,
   entryNameRefusal,
+  entryStays,
+  entriesStay,
   evaluatesCode,
   listClientEntries,
   readClientEntryIndex,
@@ -65,7 +67,7 @@ describe("listClientEntries", () => {
 
   // borgo finds its own scripts by these prefixes: the runtime its build by
   // /assets/client, the exporter the islands entry by /assets/islands-client
-  test.each(["client", "client-widgets", "Clients", "islands-client", "refresh"])("%s is refused as a name", (name) => {
+  test.each(["client", "client-widgets", "Clients", "islands-client", "islands-react", "refresh"])("%s is refused as a name", (name) => {
     expect(entryNameRefusal(name)).toMatch(/may not start with/);
   });
 
@@ -207,6 +209,31 @@ describe("clientEntryTags", () => {
     expect(clientEntryTags(["b"], index, "", "https://cdn.example.com/assets/")).toContain('src="https://cdn.example.com/assets/b-4.js"');
   });
 
+  test("an entry that stays says so in the record, and its sheets in the document; a page's entries stay when each of them does", () => {
+    const read = readClientEntryIndex({ on: { js: "on-1.js", preload: [], css: ["on-2.css"], stays: true }, off: { js: "off-1.js", preload: [], css: ["off-2.css"], stays: "yes" } });
+    expect([read.on!.stays, "stays" in read.off!]).toEqual([true, false]);
+    expect(clientEntryTags(["off", "on"], read, "")).toStartWith('<link rel="stylesheet" href="/assets/off-2.css"><link rel="stylesheet" href="/assets/on-2.css" data-borgo-entry>');
+    expect([[], ["on"], ["on", "off"], ["none"], ["toString"]].map((names) => entriesStay(names, read))).toEqual([true, true, false, false, false]);
+  });
+
+  test("an entry says that it stays by exporting onPage, in any way of writing it, and a type is no export", () => {
+    const dir = scratch("borgo-stays-");
+    try {
+      const said = (code: string, name = "a.ts") => (writeFileSync(join(dir, name), code), entryStays(join(dir, name)));
+      expect([
+        said("export function onPage() {}"),
+        said("export const onPage = () => {};", "a.mjs"),
+        said("const go = () => <b />;\nexport { go as onPage };", "a.tsx"),
+        said("function onPage() {}\nonPage();"),
+        said("// export function onPage() {}\nexport default 1;"),
+        said("export type onPage = string;"),
+        said("export function onPage( {"),
+      ]).toEqual([true, true, true, false, false, false, false]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("the record is read back with nothing that names a path", () => {
     expect(
       readClientEntryIndex({
@@ -252,15 +279,21 @@ describe("a name that Object.prototype holds", () => {
 // module added to that graph fails here before it fails an app
 test("BROWSER_MODULES is what the browser entry points of borgo reach", async () => {
   const src = join(import.meta.dir, "..", "src");
-  const result = await Bun.build({
-    entrypoints: ["index", "internal", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
-    target: "browser",
-    external: ["react", "react-dom", "react-dom/client", "react-refresh", "react-refresh/runtime"],
-    metafile: true,
-  } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
-  const inputs = Object.keys((result as unknown as { metafile: { inputs: Record<string, unknown> } }).metafile.inputs);
-  const reached = inputs.map((path) => path.replaceAll("\\", "/").split("/").pop()!.replace(/\.tsx?$/, "")).sort();
-  expect([...BROWSER_MODULES].sort()).toEqual(reached);
+  // (built as a production bundle and as a development one: what a page does under borgo dev alone - dev-report,
+  // behind NODE_ENV in mount.ts - is reached by the second only, and a development build of an app reaches it)
+  const reached = new Set<string>();
+  for (const env of ["production", "development"]) {
+    const result = await Bun.build({
+      entrypoints: ["index", "client", "internal", "adapter-islands", "mutation", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
+      target: "browser",
+      external: ["react", "react-dom", "react-dom/client", "react-refresh", "react-refresh/runtime"],
+      define: { "process.env.NODE_ENV": JSON.stringify(env) },
+      metafile: true,
+    } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+    const inputs = Object.keys((result as unknown as { metafile: { inputs: Record<string, unknown> } }).metafile.inputs);
+    for (const path of inputs) reached.add(path.replaceAll("\\", "/").split("/").pop()!.replace(/\.tsx?$/, ""));
+  }
+  expect([...BROWSER_MODULES].sort()).toEqual([...reached].sort());
 }, 60_000);
 
 describe("serverCodeRefusal", () => {
@@ -562,9 +595,52 @@ describe.skipIf(!hasReact)("a real build of client/", () => {
           // a tree that holds these is never what borgo start serves: it rebuilds
           expect(readBuildMode().mode).toBe("dev");
           expect(rebuildBeforeServing()).toBe("public/assets holds a dev build");
+          const devFiles = readdirSync("public/assets");
           await buildAssets(false);
           expect(readFileSync(join("public/assets", readBuildClientEntries().widgets!.js), "utf8")).not.toContain("sourceMappingURL");
           expect(rebuildBeforeServing()).toBeNull();
+          // and the dev build's own files are gone from what is served: no
+          // file left under public/ carries a map - the app's source, inline -
+          // whatever its name, and none of dev's scripts is still there
+          const walk = (at: string): string[] => readdirSync(at, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(at, e.name)) : [join(at, e.name)]));
+          for (const file of walk("public")) {
+            const text = readFileSync(file, "utf8");
+            expect(`${file}: ${text.includes("sourceMappingURL=data:")}`).toBe(`${file}: false`);
+            expect(`${file}: ${text.includes("const answer: number")}`).toBe(`${file}: false`);
+            expect(file.endsWith(".map")).toBe(false);
+          }
+          const prodFiles = new Set(readdirSync("public/assets"));
+          const devScripts = devFiles.filter((f) => f.endsWith(".js"));
+          expect(devScripts.length).toBeGreaterThan(0);
+          expect(devScripts.filter((f) => prodFiles.has(f))).toEqual([]);
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
+
+  test(
+    "an entry with onPage is built through borgo's own file, which says nothing of itself in a refusal",
+    async () => {
+      const dir = app({
+        "pages/index.tsx": "export default () => <h1>hi</h1>;\n",
+        "client/stay.ts": 'export const onPage = () => { document.title = "told"; };\n',
+        "client/once.ts": "document.title = String(1);\n",
+      });
+      try {
+        await inDir(dir, async () => {
+          await buildAssets(false);
+          const { stay, once } = readBuildClientEntries();
+          expect([stay!.stays, once!.stays]).toEqual([true, undefined]);
+          expect(stay!.js).toMatch(/^stay-[a-z0-9]+\.js$/);
+          const code = readFileSync(join("public/assets", stay!.js), "utf8");
+          expect([code.includes("told"), code.includes("__be"), /export\s*\{[^}]*\bonPage\b/.test(code)]).toEqual([true, true, true]);
+          writeFileSync("client/stay.ts", 'import "../pages/index";\nexport const onPage = () => {};\n');
+          const error = await buildAssets(false).then(() => "", String);
+          expect(error).toContain("client/stay.ts imports ../pages/index");
+          expect(error).not.toContain(".borgo/entries");
         });
       } finally {
         rmSync(dir, { recursive: true, force: true });

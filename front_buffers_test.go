@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"sync"
 	"testing"
-	"time"
 )
 
 func TestProxyCopyBuffersHandOutOneSizeAndParkNoOther(t *testing.T) {
@@ -68,7 +67,7 @@ func TestProxiedPagesAtOnceEachArriveWhole(t *testing.T) {
 	renderer := pagesRenderer()
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 5*time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 
 	var wg sync.WaitGroup
@@ -108,7 +107,7 @@ func proxiedBytesPerRequest(tb testing.TB, requests int) uint64 {
 	renderer := pagesRenderer()
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 5*time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	get := func() {
 		res, err := http.Get(front.URL + "/page?small=1")
@@ -148,7 +147,7 @@ func BenchmarkProxiedPage(b *testing.B) {
 	renderer := pagesRenderer()
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 5*time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	b.ReportAllocs()
 	for b.Loop() {

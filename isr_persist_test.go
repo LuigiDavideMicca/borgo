@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -194,52 +196,54 @@ func TestAnInvalidationNamesTheKeysItAlwaysNamed(t *testing.T) {
 // at once: a render each, of the one page everybody shares, at the moment
 // there is no room for any
 func TestIsrTheRenderLimitDoesNotSendEveryVisitorToARenderOfTheirOwn(t *testing.T) {
-	var busy atomic.Bool
-	busy.Store(true)
-	var asked atomic.Int32
-	began, release := make(chan struct{}), make(chan struct{})
-	i := newIsr(func(r *http.Request) (int, http.Header, string, error) {
-		asked.Add(1)
-		if busy.Load() {
-			close(began)
-			<-release
-			return 0, nil, "", errRendersBusy
+	synctest.Test(t, func(t *testing.T) {
+		var busy atomic.Bool
+		busy.Store(true)
+		var asked atomic.Int32
+		began, release := make(chan struct{}), make(chan struct{})
+		i := newIsr(func(r *http.Request) (int, http.Header, string, error) {
+			asked.Add(1)
+			if busy.Load() {
+				close(began)
+				<-release
+				return 0, nil, "", errRendersBusy
+			}
+			s, h, b := plainPage("<html>shared</html>")(r)
+			return s, h, b, nil
+		}, nil, func(string) {})
+		policy := &isrPolicy{manual: true}
+		type answer struct {
+			code int
+			out  isrOutcome
 		}
-		s, h, b := plainPage("<html>shared</html>")(r)
-		return s, h, b, nil
-	}, nil, func(string) {})
-	policy := &isrPolicy{manual: true}
-	type answer struct {
-		code int
-		out  isrOutcome
-	}
-	const visitors = 20
-	answers := make(chan answer, visitors)
-	ask := func() {
-		w := httptest.NewRecorder()
-		out := i.handle(w, httptest.NewRequest("GET", "/news", nil), policy)
-		answers <- answer{w.Code, out}
-	}
-	go ask()
-	<-began
-	for range visitors - 1 {
+		const visitors = 20
+		answers := make(chan answer, visitors)
+		ask := func() {
+			w := httptest.NewRecorder()
+			out := i.handle(w, httptest.NewRequest("GET", "/news", nil), policy)
+			answers <- answer{w.Code, out}
+		}
 		go ask()
-	}
-	time.Sleep(50 * time.Millisecond)
-	busy.Store(false)
-	close(release)
-	for range visitors {
-		// 200 for one that arrived after the refusal, and asked again
-		if a := <-answers; a.out != isrServed || (a.code != http.StatusServiceUnavailable && a.code != http.StatusOK) {
-			t.Fatalf("a visitor at the limit: %d, outcome %v", a.code, a.out)
+		<-began
+		for range visitors - 1 {
+			go ask()
 		}
-	}
-	if w, out := serve(t, i, policy, "/news"); out != isrServed || w.Code != 200 {
-		t.Errorf("the next visitor: %d, outcome %v", w.Code, out)
-	}
-	if n := asked.Load(); n != 2 {
-		t.Errorf("%d shared renders", n)
-	}
+		synctest.Wait() // all of them wait for the one render
+		busy.Store(false)
+		close(release)
+		for range visitors {
+			// 200 for one that arrived after the refusal, and asked again
+			if a := <-answers; a.out != isrServed || (a.code != http.StatusServiceUnavailable && a.code != http.StatusOK) {
+				t.Fatalf("a visitor at the limit: %d, outcome %v", a.code, a.out)
+			}
+		}
+		if w, out := serve(t, i, policy, "/news"); out != isrServed || w.Code != 200 {
+			t.Errorf("the next visitor: %d, outcome %v", w.Code, out)
+		}
+		if n := asked.Load(); n != 2 {
+			t.Errorf("%d shared renders", n)
+		}
+	})
 }
 
 // a page invalidated and rendered again before the old files were removed
@@ -249,7 +253,7 @@ func TestIsrACopyRenderedAgainAtOnceKeepsItsFile(t *testing.T) {
 	i := newIsr(nil, &isrPersist{dir: dir, buildID: "b"}, func(string) {})
 	const key = "http://example.com\x00/news"
 	put := func(body string) {
-		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, &isrPolicy{manual: true}, time.Now())
+		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, &isrPolicy{manual: true}, time.Now(), nil)
 		i.cache.store(key, entry)
 		i.saveEntry(key, entry)
 	}
@@ -277,4 +281,69 @@ func TestIsrACopyRenderedAgainAtOnceKeepsItsFile(t *testing.T) {
 	i.mu.Unlock()
 	i.drain()
 	waitForPairs(t, dir, 0)
+}
+
+// A disk that stops answering holds a few writers, not one for each copy: a
+// thread of the system's each, they ended the process at 10,000
+func TestIsrASlowDiskHoldsFewWriters(t *testing.T) {
+	i := newIsr(nil, &isrPersist{dir: t.TempDir(), buildID: "b"}, func(string) {})
+	policy := &isrPolicy{seconds: 60}
+	save := func(key, body string) {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, policy, time.Now(), nil)
+		i.cache.store(key, entry)
+		i.saveEntry(key, entry)
+	}
+	key := func(n int) string { return fmt.Sprintf("http://localhost/p%d", n) }
+	const pages, times = 100, 5
+	before := runtime.NumGoroutine()
+	i.diskMu.Lock()
+	for round := range times {
+		for n := range pages {
+			save(key(n), fmt.Sprintf("<html>%d of %d</html>", round, n))
+		}
+	}
+	if more := runtime.NumGoroutine() - before; more > diskSavers {
+		t.Errorf("%d writers wait for the disk, want %d at most", more, diskSavers)
+	}
+	i.mu.Lock()
+	i.cache.remove(key(0), true)
+	waiting := len(i.toSave)
+	i.mu.Unlock()
+	if waiting > pages {
+		t.Errorf("%d writes wait, for %d pages", waiting, pages)
+	}
+	i.diskMu.Unlock()
+	i.drain()
+	// each page's newest copy lands, and the dropped one's does not
+	read := func(n int) string {
+		body, _ := os.ReadFile(i.fileFor(key(n)) + ".html")
+		return string(body)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for n := 1; n < pages; n++ {
+		want := fmt.Sprintf("<html>%d of %d</html>", times-1, n)
+		for read(n) != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("page %d on disk is %q, want %q", n, read(n), want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	for {
+		i.mu.Lock()
+		left := i.savers
+		i.mu.Unlock()
+		if left == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d writers never end", left)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := read(0); got != "" {
+		t.Errorf("a dropped page is on disk: %q", got)
+	}
 }

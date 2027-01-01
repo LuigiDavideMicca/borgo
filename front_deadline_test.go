@@ -46,17 +46,21 @@ func frontWithDeadlines(t *testing.T, renderer *httptest.Server, timeout time.Du
 	return srv
 }
 
+// four pauses are past the deadline, and one is far enough under it for a
+// machine that is busy with something else: at 150 ms against 200 a render
+// was cut on one
+const pausedFor, cutAfter = 400 * time.Millisecond, time.Second
+
 func TestAStreamedRenderOutlivesTheWriteDeadline(t *testing.T) {
 	renderer := deadlineRenderer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		for i := 0; i < 4; i++ {
 			fmt.Fprintf(w, "<p>chunk %d</p>\n", i)
 			w.(http.Flusher).Flush()
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(pausedFor)
 		}
 	})
-	// the stream takes 600ms against a 200ms deadline
-	front := frontWithDeadlines(t, renderer, 200*time.Millisecond)
+	front := frontWithDeadlines(t, renderer, cutAfter)
 
 	res, err := http.Get(front.URL + "/slow")
 	if err != nil {
@@ -75,10 +79,10 @@ func TestAProxiedEventStreamOutlivesTheWriteDeadline(t *testing.T) {
 		for i := 0; i < 4; i++ {
 			fmt.Fprintf(w, "event: tick\ndata: %d\n\n", i)
 			w.(http.Flusher).Flush()
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(pausedFor)
 		}
 	})
-	front := frontWithDeadlines(t, renderer, 200*time.Millisecond)
+	front := frontWithDeadlines(t, renderer, cutAfter)
 
 	res, err := http.Get(front.URL + "/events")
 	if err != nil {
@@ -136,13 +140,13 @@ func TestASlowUploadOutlivesTheReadDeadline(t *testing.T) {
 		received <- int(n)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	front := frontWithDeadlines(t, renderer, 200*time.Millisecond)
+	front := frontWithDeadlines(t, renderer, cutAfter)
 
 	body, writer := io.Pipe()
 	go func() {
 		for i := 0; i < 4; i++ {
 			writer.Write(bytes.Repeat([]byte("x"), 1024))
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(pausedFor)
 		}
 		writer.Close()
 	}()
@@ -199,8 +203,10 @@ func TestProgressDeadlinesRollWritesAndLeaveAStreamItsOwn(t *testing.T) {
 		w.Write([]byte("a"))
 		w.Write([]byte("b"))
 	})
-	if len(page.writes) != 2 || page.writes[0].Before(start.Add(59*time.Second)) || page.writes[1].Before(page.writes[0]) {
-		t.Fatalf("a page's writes asked for %v: want each a minute past itself", page.writes)
+	// one for each write, and one at the handler's return: what net/http
+	// still holds has a minute of its own
+	if len(page.writes) != 3 || page.writes[0].Before(start.Add(59*time.Second)) || page.writes[1].Before(page.writes[0]) || page.writes[2].Before(page.writes[1]) {
+		t.Fatalf("a page's writes asked for %v: want each a minute past itself, and one more at the end", page.writes)
 	}
 
 	// an event stream: the armed deadline cleared once, then only what the
@@ -253,11 +259,11 @@ func TestAnApiAloneStreamsPastTheWriteDeadline(t *testing.T) {
 		for i := 0; i < 4; i++ {
 			fmt.Fprintf(w, "chunk %d\n", i)
 			http.NewResponseController(w).Flush()
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(pausedFor)
 		}
 	})
 	srv := httptest.NewUnstartedServer(apiOnlyHandler(nil, 1<<20, nil, mux, nil))
-	srv.Config.WriteTimeout = 200 * time.Millisecond
+	srv.Config.WriteTimeout = cutAfter
 	srv.Start()
 	defer srv.Close()
 
@@ -388,10 +394,10 @@ func TestAResponseToAReadBodyOutlivesTheReadDeadline(t *testing.T) {
 		for i := 0; i < 4; i++ {
 			fmt.Fprintf(w, "<p>chunk %d</p>\n", i)
 			w.(http.Flusher).Flush()
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(pausedFor)
 		}
 	})
-	front := frontWithDeadlines(t, renderer, 200*time.Millisecond)
+	front := frontWithDeadlines(t, renderer, cutAfter)
 	for name, body := range map[string]io.Reader{
 		"with a length": strings.NewReader("a=1"),
 		"chunked":       io.MultiReader(strings.NewReader("a=1")),
@@ -421,14 +427,14 @@ func TestAHandlerSlowBetweenReadsDoesNotCutItsClient(t *testing.T) {
 		first := make([]byte, 64<<10)
 		n, err := io.ReadFull(r.Body, first)
 		if err == nil {
-			time.Sleep(400 * time.Millisecond)
+			time.Sleep(3 * time.Second)
 			var rest int64
 			rest, err = io.Copy(io.Discard, r.Body)
 			n += int(rest)
 		}
 		got <- outcome{n, err}
 	})))
-	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Config.ReadTimeout = 2 * time.Second
 	srv.Start()
 	defer srv.Close()
 	const size = 256 << 10

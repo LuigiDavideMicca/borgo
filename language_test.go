@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 func TestParseLanguageRulesTakesAWholeSetOrNone(t *testing.T) {
@@ -74,7 +73,7 @@ func languageFront(t *testing.T, app *appMiddleware, routes []map[string]any, co
 	}))
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {}), app: app}, u, testInternalKey, 5*time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {}), app: app}, u, testInternalKey, testRenderWait)
 	return front, func() []http.Header {
 		mu.Lock()
 		defer mu.Unlock()
@@ -198,6 +197,7 @@ func TestTheInternalListenerBelievesTheRenderServiceOnly(t *testing.T) {
 	if got != "it" {
 		t.Errorf("a loader's api call: %q, want the page's language", got)
 	}
+	req.Header.Set(internalKeyHeader, testInternalKey) // taken off as it was read
 	req.Header.Set(languageHeader, "it\r\nx")
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	if got != "" {
@@ -232,7 +232,7 @@ func TestATableWithoutRulesDecidesNothing(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app}, u, testInternalKey, 5*time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app}, u, testInternalKey, testRenderWait)
 	for range 2 {
 		getPage(front, "/en/about", "Accept-Language", "it", "Cookie", "borgo_lang=it", languageHeader, "it")
 	}

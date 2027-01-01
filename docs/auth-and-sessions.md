@@ -1,6 +1,6 @@
 # Auth and sessions
 
-Mechanics, not policy: borgo gives you signed-cookie sessions, password hashing behind a swappable interface, ready-made login/logout/register handlers over a user provider *you* supply, a hook that is told what those handlers saw, guards for both sides of the bridge, and CSRF protection for form actions and for browser calls that change something through `/api/*`. It imposes no database, no user schema, and no OAuth opinion — those stay in your hands.
+Mechanics, not policy: borgo gives you signed-cookie sessions, password hashing behind a swappable interface, ready-made login/logout/register handlers over a user provider *you* supply, a hook that is told what those handlers saw, guards for both sides of the bridge, and CSRF protection for form actions and for browser calls that change something through `/api/*`. It imposes no database and no user schema — those stay in your hands. Signing in through a provider is three packages beside the core, each onto the same session: [`borgo/oidc`](#signing-in-through-a-provider-borgooidc), [`borgo/saml`](#signing-in-through-a-saml-provider-borgosaml) and [`borgo/ldap`](#signing-in-against-a-directory-borgoldap).
 
 The complete flow — register, login, protected page, logout — is wired in `examples/tasks` (`api/users.go`, `pages/login.tsx`, `pages/register.tsx`, `pages/account.tsx`).
 
@@ -17,11 +17,11 @@ session, ok := borgo.GetSession[Session](r) // false when missing, tampered or e
 borgo.ClearSession(w)                       // logout
 ```
 
-The render service forwards the browser's cookies on every api call a loader or action makes, so Go sees the session during SSR — and forwards `Set-Cookie` headers coming back from Go to the browser, so an action that calls a login route actually logs the browser in. A cookie Go sets is also carried by the later calls of the same loader or action, so an action that registers and then saves something does both as the new user.
+The render service forwards the browser's cookies on every api call a server component, a loader or an action makes, so Go sees the session during SSR — and forwards `Set-Cookie` headers coming back from Go to the browser, so an action that calls a login route actually logs the browser in. A cookie Go sets is also carried by the later calls of the same loader or action, so an action that registers and then saves something does both as the new user.
 
 Four behaviors worth knowing before you design around them:
 
-- **An absent `SESSION_SECRET` is warned about, a short one is refused.** With none set, borgo boots anyway, because an app with no sessions is a legitimate app, and logs `borgo: SESSION_SECRET not set (or under 32 bytes): sessions and auth refuse until it is` once, at the first request that carries a session cookie or tries to set one. The failure is per request and closed in both directions: `/healthz` stays green while `SetSession` returns `ErrNoSessionSecret`, login and register answer `500 {"error":"session write failed"}`, and no session verifies — so nothing can be forged against the missing key. With a secret **shorter than 32 bytes**, `Serve` stops instead of starting: that length is searchable offline from one captured cookie, and the rest of the framework treats such a value as no secret at all. Watch for that line on the first login; it is the only warning there is.
+- **An app that uses sessions does not start without `SESSION_SECRET`, and a short one is refused for everybody.** `borgo build` and `borgo dev` read `api/`: where it uses `SetSession`, `GetSession`, `Authed`, `Auth`, `Signup`, `CheckSession` or one of the `oidc`, `saml` and `ldap` modules, the generated `api/borgo.gen.go` says so with `borgo.UsesSessions("api/auth.go:12: borgo.SetSession")`, and since 2.0 `Serve` refuses to start in production with no key: `borgo: this app uses sessions (api/auth.go:12: borgo.SetSession) and SESSION_SECRET is not set, so borgo refuses to start…`. Under `borgo dev` the same words are a warning at every start, and the app runs. An app with no session anywhere in `api/` boots without a key as it always did. If the sessions are written in another package of the app, which borgogen does not read, nothing is declared and the old behaviour holds — a line logged once at the first session use, `SetSession` returning `ErrNoSessionSecret`, login and register answering `500 {"error":"session write failed"}` under a green `/healthz`, and no session verifying, so nothing can be forged against the missing key; call `borgo.UsesSessions("…")` yourself before `Serve` to have the refusal there too. With a secret **shorter than 32 bytes**, `Serve` stops instead of starting whatever the app uses: that length is searchable offline from one captured cookie, and the rest of the framework treats such a value as no secret at all.
 - **The principal rides in the cookie**, so keep it small — a username, an id, a role. `SetSession` returns an error rather than writing a cookie the browser would silently drop for exceeding 4 KB, and that error is worth surfacing: a dropped cookie looks exactly like a successful login that did not stick.
 - **Logging in replaces any existing session**, so a session fixed on a victim before login cannot survive it.
 - **Two valid `borgo_session` cookies are treated as none**, whatever their values. A sibling subdomain can plant a duplicate; guessing which one to trust is how an attacker chooses your session for you. See [security](security.md#duplicate-cookies-are-treated-as-no-cookie).
@@ -333,18 +333,44 @@ export const matcher = ["/account"];
 export const middleware: PageMiddleware = (_request, { session }) => (session ? next() : redirect("/login"));
 ```
 
-A loader receives the same verified `session`, so a rule only one page has can still live in its loader:
+What the page then draws of the visitor, a component asks the api for. The call carries the visitor's session, so the route needs nothing in the request to know who it is:
+
+```tsx no-check
+// pages/account.tsx
+import { useApi } from "borgo-framework";
+
+export const hydrate = false;
+
+async function SignedInAs() {
+  const api = useApi();
+  const me = await api("GET /api/me");
+  return <p>Signed in as {me.username}.</p>;
+}
+
+export default () => (
+  <main>
+    <h1>Account</h1>
+    <SignedInAs />
+  </main>
+);
+```
+
+A component cannot redirect, and is not given the session itself: `useApi()` is the client and no more. Three places are: `middleware.ts`, a [`guard`](middleware-and-authorization.md#guards-export-const-guard) on a page or a layout, and a loader, so a rule only one page has can live in its loader:
 
 ```tsx
 import { redirect, type LoaderContext } from "borgo-framework";
 
-export async function loader({ session, api }: LoaderContext) {
+export const hydrate = false;
+
+export async function loader({ session }: LoaderContext) {
   if (!session) return redirect("/login");
-  return { tasks: await api("GET /api/tasks") };
+  return {};
 }
 ```
 
-A guard in a loader covers that loader and nothing else: the page's action needs a check of its own, which is the gap `middleware.ts` closes. The data stays guarded where it lives either way — `borgo.Authed` or `api/middleware.go` answers the api call, from a loader or from a browser.
+A check in a loader covers that page as it is drawn and nothing else: the page's action needs a check of its own, which is the gap `middleware.ts` and a `guard` close. The data stays guarded where it lives either way — `borgo.Authed` or `api/middleware.go` answers the api call, from a component, a loader or a browser.
+
+On a page that is [kept and sent to everybody](kept-components.md#live-a-part-of-a-kept-page-that-is-each-visitors), who is signed in belongs in a `live` part, which is given the `session`. It cannot set a cookie, so a login that is refreshed or ended there has to be done elsewhere.
 
 ## Login and logout as form actions
 
@@ -377,6 +403,8 @@ Every `<form method="post">` needs `<CsrfField />` inside it:
 ```tsx
 import { CsrfField } from "borgo-framework";
 
+export const hydrate = false;
+
 export default function NewTask() {
   return (
     <form method="post">
@@ -390,7 +418,7 @@ export default function NewTask() {
 
 The render service issues a `borgo_csrf` cookie with the page, the field carries the same token back, and a mismatch is answered `403` before the action runs — a cross-site form cannot read the cookie, so it cannot produce the field. The check arms for any browser that holds the token, which is what closes login-CSRF; cookie-less clients are unaffected.
 
-That covers forms. The other half of the obligation is browser calls to `/api/*` that change something — `POST`, `PUT`, `PATCH`, `DELETE` — which carry the same token in an `X-CSRF-Token` header instead of a field, because an api body is JSON and has no field to put it in. Use `apiFetch` and it is attached for you - and use it from the start: the check is off under `borgo dev` unless `BORGO_CSRF=1`, so a bare `fetch` works until the first deploy:
+That covers forms. The other half of the obligation is browser calls to `/api/*` that change something — `POST`, `PUT`, `PATCH`, `DELETE` — which carry the same token in an `X-CSRF-Token` header instead of a field, because an api body is JSON and has no field to put it in. Use `apiFetch` and it is attached for you. The check is on under `borgo dev` too, since 2.0, so a bare `fetch` that changes something is answered `403` on your machine as it is in production:
 
 ```ts
 import { apiFetch } from "borgo-framework";
@@ -398,11 +426,22 @@ import { apiFetch } from "borgo-framework";
 await apiFetch("/api/logout", { method: "POST" });
 ```
 
+A sign-out like this one, by the app's own call, leaves the page where it is, and what the browser holds for the reader who left with it: the changes of [`useMutation`](mutations.md) without an answer, and the positions of [`subscribe`](realtime.md#who-is-sent-what). Where the page does not go elsewhere with a load or a redirect, call `resubscribe()` after it, and `revalidate()` for the page's own data; the same after a sign-in. After an action that answers with a redirect the changes are forgotten already, and the subscriptions are not. What was [fetched ahead](client-navigation.md#prefetching) for a link is dropped by the call itself; with a bare `fetch` it is not, and `revalidate()` is what drops it.
+
+```ts
+import { apiFetch, resubscribe, revalidate } from "borgo-framework";
+
+if ((await apiFetch("/api/logout", { method: "POST" })).ok) {
+  resubscribe();
+  await revalidate();
+}
+```
+
 A loader or an action calling `api("POST /api/logout")` needs nothing: that client calls the api's internal listener, and the header check guards the public port, not that listener. [Security](security.md#csrf-protection) has the exact scope, the mechanics and the environment overrides.
 
 ## Signing in through a provider: borgo/oidc
 
-Package `github.com/LuigiDavideMicca/borgo/oidc`, new in 1.4, signs somebody in through an identity provider that speaks OpenID Connect - Google, Microsoft Entra, Okta, Keycloak, Authentik, an organisation's own - and onto borgo's session. It is the authorization code flow with PKCE, a state and a nonce per sign-in, and an id token whose signature, issuer, audience, time and nonce are all checked before a word of it is believed. Standard library only; it began as piazza's sign-in through a provider.
+Package `github.com/LuigiDavideMicca/borgo/v2/oidc`, new in 1.4, signs somebody in through an identity provider that speaks OpenID Connect - Google, Microsoft Entra, Okta, Keycloak, Authentik, an organisation's own - and onto borgo's session. It is the authorization code flow with PKCE, a state and a nonce per sign-in, and an id token whose signature, issuer, audience, time and nonce are all checked before a word of it is believed. Standard library only; it began as piazza's sign-in through a provider.
 
 ```go
 type Member struct {
@@ -446,7 +485,7 @@ func init() {
 A link to `/api/sso/start?next=/projects` sends the browser to the provider; it comes back to the callback, which exchanges the code, checks the token, asks `SignIn` who this is in the app, and sets the session to what it answers with `borgo.SetSession`, for `MaxAge` (seven days when unset). `GetSession[Member]` reads it from then on, [`CheckSession`](#revoking-sessions) can revoke it and `RenewSession` keep it alive, like a session a password made.
 
 - **Find an account by `Claims.Issuer` and `Claims.Subject`**, the provider's one stable name for a person. An address can change hands; `Claims.Email` names somebody only when `Claims.EmailVerified` is true, and is lower-cased. `Claims.Raw` holds every claim of the token - groups, a tenant - and `Claims.IDToken` the token itself, a credential to keep server-side or not at all.
-- **What is remembered between the two halves** - the state, the nonce, the PKCE verifier and `next` - is a cookie of the browser that began the sign-in, `borgo_oidc` (`Cookie` renames it), `HttpOnly`, `SameSite=Lax`, `Secure` when the callback is https, on the callback's path, for ten minutes, spent by the callback whatever happens. A link to the callback carrying somebody else's code signs nobody in: there is no cookie, or its state is another.
+- **What is remembered between the two halves** - the state, the nonce, the PKCE verifier and `next` - is a cookie of the browser that began the sign-in, `HttpOnly`, `SameSite=Lax`, for ten minutes. Over https it is `Secure`, on `/`, and named `__Host-borgo_oidc_` and ten characters that are the provider's, so that a sign-in with Google in one tab and one with GitHub in another do not end each other; over plain http it is `borgo_oidc` on the callback's path. `Cookie` gives it a name of yours, with `__Host-` before it over https: give two Flows two names. It is spent by the callback whatever happens. A link to the callback carrying somebody else's code signs nobody in: there is no cookie, or its state is another.
 - **`next` is a path of this site** or `Next` (`/` when unset): never `//host`, `/\host`, an absolute address or a control character.
 - **A failure** calls `Fail` when set; otherwise it is a `303` to `FailURL?error=<code>` - `unavailable` (the provider's discovery could not be read), `state`, `provider` (the provider sent `error=`, `access_denied` when the person said no), `token` (the id token was refused), `refused` (anything else: the token endpoint's refusal, `SignIn`'s error, the session's) - or, with neither set, a `400`. The error `Fail` is given is `ErrUnavailable`, `ErrState`, a `*ProviderError`, an error that `errors.Is` `ErrToken`, or the one that happened.
 - **The token**: RS256 or ES256 (P-256) as the key the token names allows, never what the token proposes instead - `none` and `HS256` are refused before a key is looked at. RSA keys under 2048 bits and EC points not on the curve are not keys. The issuer must be the provider's own, the audience must include `ClientID` (and `azp` must be `ClientID` when there are several), `exp` must be ahead and `iat` and `nbf` not, with a minute's leeway, the nonce must be this sign-in's, and `sub` must name somebody.
@@ -519,12 +558,12 @@ New in 1.5.0, `Claims.Tokens` holds what the token endpoint answered beside the 
 
 ## Signing in through a SAML provider: borgo/saml
 
-New in 1.6. Many organisations sign their people in with SAML 2.0 and not with OpenID Connect: Entra ID, Okta, ADFS, Keycloak and Google Workspace all speak it. `github.com/LuigiDavideMicca/borgo/saml` is the app's half, onto borgo's session, in the shape of [`oidc.Flow`](#signing-in-through-a-provider-borgooidc). Where the provider speaks both, take OpenID Connect: it is the simpler of the two, and needs nothing outside the standard library.
+New in 1.6. Many organisations sign their people in with SAML 2.0 and not with OpenID Connect: Entra ID, Okta, ADFS, Keycloak and Google Workspace all speak it. `github.com/LuigiDavideMicca/borgo/saml/v2` is the app's half, onto borgo's session, in the shape of [`oidc.Flow`](#signing-in-through-a-provider-borgooidc). Where the provider speaks both, take OpenID Connect: it is the simpler of the two, and needs nothing outside the standard library.
 
 It is a Go module of its own, so that what it brings - `gosaml2` and `goxmldsig` for the XML signatures, `etree` - is required by the apps that import it and by nobody else:
 
 ```sh
-go get github.com/LuigiDavideMicca/borgo/saml@latest
+go get github.com/LuigiDavideMicca/borgo/saml/v2@latest
 ```
 
 ```go no-check
@@ -605,7 +644,7 @@ func (s store) Take(ctx context.Context, key string) (answer []byte, err error) 
 
 ### Testing it: saml/samltest
 
-`github.com/LuigiDavideMicca/borgo/saml/samltest` is an identity provider for tests. It signs, and encrypts, what a test asks for, the answers an attacker would make included:
+`github.com/LuigiDavideMicca/borgo/saml/v2/samltest` is an identity provider for tests. It signs, and encrypts, what a test asks for, the answers an attacker would make included:
 
 ```go no-check
 idp, _ := samltest.New("https://idp.test/metadata", "https://idp.test/sso")
@@ -622,10 +661,10 @@ answer, _ := idp.Post(samltest.Answer{
 
 ## Signing in against a directory: borgo/ldap
 
-New in 1.6. `github.com/LuigiDavideMicca/borgo/ldap` checks a name and a password against an LDAP directory - OpenLDAP, Active Directory, FreeIPA. It is a module of its own too, for `go-ldap`:
+New in 1.6. `github.com/LuigiDavideMicca/borgo/ldap/v2` checks a name and a password against an LDAP directory - OpenLDAP, Active Directory, FreeIPA. It is a module of its own too, for `go-ldap`:
 
 ```sh
-go get github.com/LuigiDavideMicca/borgo/ldap@latest
+go get github.com/LuigiDavideMicca/borgo/ldap/v2@latest
 ```
 
 There is no flow, since there is no other site: a form of the app's own asks for the name and the password, and its handler asks the directory.
@@ -678,14 +717,25 @@ func init() {
 - **Nothing here counts wrong passwords.** Put `borgo.Limit` on the route, as above; the directory's own lockout is per account, and somebody guessing at one locks its owner out.
 - **Groups** come from the person's `GroupAttr`, from a search (`GroupBase` with `GroupFilter`, `(member={dn})`), or both; `Nested` counts Active Directory's groups within groups. `Person.Groups` names them by common name, or by DN with `GroupName: "dn"` - the one to use where people may make groups of their own, since two groups can share a common name.
 
+## Password reset and confirming an address
+
+New in 2.0, [package `account`](account.md): a reset by mail and the confirmation of an address, as functions and as the handlers an app mounts - tokens hashed at rest, good once and for a limited time, an answer that says nothing about who has an account, limits, and a new session after a reset. The letters go through [package `mail`](mail.md). Provisional.
+
+## A second step, and passkeys
+
+New in 2.0, and provisional, two packages that hold no handlers and keep nothing: the arithmetic and the checks, with the order to do things in on their pages.
+
+- [Package `totp`](totp.md): the six digits of an authenticator app as a second step after the password, each code taken once, and recovery codes. With a provider, [`Flow.Then`](#a-second-step-of-the-apps-own) is where the step goes.
+- [Package `passkey`](passkey.md): WebAuthn, the relying party's half - registering a passkey and signing in with one, with or without a username.
+
 ## What the framework protects, and what you still owe
 
 borgo gives you the mechanics. These remain your decisions, and none of them are hard — but nothing here will do them for you:
 
 - **Password policy.** Nothing enforces a minimum length or checks a breach list. `DefaultHasher()` makes a weak password expensive to crack, not safe.
 - **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. With more than one instance, `Auth.LimitStore` keeps that count where every instance reads it ([a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith)). A guesser with many addresses is a matter for your proxy or your own store — `OnEvent` is where such a store hears of each failure — and every other route is limited only if you say so: [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on the route, or the recipe in [rate limiting](middleware-and-authorization.md#rate-limiting).
-- **Registration abuse.** No email verification, no captcha, no duplicate-signup throttling. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
-- **Password reset, email change, 2FA.** Absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc) or [`borgo/saml`](#signing-in-through-a-saml-provider-borgosaml), against a directory [`borgo/ldap`](#signing-in-against-a-directory-borgoldap); who the person is in your app, and whether they may have an account, stays yours.
+- **Registration abuse.** No captcha and no duplicate-signup throttling; confirming an address is [package `account`](account.md#confirming-an-address), and what an unconfirmed account may do is your rule. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
+- **Whether to have a password reset, a confirmed address, a second factor, passkeys.** None of them is in `borgo.Auth`, and since 2.0 each is a package beside it, to import or not: [below](#password-reset-and-confirming-an-address). Which of them an account needs, what a reset may bypass and what an unconfirmed account may do are product decisions, and stay yours. A change of address is a flow of your own over the same pieces. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc) or [`borgo/saml`](#signing-in-through-a-saml-provider-borgosaml), against a directory [`borgo/ldap`](#signing-in-against-a-directory-borgoldap); who the person is in your app, and whether they may have an account, stays yours.
 - **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires, and a sign-out ends it only in the browser that signed out unless [`OnLogout`](#ending-a-session-on-the-server-onlogout) writes it down. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without signing anyone out.
 
 The trade that buys: no session store, no lookup per request, and a server that can be restarted or replicated without anybody being logged out.

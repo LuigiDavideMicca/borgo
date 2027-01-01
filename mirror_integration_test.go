@@ -76,7 +76,7 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 	var hung atomic.Int32
 	own.HandleFunc("GET /first-hangs", func(w http.ResponseWriter, r *http.Request) {
 		if hung.Add(1) == 1 {
-			time.Sleep(2 * time.Second)
+			time.Sleep(4 * time.Second)
 		}
 		w.Header().Set("Cache-Control", "public, s-maxage=60")
 		io.WriteString(w, "answered")
@@ -107,7 +107,7 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 
 	originURL, _ := url.Parse(rig.origin.URL)
 	cfg := &mirrorConfig{origin: originURL, siteHost: "www.example.com", siteScheme: "https", key: testMirrorKey,
-		memMax: 1 << 20, diskMax: 1 << 20, staleIfError: time.Hour, timeout: 2 * time.Second}
+		memMax: 1 << 20, diskMax: 1 << 20, staleIfError: time.Hour, timeout: 10 * time.Second}
 	cache, err := newMirrorCache(t.TempDir(), cfg.memMax, cfg.diskMax, cfg.key, t.Logf)
 	if err != nil {
 		t.Fatal(err)
@@ -455,8 +455,9 @@ func TestMissesTogetherShareOneFetch(t *testing.T) {
 	})
 
 	t.Run("a wait is bounded", func(t *testing.T) {
+		was := rig.m.flightWait
 		rig.m.flightWait = 100 * time.Millisecond
-		defer func() { rig.m.flightWait = 2 * time.Second }()
+		defer func() { rig.m.flightWait = was }()
 		leader := make(chan struct{})
 		go func() {
 			defer close(leader)
@@ -469,10 +470,10 @@ func TestMissesTogetherShareOneFetch(t *testing.T) {
 			}
 		}()
 		defer func() { <-leader }()
-		time.Sleep(200 * time.Millisecond) // the hanging fetch leads
+		waitFor(t, func() bool { return rig.originAsked("GET /first-hangs") == 1 }, "the hanging fetch to lead")
 		started := time.Now()
 		res, body := rig.get("/first-hangs")
-		if res.StatusCode != 200 || body != "answered" || time.Since(started) > time.Second {
+		if res.StatusCode != 200 || body != "answered" || time.Since(started) > 3*time.Second {
 			t.Errorf("the waiter got %d %q after %s", res.StatusCode, body, time.Since(started))
 		}
 	})

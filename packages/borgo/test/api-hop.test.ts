@@ -65,6 +65,8 @@ test("a loader that names a coding of its own is sent with that one", async () =
 
 test("the hop's headers are the key and the refusal, and nothing else", () => {
   expect(apiHopHeaders("k")).toEqual({ [INTERNAL_KEY_HEADER]: "k", "Accept-Encoding": "identity" });
+  // and the boot it is of: across a reload the api reads what a loader states by its own build's tables
+  expect(apiHopHeaders("k", 7)).toEqual({ [INTERNAL_KEY_HEADER]: "k", "Accept-Encoding": "identity", "X-Borgo-Boot": "7" });
 });
 
 // the public side negotiates as it always did: the refusal is stated where
@@ -72,8 +74,8 @@ test("the hop's headers are the key and the refusal, and nothing else", () => {
 // passes through
 test("only the render service's own client states it", () => {
   const src = (name: string) => readFileSync(join(import.meta.dir, "../src", name), "utf8");
-  expect(src("server.ts")).toContain("const apiDefaults: Record<string, string> = render ? apiHopHeaders(switches.internalKey) : {};");
-  for (const name of ["api.ts", "index.ts", "runtime.ts", "mount.ts", "islands-runtime.ts", "page-state.ts", "dev-client.ts", "compress.ts"]) {
+  expect(src("server.ts")).toContain("const apiDefaults: Record<string, string> = render ? apiHopHeaders(switches.internalKey, bootStamp) : {};");
+  for (const name of ["api.ts", "index.ts", "client.ts", "client-api.ts", "runtime.ts", "mount.ts", "islands-runtime.ts", "page-state.ts", "dev-client.ts", "compress.ts"]) {
     expect(src(name)).not.toContain("apiHopHeaders");
     expect(src(name).toLowerCase()).not.toContain('"accept-encoding": "identity"');
   }

@@ -28,20 +28,27 @@ type ImageDecoder struct {
 	Decode func(r io.Reader) (image.Image, error)
 	// Magic says whether the first bytes are this format's
 	Magic func(head []byte) bool
+	// Sandboxed says the decoder cannot reach outside itself whatever bytes
+	// it is handed: Go's own code, or code run in a sandbox such as
+	// WebAssembly - not a C library of the host. The bytes of another site
+	// (runtime.remote of images.ts) are handed to a decoder that says so and
+	// to no other; the app's own files are decoded either way. New in 2.0.
+	Sandboxed bool
 }
 
 var (
 	codecsMu      sync.RWMutex
 	imageEncoders = map[string]ImageEncoder{}
 	imageDecoders = map[string]ImageDecoder{
-		"jpeg": {Config: jpeg.DecodeConfig, Decode: jpeg.Decode, Magic: func(h []byte) bool { return bytes.HasPrefix(h, []byte("\xff\xd8\xff")) }},
-		"png":  {Config: png.DecodeConfig, Decode: png.Decode, Magic: func(h []byte) bool { return bytes.HasPrefix(h, []byte("\x89PNG\r\n\x1a\n")) }},
+		// the four borgo reads itself are go's own code
+		"jpeg": {Sandboxed: true, Config: jpeg.DecodeConfig, Decode: jpeg.Decode, Magic: func(h []byte) bool { return bytes.HasPrefix(h, []byte("\xff\xd8\xff")) }},
+		"png":  {Sandboxed: true, Config: png.DecodeConfig, Decode: png.Decode, Magic: func(h []byte) bool { return bytes.HasPrefix(h, []byte("\x89PNG\r\n\x1a\n")) }},
 		// the first frame: gif.Decode stops there, so a gif of a thousand
 		// frames costs one
-		"gif": {Config: gif.DecodeConfig, Decode: decodeGIF, Magic: func(h []byte) bool {
+		"gif": {Sandboxed: true, Config: gif.DecodeConfig, Decode: decodeGIF, Magic: func(h []byte) bool {
 			return bytes.HasPrefix(h, []byte("GIF87a")) || bytes.HasPrefix(h, []byte("GIF89a"))
 		}},
-		"webp": {Config: webp.DecodeConfig, Decode: webp.Decode, Magic: func(h []byte) bool {
+		"webp": {Sandboxed: true, Config: webp.DecodeConfig, Decode: webp.Decode, Magic: func(h []byte) bool {
 			return len(h) >= 12 && bytes.Equal(h[:4], []byte("RIFF")) && bytes.Equal(h[8:12], []byte("WEBP"))
 		}},
 	}
@@ -68,7 +75,7 @@ func decodeGIF(r io.Reader) (image.Image, error) {
 
 // RegisterImageEncoder makes format one /_image can write, beside the JPEG
 // and PNG it writes itself: "avif" or "webp". Package
-// github.com/LuigiDavideMicca/borgo/imagecodec registers both, from an import
+// github.com/LuigiDavideMicca/borgo/imagecodec/v2 registers both, from an import
 // in main.go; an app may register an encoder of its own instead. Called
 // before Serve, like Handle: images.ts listing a format no encoder writes
 // refuses the boot.
@@ -87,6 +94,7 @@ func RegisterImageEncoder(format string, enc ImageEncoder) {
 	codecsMu.Lock()
 	imageEncoders[format] = enc
 	codecsMu.Unlock()
+	recordOwner("image encoder", format, "")
 }
 
 // RegisterImageDecoder makes format one /_image reads, beside the JPEG, PNG,
@@ -106,6 +114,7 @@ func RegisterImageDecoder(format string, dec ImageDecoder) {
 	codecsMu.Lock()
 	imageDecoders[format] = dec
 	codecsMu.Unlock()
+	recordOwner("image decoder", format, "")
 }
 
 func imageEncoder(format string) ImageEncoder {
@@ -117,7 +126,70 @@ func imageEncoder(format string) ImageEncoder {
 var (
 	errNotPicture    = errors.New("not a jpeg, png, gif, webp or avif this server reads")
 	errPictureTooBig = errors.New("more pixels than this server decodes")
+	// a kind of errNotPicture
+	errPictureScans = fmt.Errorf("%w: a jpeg of more than %d scans", errNotPicture, maxJPEGScans)
 )
+
+// maxJPEGScans is the most scans a jpeg may have and be decoded. A
+// progressive jpeg as an encoder writes it has about ten; the decoder goes
+// through every block of the picture for each one, however few bytes the scan
+// is, so a file of thirteen-byte scans is minutes of work to the megabyte
+const maxJPEGScans = 100
+
+// jpegScans counts the scans of a jpeg by its markers, and stops counting
+// past stop: it reads the segments' lengths and walks the entropy-coded
+// bytes for the next marker, and decodes nothing
+func jpegScans(data []byte, stop int) int {
+	scans := 0
+	i := 2
+	for i+3 < len(data) && scans <= stop {
+		if data[i] != 0xff {
+			// not at a marker: the file is broken here, and the decoder will say so
+			return scans
+		}
+		marker := data[i+1]
+		switch {
+		case marker == 0xff:
+			// fill
+			i++
+			continue
+		case marker == 0xd9:
+			return scans
+		case marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8):
+			i += 2
+			continue
+		}
+		i += 2 + int(binary.BigEndian.Uint16(data[i+2:]))
+		if marker != 0xda {
+			continue
+		}
+		scans++
+		// the scan's bytes, to the next marker that is one: ff 00 is a byte
+		// of the scan, and the restarts are inside it
+		for ; i+1 < len(data); i++ {
+			if data[i] == 0xff && data[i+1] != 0x00 && data[i+1] != 0xff && !(data[i+1] >= 0xd0 && data[i+1] <= 0xd7) {
+				break
+			}
+		}
+	}
+	return scans
+}
+
+// pictureDecoder is the format the first bytes are, and what reads it
+func pictureDecoder(data []byte) (string, ImageDecoder) {
+	head := data
+	if len(head) > 32 {
+		head = head[:32]
+	}
+	codecsMu.RLock()
+	defer codecsMu.RUnlock()
+	for name, d := range imageDecoders {
+		if d.Magic(head) {
+			return name, d
+		}
+	}
+	return "", ImageDecoder{}
+}
 
 // pictureInfo is what a picture's header says
 type pictureInfo struct {
@@ -133,24 +205,12 @@ type pictureInfo struct {
 // is refused here, before a pixel is decoded. A few hundred bytes of PNG can
 // say they are 60000 x 60000 and ask for gigabytes when decoded
 func inspectPicture(data []byte, maxPixels int64, maxSide int) (pictureInfo, ImageDecoder, error) {
-	head := data
-	if len(head) > 32 {
-		head = head[:32]
-	}
-	codecsMu.RLock()
-	var (
-		format string
-		dec    ImageDecoder
-	)
-	for name, d := range imageDecoders {
-		if d.Magic(head) {
-			format, dec = name, d
-			break
-		}
-	}
-	codecsMu.RUnlock()
+	format, dec := pictureDecoder(data)
 	if format == "" {
 		return pictureInfo{}, dec, errNotPicture
+	}
+	if format == "jpeg" && jpegScans(data, maxJPEGScans) > maxJPEGScans {
+		return pictureInfo{}, dec, errPictureScans
 	}
 	cfg, err := safeConfig(dec, data)
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {

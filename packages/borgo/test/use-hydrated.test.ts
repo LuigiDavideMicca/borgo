@@ -8,9 +8,26 @@ import { useHydrated } from "../src/index";
 const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask };
 GlobalRegistrator.register({ url: "https://app.test/" });
 Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
-const { hydrateRoot, createRoot } = await import("react-dom/client");
+const dom = await import("react-dom/client");
+// every root is kept, and taken down with the document it was drawn in: one
+// left mounted is drawn again, in the document of a file after this one, when
+// something the files share changes
+const mounted: Array<{ unmount(): void }> = [];
+const hydrateRoot = ((...args: Parameters<typeof dom.hydrateRoot>) => {
+  const root = dom.hydrateRoot(...args);
+  mounted.push(root);
+  return root;
+}) as typeof dom.hydrateRoot;
+const createRoot = ((...args: Parameters<typeof dom.createRoot>) => {
+  const root = dom.createRoot(...args);
+  mounted.push(root);
+  return root;
+}) as typeof dom.createRoot;
 
 afterAll(async () => {
+  await React.act(async () => {
+    for (const root of mounted.splice(0)) root.unmount();
+  });
   registerCsrf(null);
   // what react put off runs in a task of its own, and reads window
   await Bun.sleep(20);

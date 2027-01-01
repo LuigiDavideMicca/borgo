@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 //borgo:type Money string
@@ -88,7 +88,7 @@ func GetWidget(w http.ResponseWriter, r *http.Request) {
 		borgo.JSON(w, http.StatusNotFound, ErrResp{Error: "not found"})
 		return
 	}
-	borgo.WriteJSON(w, http.StatusBadGateway, ErrResp{Error: "upstream"})
+	borgo.JSON(w, http.StatusBadGateway, ErrResp{Error: "upstream"})
 	borgo.JSON(w, http.StatusOK, Widget{})
 }
 
@@ -96,7 +96,7 @@ func GetWidget(w http.ResponseWriter, r *http.Request) {
 func DeleteWidget(w http.ResponseWriter, r *http.Request) {
 	borgo.Push("widgets", "deleted", 1)
 	borgo.Push("widgets", "deleted", "gone")
-	borgo.WriteJSON(w, http.StatusOK, Deleted{OK: true})
+	borgo.JSON(w, http.StatusOK, Deleted{OK: true})
 }
 
 func manual(w http.ResponseWriter, r *http.Request) {

@@ -86,6 +86,12 @@ for (const source of sources) {
   for (const m of text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) checkTarget(source, m[1]);
   // html rides in markdown too: <a href>, <img src>
   for (const m of text.matchAll(/<[a-z][^>]*\s(?:href|src)="([^"]+)"/g)) checkTarget(source, m[1]);
+  // a row that a blank line cuts off its table is drawn as a paragraph full of pipes
+  const blocks = raw.replace(/\r/g, "").replace(/^\s*```[\s\S]*?^\s*```/gm, "").split(/\n\s*\n/);
+  for (const block of blocks) {
+    const [row, under] = block.replace(/^\n+/, "").split("\n");
+    if (row.startsWith("|") && !/^\|[-| :]+\|\s*$/.test(under ?? "")) fail(`${source}: a table row with no table above it: ${row.slice(0, 80)}`);
+  }
   // bare prose mentions like `docs/realtime.md` are root-relative promises
   for (const m of stripFences(raw).matchAll(/(?<![\w/.([])docs\/[\w.-]+\.md/g)) {
     if (!existsSync(m[0])) fail(`${source}: mentions ${m[0]}, which does not exist`);
@@ -234,7 +240,7 @@ if (snippets.length) {
 }
 
 // go snippets get the same treatment: each becomes one file in a scratch
-// package inside the example app's module, so "github.com/LuigiDavideMicca/borgo"
+// package inside the example app's module, so "github.com/LuigiDavideMicca/borgo/v2"
 // resolves as it does from a real api/ file, and one `go build` checks them
 // all. a block that is a fragment (no package-level declaration to hang the
 // imports off) marks itself no-check, like its typescript siblings
@@ -273,13 +279,17 @@ const GO_IMPORTS = `import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cron"
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/limitpg"
-	"github.com/LuigiDavideMicca/borgo/oidc"
-	"github.com/LuigiDavideMicca/borgo/migrate"
-	"github.com/LuigiDavideMicca/borgo/storage"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/account"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/limitpg"
+	"github.com/LuigiDavideMicca/borgo/v2/mail/mailtest"
+	"github.com/LuigiDavideMicca/borgo/v2/oidc"
+	"github.com/LuigiDavideMicca/borgo/v2/passkey"
+	"github.com/LuigiDavideMicca/borgo/v2/totp"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
 )
 
 var (
@@ -310,14 +320,28 @@ var (
 	_ = sync.Mutex{}
 	_ = time.Now
 	_ = borgo.Serve
+	_ = account.NewMemoryStore
 	_ = cron.New
 	_ = jobs.New
 	_ = limitpg.New
 	_ = oidc.Challenge
+	_ = mailtest.Links
+	_ = passkey.AlgES256
+	_ = totp.NewSecret
 	_ = storage.ValidKey
 	_ = migrate.New
 )
 `;
+
+// "mail" is the name of net/mail and of borgo's own package mail, and a block
+// can mean only one: it gets net/mail when it uses what only net/mail has,
+// and borgo's otherwise. The two blocks have as many lines, so a line of a
+// failure is found the same way
+const usesNetMail = (text: string) => /\bmail\.(ParseAddress|ParseAddressList|ReadMessage|Address\b|AddressParser\b)/.test(text);
+const goImportsFor = (text: string) =>
+  usesNetMail(text)
+    ? GO_IMPORTS
+    : GO_IMPORTS.replace('"net/mail"', '"github.com/LuigiDavideMicca/borgo/v2/mail"').replace("_ = mail.ParseAddress", "_ = mail.Compose");
 
 // the domain the docs write about. a page gets only the ones it does not
 // declare itself, so an example is free to define its own Task
@@ -386,7 +410,7 @@ for (const source of sources) {
   writeFileSync(join(dir, "domain.go"), `package ${pkg}\n\n${GO_IMPORTS}\n${domain}\n\n${stubs}\n`);
   for (const b of blocks) {
     const n = goSnippets.length;
-    writeFileSync(join(dir, `s${n}.go`), `package ${pkg}\n\n${GO_IMPORTS}\n${b.text}\n`);
+    writeFileSync(join(dir, `s${n}.go`), `package ${pkg}\n\n${goImportsFor(b.text)}\n${b.text}\n`);
     goSnippets.push({ file: `${pkg}/s${n}`, source, fenceLine: b.fenceLine });
   }
 }

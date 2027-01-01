@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "elysia": "^1.4.30"
+    "elysia": "^1.4.34"
   }
 }

@@ -19,3 +19,8 @@ declare module "*.avif" {
   const image: import("./image-types").StaticImage;
   export default image;
 }
+// since 2.0: a gif, still or animated
+declare module "*.gif" {
+  const image: import("./image-types").StaticImage;
+  export default image;
+}

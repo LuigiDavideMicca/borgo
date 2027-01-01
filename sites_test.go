@@ -6,11 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
+	"weak"
 )
 
 var siteList = map[string]any{
@@ -146,7 +147,7 @@ func TestTheFrontStatesTheSiteAndNoClientCan(t *testing.T) {
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, Site(r)+" "+SiteOrigin(r)+" "+r.Header.Get(siteHeader))
 	})
-	front := newFrontHandler(api, frontOptions{trusted: trustAll, site: site}, renderer, testInternalKey, time.Second)
+	front := newFrontHandler(api, frontOptions{trusted: trustAll, site: site}, renderer, testInternalKey, testRenderWait)
 	if w := hostGet(t, front, "GET", "react.example", "/"); !strings.Contains(w.Body.String(), "site=react") {
 		t.Errorf("render: %d %q", w.Code, w.Body.String())
 	}
@@ -171,7 +172,7 @@ func TestTheFrontStatesTheSiteAndNoClientCan(t *testing.T) {
 func TestANameNoSiteAnswersIsRefusedOrSentToTheDefaultSite(t *testing.T) {
 	renderer, _ := siteEcho(t)
 	site := bootSites(t, nil)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site}, renderer, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site}, renderer, testInternalKey, testRenderWait)
 	w := hostGet(t, front, "GET", "evil.example", "/news")
 	if w.Code != http.StatusMisdirectedRequest || strings.Contains(w.Body.String(), "site=") {
 		t.Errorf("an unknown name: %d %q", w.Code, w.Body.String())
@@ -182,7 +183,7 @@ func TestANameNoSiteAnswersIsRefusedOrSentToTheDefaultSite(t *testing.T) {
 	}
 	// hosts.canonical: the default site's origin, and the sites' own names stay
 	site = bootSites(t, map[string]any{"hosts": map[string]any{"canonical": map[string]any{"status": 308}}})
-	front = newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site}, renderer, testInternalKey, time.Second)
+	front = newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site}, renderer, testInternalKey, testRenderWait)
 	if w := hostGet(t, front, "GET", "old.example", "/news?a=1"); w.Code != 308 || w.Header().Get("Location") != "https://smart-state.example/news?a=1" {
 		t.Errorf("canonical: %d %q", w.Code, w.Header().Get("Location"))
 	}
@@ -214,7 +215,7 @@ func TestACachedPageIsOneCopyPerSiteAndCarriesItsSiteTag(t *testing.T) {
 	site := bootSites(t, nil)
 	renderer, seen := siteEcho(t)
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site, isr: pages, cdn: true, ownCSP: true}, renderer, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site, isr: pages, cdn: true, ownCSP: true}, renderer, testInternalKey, testRenderWait)
 	for _, host := range []string{"react.example", "smart-state.example"} {
 		for range 2 {
 			w := hostGet(t, front, "GET", host, "/news")
@@ -258,6 +259,24 @@ func TestPurgesReachEverySitesOrigin(t *testing.T) {
 }
 
 // borgo dev: the front may start before the build writes the site file, so
+// a pool of two builds has its table read again and again, and each reading
+// makes the policies anew: those of a table that is gone go with it
+func TestASitesPoliciesGoWithTheirTable(t *testing.T) {
+	r := withSiteID(httptest.NewRequest("GET", "/", nil), "react")
+	policy := &isrPolicy{pattern: "/news", tags: []string{"news"}}
+	if own := sitePolicy(r, policy); len(own.tags) != 2 || len(policy.tags) != 1 || own.pattern != "/news" {
+		t.Fatalf("%+v of %+v", own, policy)
+	}
+	gone := weak.Make(policy)
+	policy = nil
+	for range 5 {
+		runtime.GC()
+	}
+	if gone.Value() != nil {
+		t.Error("the policy of a table that was replaced is still held")
+	}
+}
+
 // the sites and the canonical name come with the route table
 func TestUnderBorgoDevTheSitesComeWithTheTable(t *testing.T) {
 	t.Setenv("BORGO_SITE", "")
@@ -277,7 +296,7 @@ func TestUnderBorgoDevTheSitesComeWithTheTable(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, dev: true}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, dev: true}, u, testInternalKey, testRenderWait)
 	for host, want := range map[string]string{"react.localhost:3000": "site=react", "localhost:3000": "site=family", "react.example": "site=react"} {
 		if w := hostGet(t, front, "GET", host, "/"); w.Body.String() != want {
 			t.Errorf("%s: %d %q, want %q", host, w.Code, w.Body.String(), want)
@@ -310,7 +329,7 @@ func TestTheNamesOfASiteShareOneCopyRenderedUnderItsOrigin(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	first := hostGet(t, front, "GET", "www.smart-state.example", "/news")
 	if !strings.Contains(first.Body.String(), "<html>smart-state.example</html>") {
 		t.Fatalf("rendered under %q", first.Body.String())

@@ -1,14 +1,17 @@
-import { useState } from "react";
+import { Counter } from "../components/counter";
 import { items } from "../../../shared/items.js";
 
 export const head = { title: "bench ssr page" };
 
 const NAV = ["overview", "items", "docs", "about", "status"];
 
+// a server page: one component of it is sent to the browser, as the island of
+// the Astro page and the client component of the Next.js one
+export const hydrate = false;
+
 // no loader: the contract's ssr-page scenario renders a locally generated list
 // so the measurement is rendering, not whichever data layer a framework likes
 export default function BenchPage() {
-  const [count, setCount] = useState(0);
   const rows = items(20);
 
   return (
@@ -24,9 +27,7 @@ export default function BenchPage() {
       <p>
         Twenty rows, server-rendered, plus one component that hydrates on the client.
       </p>
-      <button className="counter" onClick={() => setCount(count + 1)}>
-        hydrated counter: {count}
-      </button>
+      <Counter />
       <table>
         <thead>
           <tr>

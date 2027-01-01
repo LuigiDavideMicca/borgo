@@ -5,9 +5,11 @@ import { gunzipSync } from "node:zlib";
 import { Island } from "../src/index";
 import { registerCsrf, registerIslands } from "../src/internal";
 import type { PageModule, Route } from "../src/router";
+import { serverElement } from "./island-page";
 import { originSaid } from "../src/runtime";
 import {
   DEV_INLINE_CLIENT,
+  ISLANDS_SLOT,
   NONCE_SLOT,
   createSecurity,
   markShellScripts,
@@ -352,6 +354,13 @@ describe("renderPage: csrf token and cookies", () => {
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 
+  test("over https the cookie is __Host-, and a bare one is replaced and never adopted", async () => {
+    const set = async (cookie: string) => (await render({ ...opts(), csrfCookieAttrs: "Path=/; SameSite=Lax; Secure" }, { req: get({ cookie }) })).headers.getSetCookie();
+    expect(await set("borgo_csrf=tossed")).toEqual(["__Host-borgo_csrf=t0; Path=/; SameSite=Lax; Secure"]);
+    expect(await set("borgo_csrf=tossed; __Host-borgo_csrf=own")).toEqual([]);
+    expect(await set("__Host-borgo_session=s")).toEqual(["__Host-borgo_csrf=t0; Path=/; SameSite=Lax; Secure"]);
+  });
+
   test("ambiguous duplicate tokens read as none: a fresh one is minted", async () => {
     const res = await render(opts(), { req: get({ cookie: "borgo_csrf=a; borgo_csrf=b" }) });
     expect(res.headers.getSetCookie()).toEqual(["borgo_csrf=t0; Path=/; SameSite=Lax"]);
@@ -419,6 +428,12 @@ describe("renderPage: nonce and csp", () => {
     // t0 went to the csrf mint; the nonce is the second token
     expect(body).toContain('<script nonce="t1">window.__PROPS__=');
     expect(res.headers.get("Content-Security-Policy")).toContain("'nonce-t1'");
+  });
+
+  test("dev: under a policy of nonces, the reload client of a zero-js page has the page's", async () => {
+    const res = await render(opts({ security: createSecurity(true, { csp: "script-src {nonce}" }) }, true), { route: route({ hydrate: false }) });
+    const nonce = /'nonce-([^']+)'/.exec(res.headers.get("Content-Security-Policy")!)![1];
+    expect(await res.text()).toContain(`<script nonce="${nonce}">window.__BORGO_DEV__=`);
   });
 
   test("the same nonce is handed to react for its own inline scripts", async () => {
@@ -512,6 +527,18 @@ describe("renderPage: the scripts of index.html", () => {
       const named = res.headers.get("Content-Security-Policy")!.match(/'nonce-([^']+)'/)![1];
       expect(nonces(body).length).toBe(scripts(body));
       expect(new Set(nonces(body))).toEqual(new Set([named]));
+    }
+    registerCsrf(null);
+  });
+
+  test("what React's islands download is linked where one is to live at once, whatever its client is written as, and nowhere else", async () => {
+    useRealReact();
+    registerIslands({ Toggle }, serverElement);
+    const shell = prepareShell(OWN, false, {}, "", "1", { entry: ["loader-1.js"], react: ["react-1.js"] });
+    for (const [client, linked] of [["visible", false], ["idle", false], ["load", true], [undefined, true], [null, true], [false, true], [0, true], [{}, true]] as const) {
+      const res = await render(opts({ shell, ...rendering(createElement(Island, { name: "Toggle", client } as never)) }), { route: route({ hydrate: false }) });
+      const body = await res.text();
+      expect([client, res.status, body.includes("loader-1.js"), body.includes("react-1.js")]).toEqual([client, 200, true, linked]);
     }
     registerCsrf(null);
   });
@@ -756,6 +783,71 @@ describe("renderPage: an island is found wherever it renders", () => {
     expect(body.indexOf('src="/assets/islands-client.js"')).toBeGreaterThan(marker);
   });
 
+  test("what is mounted is said once, in a table after the last part, under a key of this document that the entry's tag says", async () => {
+    registerIslands({ Toggle: () => createElement("button", null, "toggle") }, serverElement);
+    try {
+      let resolve!: () => void;
+      const ready = new Promise<void>((r) => (resolve = r));
+      const late = createElement(Island, { name: "Toggle", props: { late: "</script>" }, client: "visible" });
+      const Late = () => (use(ready), late);
+      const tree = () => createElement("main", null, island(), createElement(Suspense, { fallback: createElement("p", null, "wait") }, createElement(Late)));
+      const first = await render(reactOpts(tree()), { route: zeroJs });
+      setTimeout(resolve, 20);
+      const body = await first.text();
+      const [, key, rows] = /<script type="application\/json" data-borgo-islands="([^"]+)">([^<]*)<\/script>/.exec(body)!;
+      expect(JSON.parse(rows!)).toEqual({ i0: ["Toggle", "load", {}], i1: ["Toggle", "visible", { late: "</script>" }] });
+      expect(body).toContain(`<script nonce="t1" type="module" src="/assets/islands-client.js" data-borgo-loader="${key}"></script>`);
+      expect(body.split(`data-borgo-key="${key}"`).length).toBe(3);
+      expect(body.indexOf("data-borgo-islands=")).toBeGreaterThan(body.lastIndexOf("data-borgo-key="));
+      expect(body).not.toMatch(/data-borgo-props|data-borgo-client|borgo-islands\x01/);
+      // (sent in one piece)
+      expect(await (await render(reactOpts(createElement("main", null, island())), { route: zeroJs })).text()).toContain('>{"i0":["Toggle","load",{}]}</script>');
+      // a page that hydrates has neither key nor table
+      const whole = await (await render(reactOpts(createElement("main", null, island())), { route: route({}) })).text();
+      expect(whole).toContain('<div data-borgo-island="Toggle" data-borgo-client="load">');
+      expect(whole).not.toMatch(/data-borgo-(key|iid|islands|loader|props)/);
+      expect(await (await render(reactOpts(createElement("main", null, "plain")), { route: zeroJs })).text()).not.toContain("data-borgo");
+    } finally {
+      registerIslands({ Toggle: () => createElement("button", null, "toggle") }, createElement);
+    }
+  });
+
+  test("an island among children that wait has its row: they are in the page's script, and not in its markup", async () => {
+    registerIslands({ Toggle: () => createElement("button", null, "toggle") }, serverElement);
+    try {
+      // (an element that is drawn, taken off the markup and sent as a record, as boundaries.ts does)
+      let made = "";
+      const o = reactOpts(createElement("main", null, island()));
+      const res = await render({
+        ...o,
+        renderToStream: async (element, init) => {
+          made = await new Response((await renderToReadableStream(element, init)) as never).text();
+          return chunks("<main></main>") as never;
+        },
+        boundaries: () => ({ records: [[["", "div"], Object.fromEntries([...made.matchAll(/ (data-borgo-[a-z]+)="([^"]*)"/g)].map(([, name, value]) => [name, value]))]], entry: "/assets/b.js", preload: [] }) as never,
+      }, { route: zeroJs });
+      const body = await res.text();
+      expect(body).toContain('"data-borgo-iid":"i0"');
+      expect(body).toContain('>{"i0":["Toggle","load",{}]}</script>');
+    } finally {
+      registerIslands({ Toggle: () => createElement("button", null, "toggle") }, createElement);
+    }
+  });
+
+  test("a reader who goes away while a part is awaited ends the render at once", async () => {
+    let ended = 0;
+    const parts = [encoder.encode("<main>")];
+    const waits = { [Symbol.asyncIterator]: () => ({ next: () => (parts.length ? Promise.resolve({ done: false, value: parts.shift()! }) : new Promise(() => {})), return: async () => (ended++, { done: true, value: undefined }) }), allReady: new Promise(() => {}) };
+    const res = await render(opts({ renderToStream: async () => waits as never }), { route: zeroJs });
+    const reader = res.body!.getReader();
+    await reader.read();
+    await reader.read();
+    void reader.read();
+    await Bun.sleep(5);
+    await reader.cancel();
+    expect(ended).toBe(1);
+  });
+
   test("a zero-js page that renders no island ships no script at all", async () => {
     const body = await (await render(reactOpts(createElement("main", null, createElement("h1", null, "plain"))), { route: zeroJs })).text();
     expect(body).not.toContain("<script");
@@ -821,8 +913,17 @@ describe("prepareShell", () => {
     const s = prepareShell(SHELL, false);
     expect(s.zeroJsEnd.plain).toBe("</div></body></html>");
     expect(s.zeroJsEnd.islands).toBe(
-      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client.js"></script></body></html>`,
+      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client.js"${ISLANDS_SLOT}></script></body></html>`,
     );
+  });
+
+  test("the files of the islands' entry are linked before it, and those it downloads only where one is to live at once", () => {
+    const s = prepareShell(SHELL, false, {}, "https://cdn.test", "1", { entry: ["shared-1.js"], react: ["islands-react-1.js", "react-1.js"] });
+    const link = (name: string) => `<link rel="modulepreload" href="https://cdn.test/assets/${name}"${NONCE_SLOT}>`;
+    const script = `<script${NONCE_SLOT} type="module" src="https://cdn.test/assets/islands-client.js"${ISLANDS_SLOT}></script>`;
+    expect(s.zeroJsEnd.plain).not.toContain("modulepreload");
+    expect(s.zeroJsEnd.islands).toContain(`</div>${link("shared-1.js")}${script}`);
+    expect(s.zeroJsEnd.eager).toContain(`</div>${link("shared-1.js")}${link("islands-react-1.js")}${link("react-1.js")}${script}`);
   });
 
   test("the client script tag is found regardless of attribute order", () => {
@@ -836,8 +937,9 @@ describe("prepareShell", () => {
 
   test("dev wires the reload client into zero-js tails and flags the state", () => {
     const s = prepareShell(SHELL, true);
-    expect(s.zeroJsEnd.plain).toContain(DEV_INLINE_CLIENT);
-    expect(s.zeroJsEnd.islands).toContain(DEV_INLINE_CLIENT);
+    const client = DEV_INLINE_CLIENT.replace("<script>", `<script${NONCE_SLOT}>`);
+    expect(s.zeroJsEnd.plain).toContain(client);
+    expect(s.zeroJsEnd.islands).toContain(client);
     expect(s.stateTail).toBe(';window.__BORGO_TITLE__="Shell";window.__BORGO_DEV__=1</script>');
   });
 
@@ -900,7 +1002,7 @@ describe("prepareShell", () => {
     const s = prepareShell(SHELL, false, HASHED);
     expect(s.zeroJsEnd.plain).toBe("</div></body></html>");
     expect(s.zeroJsEnd.islands).toBe(
-      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client-p5d0n9ga.js"></script></body></html>`,
+      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client-p5d0n9ga.js"${ISLANDS_SLOT}></script></body></html>`,
     );
   });
 

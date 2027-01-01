@@ -30,7 +30,7 @@ func TestAPageHeadTheRenderServiceWouldNotReadIsRefusedAtTheFront(t *testing.T) 
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 
 	get := func(path, pad string) (int, string) {

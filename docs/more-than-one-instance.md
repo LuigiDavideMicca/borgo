@@ -2,7 +2,7 @@
 
 What this covers: what a borgo process keeps to itself, what that means when two or more of them run behind a load balancer, and what an app does about each. One instance needs none of this page.
 
-A borgo instance is the pair `borgo start` supervises, the Go front and its render service. [The two halves cannot be split](deploy.md#two-containers-not-yet), so scaling out is running more pairs, each with its own public port, behind something that spreads requests over them. borgo has no cluster mode and no shared state of its own: an instance does not know the others exist. Everything below follows from that.
+A borgo instance is the pair `borgo start` supervises, the Go front and its render service. [The two halves stay on one machine](deploy.md#two-containers-the-split) - one container, or two joined by a directory - so scaling out is running more pairs, each with its own public port, behind something that spreads requests over them. borgo has no cluster mode and no shared state of its own: an instance does not know the others exist. Everything below follows from that.
 
 ## What is shared and what is not
 
@@ -12,6 +12,7 @@ A borgo instance is the pair `borgo start` supervises, the Go front and its rend
 | The CSRF token | a cookie, echoed by the request | works on any instance: nothing is kept on the server |
 | WebSocket topics, `borgo.Push` | the relay, in memory | `Push` reaches the sockets of its own instance — [FanOut and Deliver](#websocket-topics-fanout-and-deliver) |
 | `borgo.Subscribers`, `borgo.SubscriberCount`, `borgo.Disconnect`, `borgo.Coalesce`, the `__count` event | the same relay | each answers for the sockets of the instance it runs in |
+| `borgo.Keep`, `borgo.Forget`, the revocation a `borgo.Disconnect` makes | the same relay | a history, and the tokens to resume it, are of the instance that gave them; a revocation reaches the others through a bus — [revocations](#revocations-fanoutforget-and-deliverforget) |
 | `borgo.SSEHub` | memory | `Publish` reaches the streams of its own instance — [event streams](#event-streams) |
 | The page cache, `borgo.Revalidate` | memory, and the instance's own disk | one copy per instance, dropped per instance — [cached pages](#cached-pages); a CDN in front is purged from whichever instance revalidated ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)) |
 | The sign-in limit, `borgo.Limit` | memory | counted per instance — [limits](#limits-counted-in-memory) |
@@ -21,7 +22,7 @@ A borgo instance is the pair `borgo start` supervises, the Go front and its rend
 | Scheduled jobs, `borgo.Cron` | memory, or the `borgo_cron` table with a store | without a store every instance runs every time; with one, each time is run by one instance — [scheduled jobs](cron.md#one-run-across-every-instance) |
 | The database | wherever it is | shared, which is why it is the usual answer to the rows above |
 
-The caps a process puts on itself — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_MAX_INFLIGHT`, `BORGO_HASH_SLOTS` — are per instance too, and that is what they are for: each bounds what one process holds.
+The caps a process puts on itself — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_MAX_HIJACKED`, `BORGO_MAX_INFLIGHT`, `BORGO_HASH_SLOTS` — are per instance too, and that is what they are for: each bounds what one process holds.
 
 ## Sessions and the key
 
@@ -110,11 +111,55 @@ What this gives, and what it does not:
 
 - **The 8000 bytes are Postgres's.** A `NOTIFY` payload must be shorter than that in the default configuration, and the envelope above spends a few dozen of them. A socket can carry 1 MB; the bus cannot. The check above turns an event that would not fit into an error from `Push`, and the fix is the one borgo's own message for a large event names: push an id, and let the page fetch the rest.
 - **A `Push` is now a round trip to the database**, on the request that made it. A database that is slow makes `Push` slow, and one that is down makes it fail.
-- **No delivery guarantee, as before.** The relay never had one, and the bus adds a second place to miss an event: an instance whose listening connection was down has subscribers who missed what was sent meanwhile and whose sockets never closed, so their `onOpen({ reconnected })` did not fire. A page that must not miss an event refetches on a timer or on its next action as well.
+- **No delivery guarantee, as before.** The relay never had one, and the bus adds a second place to miss an event: an instance whose listening connection was down has subscribers who missed what was sent meanwhile and whose sockets never closed, so their `onOpen({ reconnected })` did not fire. A page that must not miss an event refetches on a timer or on its next action as well. A topic kept with [`borgo.Keep`](realtime.md#a-topic-that-can-be-resumed) is numbered and kept by each instance for itself: a subscriber that reconnects to the instance it left recovers what it missed there, and one that lands on another is told `recovered: false` and refetches - never handed another instance's numbers as its own. What does have to cross is a revocation: [below](#revocations-fanoutforget-and-deliverforget).
 - **A connection pooler in transaction mode does not carry `LISTEN`.** The listening connection goes to Postgres directly, or through a pooler in session mode.
 - **Only `Push` and `PushEach` are fanned out.** An event a browser publishes with `channel.publish` is relayed to the sockets of the instance that received it and is not handed to `FanOut`. Where every subscriber must see what a browser sends, send it through a Go route that calls `Push`.
 - **Authorization does not change.** `CanSubscribe` is asked by the instance a socket connects to, with the session, as on one instance; what crosses the bus is events for topics, and each instance delivers them to the sockets it already admitted.
 - **`borgo.FanOut(nil)` removes it**, and `Push` delivers to this process's sockets again. A test that wants no bus calls nothing.
+
+### Revocations: FanOutForget and DeliverForget
+
+New in 2.0, and only for an app that [keeps topics](realtime.md#a-topic-that-can-be-resumed). A history is of one instance, and so is the token a reader resumes it with. `borgo.Forget`, and the revocation a `borgo.Disconnect` makes, change what the instance they run in honours, and no other:
+
+1. A reader holds the token instance B gave for `room:7`. Their phone enters a tunnel.
+2. They are removed from the room. The request lands on instance A, which calls `Disconnect` and `Forget("room:7")`. B has heard nothing.
+3. Let back in within `KeepOptions.For`, they reconnect to B with the position they had, and B sends what was said in the room while they were out of it.
+
+The same bus closes it, with two ends of its own:
+
+- **`borgo.FanOutForget(send)`** hands `send` every revocation of this process, after it was made here: the topics a `Forget` cut, and the readers a `Disconnect` closed - each as the hash a socket is remembered by. No session, no cookie and no event is in it.
+- **`borgo.DeliverForget(cut)`** makes in this process a revocation the bus brought: the topics are cut, and the readers resume from no token given so far. What an instance sent itself is passed over when it comes back.
+
+```go no-check
+// in main, before borgo.Serve
+borgo.FanOutForget(func(cut json.RawMessage) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := db.ExecContext(ctx, "select pg_notify('borgo_forget', $1)", string(cut))
+	return err
+})
+
+// what the listening half calls with each payload of LISTEN borgo_forget
+func forgotten(payload string) {
+	if err := borgo.DeliverForget(json.RawMessage(payload)); err != nil {
+		log.Printf("bus: %v", err)
+	}
+}
+```
+
+What this gives, and what it does not:
+
+- **One call revokes everywhere.** The handler that stores the change calls `Disconnect` and `Forget` as on one instance.
+- **Here first, then the bus.** Unlike a `Push`, a revocation is not routed through the bus: it holds in the process that made it whatever the bus does. `Forget` returns the error of `send`; `Disconnect`, which returns a count, logs it.
+- **Past its bound of readers an instance cuts topics, and only the ones the message names.** A `Disconnect` hands on the readers it closed and the topics their sockets held. An instance that already remembers `BORGO_REALTIME_KEEP_READERS` readers - it holds the marks of the whole fleet, so it gets there first - cuts those topics for everybody in place of the mark, as the instance that closed the sockets would have, and counts it in `borgo_ws_revocations_widened_total`. Size the bound for the fleet, not for one instance.
+- **A message fits a `NOTIFY`.** One is under 4,000 bytes as it is written - a name with `&` or `<` in it is counted as the six bytes JSON makes of each - and a revocation that does not fit one is sent as several. `DeliverForget` returns an error for a longer one and revokes nothing.
+- **The bus is a trust boundary: whoever can write to it can revoke.** A message cuts topics and ends readers' tokens in every instance that delivers it. It shows nobody anything - what crosses is names and hashes - but somebody who can publish on the channel can make every reader of the app refetch, as often as they like. Give the channel to the instances and to nobody else: a Postgres role of their own for `NOTIFY`, a Redis ACL. Where that cannot be had - a database shared with other services - set **`BORGO_REALTIME_BUS_KEY`** to the same 32 bytes or more in every instance (`openssl rand -base64 48`): each revocation is then signed with it, and `DeliverForget` returns an error for one that is not, or that was changed on the way. Set it in all or in none, and log what `DeliverForget` returns: with the key in some instances only, the others' revocations are refused there. A signed message can be delivered again by whoever recorded it; it cuts again what it cut, and nothing else.
+- **A reader closed on one instance is closed on all.** A `Disconnect` hands on the readers whose sockets it closed, and each instance that delivers the message closes the sockets it holds of those readers - the same session - to dial again and pass `CanSubscribe`, and sends back a handshake of theirs that is being judged. What it cannot hand on is a reader it found no socket of: `Disconnect` on instance A, for a member whose only socket is on B, closes nothing and says nothing, and the `Forget` beside it cuts the topic on B without closing that socket, which reads on. For a kept topic this is not optional: the socket on B must be closed too. Either the app declares a reader key and calls [`borgo.ForgetReaders`](realtime.md#when-someone-loses-access), which closes the reader's sockets on every instance, or it sends a message of its own on the bus and calls `Disconnect` in each, as before 2.0.
+- **A listener that was down misses a revocation**, as it misses an event, and nothing sends it again. On that instance the reader's old token is honoured until it ends, a day at most; what it can be replayed is what that instance still keeps, so nothing older than `For`.
+- **`borgo.ForgetFor` is not handed on.** It holds a function of the app's, which no bus carries: send the change on the app's bus and call `ForgetFor` in each instance, as with `Disconnect`. What it does to the sockets it closes - the revocation of their readers - is handed on like any `Disconnect`.
+- **`hub.Forget()` is not handed on.** A hub is the app's own and has no bus: call it on every instance.
+
+**Without a bus**, each instance revokes for itself and that is all: `Forget` and `Disconnect` on one instance leave the tokens another gave as they were. An app with several instances and no bus should keep only topics whose readers do not change - a public feed - or accept that a member removed through one instance and let back in within `For` can be replayed by another what was said in between. A restart of an instance ends every token it gave.
 
 ## Event streams
 
@@ -167,6 +212,7 @@ A rolling deploy is more than one instance for a few minutes, with one differenc
 - **Let an instance leave before it closes.** [`BORGO_SHUTDOWN_DELAY`](deploy.md#shutdown-and-zero-downtime-redeploys) keeps a stopping instance serving, with `/readyz` at `503`, for as long as the balancer takes to notice. Then it stops accepting, finishes what is in flight within `BORGO_SHUTDOWN_TIMEOUT`, and ends its streams; the sockets and streams it held reconnect by themselves, to whichever instance the balancer gives them.
 - **A tab outlives the build it loaded.** The props a client navigation fetches name the build that made them, by its client entry. A tab running another build loads the next page whole, so new data is never rendered by old components.
 - **An instance serves the files of its own build.** While two builds are in rotation, a document from one can ask the other for a chunk it does not have. For a client navigation that is one of the cases the runtime [falls back from](client-navigation.md#when-the-client-cannot-cope) with a full page load. For the scripts of a freshly loaded document there is nothing to fall back to, and that page is not interactive until it is reloaded. borgo does nothing about this. Keep the window short, or switch instead of rolling — start the whole new set, wait for `/readyz`, move the balancer in one step — or have the balancer keep a client on one instance for the length of the rollout.
+- **From 1.x to 2.0 the session cookie has another name over https**, which an instance of 1.x does not know: a visitor who signs in on a new instance is signed out on an old one until the old ones are gone. [What a visitor may meet](upgrading.md#tightened-defaults-and-conventions).
 - **Migrations run once, before the new instances start**: see [the database](database.md#more-than-one-instance).
 
 ## What does not need attention

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // Widgit is a typo for Widget, so this directive can never apply.

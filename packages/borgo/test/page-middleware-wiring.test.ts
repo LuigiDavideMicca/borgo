@@ -132,7 +132,7 @@ describe("serve() puts the decision in front of every door", () => {
   const handle = server.slice(server.indexOf("async function handle(req: Request, url: URL)"));
 
   test("the middleware decides before the action, the props and the document", () => {
-    const decided = handle.indexOf("decidePage(pageMw, req, url");
+    const decided = handle.indexOf("decidePage(pageMw, told, ");
     expect(decided).toBeGreaterThan(0);
     for (const door of ['if (req.method === "POST")', "if (wantsProps)", "SHARED_RENDER_HEADER", "return renderPage(req, matched.route"]) {
       expect(`${door} after the decision: ${handle.indexOf(door) > decided}`).toBe(`${door} after the decision: true`);
@@ -140,9 +140,11 @@ describe("serve() puts the decision in front of every door", () => {
   });
 
   test("the page is matched on the path the middleware decided, at both matches", () => {
-    expect(handle).toContain("const target = matchRoute(pathname, routes);");
-    expect(handle).toContain("const matched = matchRoute(pathname, routes);");
-    expect(handle).not.toContain("matchRoute(url.pathname, routes)");
+    // matchPage: the route table as serve() compiled it (2.0)
+    expect(handle).toContain("const target = matchPage(pathname);");
+    expect(handle).toContain("const matched = matchPage(pathname);");
+    expect(handle).not.toContain("matchPage(url.pathname)");
+    expect(handle).not.toContain("matchRoute(");
   });
 
   test("the headers next() added reach the response, and the boot refuses a bad middleware.ts", () => {

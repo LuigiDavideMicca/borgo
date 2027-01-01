@@ -12,7 +12,7 @@
 # (deploy/docker-compose.yml), and the start is refused without it.
 # the base images are pinned by digest, the tag beside it for the reader:
 # a tag moves, a digest does not, and Dependabot proposes the next one
-FROM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+FROM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 COPY --from=oven/bun:1.5@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /repo/site
 
@@ -41,7 +41,8 @@ RUN bun run build
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
-        node_modules|api|scripts|content|deploy|main.go|go.mod|go.sum|Dockerfile*|docker-compose.yml|README.md) ;; \
+        api) mkdir /out/api && cp -r api/. /out/api && find /out/api -name '.*' -prune -exec rm -rf {} + && find /out/api -name '*.go' -delete && find /out/api -type d -empty -delete ;; \
+        node_modules|scripts|content|deploy|main.go|go.mod|go.sum|Dockerfile*|docker-compose.yml|README.md) ;; \
         *) cp -r "$f" /out/ ;; \
       esac; \
     done \
@@ -53,6 +54,14 @@ RUN mkdir /out \
         | grep -qvF "node_modules/$p/" || rm -rf "node_modules/$p"; \
     done
 
+# node_modules, as installed above for this image's platform, holds oxc-parser
+# and one binding of it (@oxc-parser/binding-linux-<arch>-gnu on this debian
+# base; -musl on an alpine one): the native parser borgo's own page renderer
+# reads pages with, in an app that turns it on (BORGO_SSR=borgo with
+# BORGO_SSR_STATIC=1; neither is set here, and pages are react-dom/server's).
+# It is an optional dependency: an install that leaves those out,
+# or node_modules copied in from another platform, has none, and pages then
+# load as written - correct, without that speed. `borgo doctor` names it.
 FROM oven/bun:1.5-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="borgo-site" \

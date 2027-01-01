@@ -1,4 +1,4 @@
-module github.com/LuigiDavideMicca/borgo
+module github.com/LuigiDavideMicca/borgo/v2
 
 go 1.27.5
 

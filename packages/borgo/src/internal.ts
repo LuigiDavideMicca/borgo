@@ -180,7 +180,8 @@ export function withTheme(element: ReactNode, theme: Theme | null, axes: Record<
 // actually drew decides whether a page that ships no bundle gets the islands
 // entry: an island inside a component, a component of a component or a
 // layout is found where reading the page's own source could not find it
-export function withIslandWatch(element: ReactNode, onIsland: () => void) {
+// (with the island of another framework, what adapter-server.ts tells it besides)
+export function withIslandWatch(element: ReactNode, onIsland: import("./adapter-islands").IslandWatch) {
   if (!runtime) return element;
   return runtime.react.createElement(runtime.island.Provider, { value: onIsland }, element);
 }
@@ -227,19 +228,83 @@ export function setServerErrorHandler(handler: ((error: unknown, context: { requ
   serverErrorHandler = handler;
 }
 export function reportServerError(error: unknown, context: { request?: Request } = {}) {
+  // a reporter that fails must not become the error it was told about: an async
+  // one whose promise was rejected would be told of that, and so on for ever
   try {
-    serverErrorHandler?.(error, context);
-  } catch {
-    // a reporter that throws must not become the error it was told about
+    void Promise.resolve(serverErrorHandler?.(error, context)).catch(reporterFailed);
+  } catch (failure) {
+    reporterFailed(failure);
   }
+}
+let failureSaid = -Infinity;
+function reporterFailed(failure: unknown) {
+  if (performance.now() - failureSaid < 10_000) return;
+  failureSaid = performance.now();
+  let why = "";
+  try {
+    why = `: ${String((failure as Error)?.message ?? failure).slice(0, 300)}`;
+  } catch {}
+  console.error(`onServerError failed itself, and is not told of it${why}`);
 }
 
 export function registerNavigator(next: ClientNavigator | null) {
   navigator = next;
 }
 
-export function clientNavigator() {
+// (its shape is said here: an app that is type-checked reads this file, and not tab.ts)
+export const dataPage = () => (globalThis as { __bt?: { r?: (ClientNavigator & HeldPages) | null; f?: PageFrame } }).__bt;
+// (BORGO_NAVIGATION: while a page by data is on screen its router answers, to every copy of this module in the tab - the
+// entry of a server page, the islands', the hydrated pages')
+export function clientNavigator(): ClientNavigator | null {
+  if (globalThis.__BORGO_NAVIGATION__ === true && dataPage()?.r) return dataPage()!.r!;
   return navigator;
+}
+
+// (2.0) what the runtime tells borgo-framework/mutation, and does for it: set
+// by mount.ts in the bundle of an app that imports it, null in every other
+export type HeldPages = {
+  // the route of each page whose data the browser holds: the one on screen
+  // and the one under a modal, the one being opened, those fetched ahead
+  patterns(): string[];
+  // lets go of what was fetched ahead for a stale route, marks the pages on
+  // screen and the one being opened, and says whether any is marked. key: of
+  // a page on screen, its frame's
+  drop(stale: (pattern: string, key?: string) => boolean): boolean;
+  // reads the marked pages again, once what the visitor asked for has come.
+  // Never rejects and never leaves the page: one that fails, or takes longer
+  // than a reading may, stays marked. True when the server is of another
+  // deploy than the document: its data is not for this page, which has to be
+  // loaded, and stays marked until it is. idle: nothing is typed in it, and
+  // no call is out: a page by data may be drawn anew
+  read(idle?: boolean): Promise<boolean>;
+  // (a page by data that was not read, since another was shown over it: asks for that once it may be, as after a mutation)
+  again?: () => void;
+};
+
+let pagesHeld: HeldPages | null = null;
+export function holdPages(pages: HeldPages | null): void {
+  pagesHeld = pages;
+}
+export const heldPages = (): HeldPages | null => (globalThis.__BORGO_NAVIGATION__ === true && dataPage()?.r) || pagesHeld;
+
+// The data a page is rendered with, said to what renders under it: of which
+// address, and asked for when (performance.now()). By context, so that it
+// always goes with the props it is about - a render of the page on screen,
+// while another page is being put there, still reads its own
+export type PageFrame = {
+  // the address, and which visit of it: a form that led back to it starts another
+  key: string;
+  url: string;
+  readAt: number;
+  // when an answer said it is old; 0, it is not
+  stale: number;
+};
+let frameContext: Context<PageFrame | null> | null = null;
+// null until an entry has registered its react
+export const pageFrames = () => (runtime ? (frameContext ??= runtime.react.createContext<PageFrame | null>(null)) : null);
+export function withFrame(element: ReactNode, frame: PageFrame | undefined) {
+  const context = pageFrames();
+  return context ? runtime!.react.createElement(context.Provider, { value: frame ?? null }, element) : element;
 }
 
 let registry: {
@@ -267,7 +332,12 @@ export { callExport } from "./go-call";
 // at run time: registered by the server at boot and by the generated client
 // entries, from the one value the build wrote, so both sides write the same
 // srcset. null where runtime images are off
-export type ImageRuntime = { widths: readonly number[]; formats: readonly ("avif" | "webp")[] };
+export type ImageRuntime = {
+  widths: readonly number[];
+  formats: readonly ("avif" | "webp")[];
+  // where pictures of other sites may be fetched from, when images.ts lists any
+  remote?: readonly { protocol: "https" | "http"; hostname: string; port: number; pathname: string; query: boolean }[];
+};
 const IMAGE_RUNTIME = Symbol.for("borgo.imageRuntime");
 type ImageRuntimeHolder = { [IMAGE_RUNTIME]?: ImageRuntime | null };
 
@@ -281,6 +351,27 @@ export function registerImageRuntime(value: unknown): void {
     Array.isArray(v.formats) &&
     v.formats.every((f) => f === "avif" || f === "webp");
   (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = ok ? { widths: [...(v!.widths as number[])], formats: [...(v!.formats as ("avif" | "webp")[])] } : null;
+}
+
+// (2.0) the other sites of that same value, added to what registerImageRuntime
+// has just registered. A call of its own, made by the server and by the
+// generated entries of an app whose images.ts lists some: a page of an app
+// that lists none downloads nothing that reads a list
+export function registerImageRemote(value: unknown): void {
+  const held = imageRuntime();
+  const listed = (value as { remote?: unknown } | null)?.remote;
+  if (!held || !Array.isArray(listed)) return;
+  const remote = listed.filter(
+    (p): p is NonNullable<ImageRuntime["remote"]>[number] =>
+      !!p &&
+      typeof p === "object" &&
+      (p.protocol === "https" || p.protocol === "http") &&
+      typeof p.hostname === "string" &&
+      Number.isInteger(p.port) &&
+      typeof p.pathname === "string" &&
+      typeof p.query === "boolean",
+  );
+  if (remote.length > 0) (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = { ...held, remote };
 }
 
 export function imageRuntime(): ImageRuntime | null {

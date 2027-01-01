@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // ---------------------------------------------------------------------------
@@ -20,7 +22,7 @@ import (
 // as ClientIP reads it, with an IPv6 address counted by its /64 - one
 // customer line holds a whole /64, and counted by address it would hold
 // eighteen quintillion separate allowances.
-func ByClient(r *http.Request) string { return clientKey(ClientIP(r)) }
+func ByClient(r *http.Request) string { return clientKey(clientIP(r)) }
 
 // clientKey is the address a limit is counted under
 func clientKey(address string) string {
@@ -58,7 +60,7 @@ func Limit(most int, per time.Duration, key func(*http.Request) string) func(htt
 // and the count are one step: two callers cannot both take the last one.
 //
 // NewMemoryLimitStore is this process's memory; package
-// github.com/LuigiDavideMicca/borgo/limitpg is a table in Postgres, which
+// github.com/LuigiDavideMicca/borgo/v2/limitpg is a table in Postgres, which
 // every instance on that database shares. Any other store - SQLite, Redis -
 // is a type with this one method.
 type LimitStore interface {
@@ -113,6 +115,11 @@ func LimitWith(o LimitOptions) func(http.HandlerFunc) http.HandlerFunc {
 	}
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			// borgo asking the middleware again is no request of anybody's
+			if IsReplay(r) {
+				next(w, r)
+				return
+			}
 			k := key(r)
 			if k == "" {
 				next(w, r)
@@ -311,10 +318,22 @@ var panicHook struct {
 // whatever pages somebody. One hook; a second call replaces the first. It
 // runs on the request's goroutine before the 500 is written, so it should
 // hand the error on and return.
+//
+// Called before Serve, like UseMiddleware; nil takes the hook away.
 func OnPanic(f func(r *http.Request, v any, stack []byte)) {
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	if served {
+		panic("borgo.OnPanic: called after borgo.Serve: who is told of a panic is settled when serving starts; call it in init() or before calling Serve")
+	}
 	panicHook.mu.Lock()
 	panicHook.f = f
 	panicHook.mu.Unlock()
+	// it is handed the request of every panic, cookies and all: whose it is
+	// is held to the rule of routes at Serve (owners.go). Taking it away is
+	// a registration like any other - the app's reporter gone is the app's
+	// to decide
+	recordOwner("panic hook", "OnPanic", "")
 }
 
 // reportPanic calls the hook, which must not be able to turn one panic into
@@ -373,7 +392,7 @@ func (a *Auth[U]) event(r *http.Request, kind AuthEventKind, username string) {
 			log.Printf("borgo: Auth.OnEvent panicked on %s: %v\n%s", kind, v, debug.Stack())
 		}
 	}()
-	a.OnEvent(r, AuthEvent{Kind: kind, Username: eventName(username), Client: ClientIP(r), At: time.Now()})
+	a.OnEvent(r, AuthEvent{Kind: kind, Username: eventName(username), Client: clientIP(r), At: time.Now()})
 }
 
 // eventName is a username as an event carries it. For a failed sign-in it
@@ -439,5 +458,9 @@ const limitStoreTimeout = 2 * time.Second
 func takeWithin(ctx context.Context, store LimitStore, key string, most int, per time.Duration) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, limitStoreTimeout)
 	defer cancel()
-	return store.Take(ctx, key, most, per)
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return store.Take(ctx, scope+key, most, per)
 }

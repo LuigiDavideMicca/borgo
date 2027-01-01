@@ -476,7 +476,11 @@ func (p *Provider) verify(ctx context.Context, encoded string) (Assertion, strin
 			return Assertion{}, "", err
 		}
 	}
-	seen, err := p.cfg.Store.Seen(ctx, key("assertion", a.Issuer.Value, a.ID), until)
+	used, err := p.storeKey(ctx, "assertion", a.Issuer.Value, a.ID)
+	if err != nil {
+		return Assertion{}, "", err
+	}
+	seen, err := p.cfg.Store.Seen(ctx, used, until)
 	if err != nil {
 		return Assertion{}, "", fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}

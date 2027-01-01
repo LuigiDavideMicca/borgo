@@ -1,13 +1,14 @@
 // The cards of the pages, as the render service serves them: which pages have
 // one, the policies the go front caches them under, the metas a document
 // names its card with, and the answer at /og/<path>.png.
+import { errorText, isUndecided } from "./undecided";
 import { cardOf, cardOrigin, cardPagePath, cardPath, cardPatterns, CARD_PREFIX, CARD_REVALIDATE, CARD_SIZE, CARD_TYPE, checkCard, isCard, withCardMetas, type Card, type CardContext } from "./card";
 import { CardBusy, CardRefused, drawCard } from "./card-render";
 import type { I18n } from "./i18n";
 import { SET_ORIGIN } from "./metadata-routes";
 import { encodePath } from "./metadata-xml";
 import { patternsIntersect, type CompiledRedirect } from "./redirects";
-import { canonicalPath, matchRoute, trimTrailingSlashes, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
+import { canonicalPath, matchRoute, routeGuards, trimTrailingSlashes, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
 import type { Sitemap } from "./sitemap";
 
 // layout: the index in route.layouts of the layout whose card it is, null for the page's own
@@ -70,11 +71,13 @@ export function cardRoutes(w: CardWiring): CardRoutes {
     if (!isCard(card)) throw new Error(`${at} is made with defineCard from "borgo-framework"`);
     checkCard(card, at);
     if (w.perSite && card.origin !== undefined) {
-      throw new Error(`${at}: origin - with sites.ts a card is drawn at the origin of the site it is asked for; leave origin out of defineCard`);
+      throw new Error(`${at}: origin - with sites.ts, and with tenants, a card is drawn at the origin of the site or the tenant it is asked for; leave origin out of defineCard`);
     }
     const origin = cardOrigin(card, w.i18n?.origin, w.sitemap?.origin, w.origin);
     if (!origin) throw new Error(`${at}: a card is named by an absolute address - set origin in its defineCard, in i18n.ts or in sitemap.ts, ${SET_ORIGIN}`);
-    const guard = w.routeGuard(route.pattern);
+    // (2.0) `export const guard`, on the page or on a layout above it, is a
+    // guard like the two the wiring knows of
+    const guard = routeGuards(route).length > 0 ? "a guard export covers it" : w.routeGuard(route.pattern);
     if (guard) {
       // a layout's card is a default: the guarded pages under it simply have none
       if (layout === null) w.warn(`pages/${route.file} has a card and ${guard}: no card is served for it, since a card is drawn and cached without running the guard`);
@@ -190,7 +193,7 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
   if ("missing" in found) return text(`not found: ${found.missing}`, 404);
   // at the origin, not at the Host this request named: nothing of who asked reaches the loader
   const asked = new Request(found.origin + found.path, w.headers ? { headers: w.headers } : undefined);
-  const key = found.origin + found.path;
+  const key = found.origin + found.path + (w.headers?.["X-Borgo-Tenant"]?.split(".")[1] ?? "");
   const failed = recentFailures.get(key);
   if (failed !== undefined && Date.now() - failed < FAILURE_MEMORY_MS) return text("the card was not drawn", 500);
   try {
@@ -201,6 +204,7 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
     return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "Content-Type": CARD_TYPE } });
   } catch (error) {
     if (error instanceof CardBusy) return text("busy drawing other cards", 503, { "Retry-After": "1" });
+    if (isUndecided(error)) return text(errorText(error), 503, { "Retry-After": "1" });
     remember(key);
     w.warn(`pages/${found.route.file}: the card of ${found.path} was not drawn - ${error instanceof CardRefused ? "" : "it threw: "}${(error as Error).message}`);
     return text("the card was not drawn", 500);

@@ -39,3 +39,15 @@ func TestSpansDroppedBetweenTwoWarningsAreCounted(t *testing.T) {
 		t.Errorf("%d said dropped, of 7", total)
 	}
 }
+
+// dashboards group and filter by the name of the scope: it is the
+// repository's in every major, and does not move with the import path
+func TestTheScopeOfASpanKeepsItsNameAcrossMajors(t *testing.T) {
+	raw, err := (&otelExporter{service: "shop"}).body([]spanRecord{{name: "GET /"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"scope":{"name":"github.com/LuigiDavideMicca/borgo","version":"` + Version + `"}`; !strings.Contains(string(raw), want) {
+		t.Errorf("want %s in\n%s", want, raw)
+	}
+}

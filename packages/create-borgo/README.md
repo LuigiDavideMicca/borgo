@@ -38,7 +38,7 @@ Every question has a flag, so nothing has to be answered interactively. Every *o
 
 - **install** and **start** — one question in the prompt, two flags. Both default to on in a terminal and off anywhere else, so a scaffold step in CI exits on its own. `--install` runs `bun install` and `go mod tidy`; `--start` implies `--install` and then blocks on `bun run dev`, in a script too — it is a request for a server, and it gets one. `--no-install` also answers start: without dependencies there is nothing to start, so the manual steps are printed instead.
 
-- **tailwind** — the scaffold arrives wired for Tailwind v4: the deps, a `style.css`, and the `--tailwind` flag appended to the four scripts that compile CSS — `dev`, `build`, `start` and `export`. `doctor` does not take it and does not get it.
+- **tailwind** — the scaffold arrives wired for Tailwind v4: the deps, and a `style.css` that begins with `@import "tailwindcss";`, which is what hands it to Tailwind on every command. The scripts carry no flag.
 - **linter** — `biome` writes `biome.json`; `eslint` writes a flat `eslint.config.js` plus `.prettierrc`. Either way you get the same two scripts, `bun run lint` and `bun run format`, and a fresh scaffold passes its own lint.
 - **git** — `git init` plus an initial commit, so the scaffold is undoable from the first second. Skipped when the target is already inside a repository.
 - **docker** — keeps the multi-stage `Dockerfile`, `docker-compose.yml` and `.dockerignore`.
@@ -48,6 +48,8 @@ Every question has a flag, so nothing has to be answered interactively. Every *o
 bunx create-borgo@latest my-app --template full --tailwind --linter biome
 bunx create-borgo@latest ci-app --yes --no-git --no-docker
 ```
+
+Every template gets an `AGENTS.md`: what a coding agent needs before it writes in a borgo app — what borgo is, the conventions that differ from other React frameworks (API routes in Go with `//borgo:route`, loaders and actions, `<CsrfField />`, the typed `api()`), the commands to run and check, and where the docs of the installed version are, `node_modules/borgo-framework/docs/`. The part between `<!-- borgo:agents:begin -->` and `<!-- borgo:agents:end -->` is borgo's, and an upgrade rewrites it; what you write outside the markers is yours.
 
 The `base`, `full` and `site` templates get `BORGO_ORIGIN=http://localhost:3000` in `.env`: the address every page's canonical link and a shared link's preview are written under in development - and, in `site`, the sitemap, the feed and the cards. The server sets its own, in its environment; no file of the app has an address to edit before a deploy.
 

@@ -1,4 +1,4 @@
-// feeds.ts at the app root: RSS 2.0 and Atom feeds, one per declaration, or
+// feeds.ts at the app root: RSS 2.0, Atom and JSON Feed 1.1 feeds, one per declaration, or
 // one per language of i18n.ts for a path that starts with /[lang]. The render
 // service answers them, the go front caches them as it caches a page, and
 // every document links the ones of its language from its head.
@@ -7,6 +7,7 @@ import { LLMS_FULL_PATH, LLMS_PATH } from "./llms";
 import { RESERVED_PATHS } from "./redirects";
 import { addressPatternRefusal, originRefusal, type SitemapContext } from "./sitemap";
 import type { Site } from "./sites";
+import type { TenantFact } from "./tenants";
 
 export type FeedAuthor = string | { name: string; email?: string; url?: string };
 
@@ -32,13 +33,15 @@ export type FeedContext = SitemapContext & {
 };
 
 // the site, in an app with sites.ts: a feed's title is often its name
-type PerLanguage = string | ((context: { lang?: string; site?: Site }) => string);
+type PerLanguage = string | ((context: { lang?: string; site?: Site } & TenantFact) => string);
+
+export type FeedFormat = "rss" | "atom" | "json";
 
 export type FeedDeclaration = {
   // /feed.xml, or /[lang]/blog/feed.xml for one feed per language
   path: string;
-  // "rss" when absent
-  format?: "rss" | "atom";
+  // "rss" when absent; "json" is JSON Feed 1.1
+  format?: FeedFormat;
   title: PerLanguage;
   description?: PerLanguage;
   // the page the feed is the feed of, a path or an address; / or /[lang] when absent
@@ -109,7 +112,7 @@ export function checkFeedsShape(config: FeedsConfig | Record<string, unknown>): 
     if (why) throw new Error(`${at}: path ${why}`);
     if (seen.has(feed.path)) throw new Error(`${at}: path is declared twice`);
     seen.add(feed.path);
-    if (feed.format !== undefined && feed.format !== "rss" && feed.format !== "atom") throw new Error(`${at}: format is "rss" or "atom"`);
+    if (feed.format !== undefined && feed.format !== "rss" && feed.format !== "atom" && feed.format !== "json") throw new Error(`${at}: format is "rss", "atom" or "json"`);
     // functions are dropped when the build reads the module: absent there is not a mistake
     for (const name of ["title", "description"] as const) {
       const v = (feed as Record<string, unknown>)[name];

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/storage"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
 )
 
 func TestUploadsOpenReadsBackWhatWasSaved(t *testing.T) {

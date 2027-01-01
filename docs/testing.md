@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/borgotest"
+	"github.com/LuigiDavideMicca/borgo/v2/borgotest"
 )
 
 func TestOnlyTheOwnerDeletes(t *testing.T) {
@@ -33,7 +33,7 @@ func TestCreateAnswersWhatWasMade(t *testing.T) {
 }
 ```
 
-| | |
+| Helper | What it does |
 | --- | --- |
 | `Request(t, "METHOD /path", body)` | A request for that path. A body that is not `nil` is sent as JSON with the `Content-Type` `borgo.Bind` asks for; with `nil` there is neither, and `Bind` answers 415 as it does to a browser that sends none. |
 | `As(r, session)` | The request made by whoever `session` describes: `borgo.GetSession` in the handler reads it. It is [`borgo.WithSession`](auth-and-sessions.md#a-session-that-did-not-come-in-a-cookie): no cookie, no `SESSION_SECRET`, and `CheckSession` is not asked. |
@@ -41,13 +41,17 @@ func TestCreateAnswersWhatWasMade(t *testing.T) {
 | `Do(t, handler, r)` | Runs the handler inside the chain `borgo.Serve` puts around every route, so a panic answers 500 and the cookie-and-cache guard runs, and returns what was written. |
 | `.Status(t, want)` | Fails the test when the status is another, and prints the body, which is usually where the reason is. |
 | `.JSON(t, &v)` | Decodes the body into `v`. |
+| `Allowed(t, session, action, id)`, `Denied(…)` | Since 2.0: asks the app's [permission](permissions.md#testing-who-may-do-what), with a `nil` session for nobody. |
 | `.Cookie(name)` | The cookie of that name the handler set, or `nil`. |
+| `.Invalidated(t, tags...)` | New in 2.0. Fails the test unless the handler invalidated exactly these tags with `borgo.InvalidateTags`; with none given, unless it invalidated none. See [mutations](mutations.md#testing). |
 
 What `Do` does not run is `api/middleware.go` and the CSRF check: those belong to the server, not to a handler. To test a middleware of your own, wrap the handler in it before handing it to `Do`. To test a rule that depends on a real session cookie — a revocation in `CheckSession`, say — set `SESSION_SECRET` with `t.Setenv`, write a session with `borgo.SetSession` in one request and send its cookie on the next.
 
 A handler that reads a database is tested against a database: borgo has no opinion on which, and nothing to fake one with.
 
 ## TypeScript: `borgo-framework/testing`
+
+For loaders and actions. A server component that asks with [`useApi()`](typed-bridge.md#in-a-server-component) is not drawn by these helpers, and outside a page the hook throws: test the route it asks, and the page itself in a browser.
 
 ```ts no-check
 import { expect, test } from "bun:test";
@@ -86,6 +90,7 @@ test("a name that is taken comes back as the form's error", async () => {
 | `session` | Who is signed in. Nobody when absent. |
 | `locals` | What `api/middleware.go` would have handed over. |
 | `headers`, `method`, `body` | For the `Request`. |
+| `can` | (2.0) What the visitor [may do](permissions.md#testing-who-may-do-what), by action: `true`, `false`, or the ids it is a yes for. `denied` answers from it too: 401 with no `session`, 403 with one. An action that is asked and not listed fails the test with its name. |
 | `api` | The answers of the api routes the loader calls, by route: a value, or a function of the `params`, `query` and `body` it was called with. An `Error` as an answer is what the call throws; `refused(status, body)` makes the `ApiError` a refusal is. |
 
 A route the loader calls and the test gave no answer for fails the test with the route's name: a loader that starts calling another route should say so in its tests. The calls made are in `context.calls`, in order.
@@ -127,7 +132,7 @@ A page marked `noindex` is not asked for a canonical, languages or social tags.
 
 **A link to a section.** A `fragment` finding is a warning, so it fails a run under `--strict` and not otherwise; `--fragments=error` makes it an error whether or not the run is strict, `--fragments=off` does not look, and `--fragments=warn` is the default spelled out. The ids are the ones in the HTML the server sent: the crawl runs no script, so an id an island adds after it hydrates is not seen, and a link to one is reported - give the element its id in what the server renders. `#top`, an empty `#` and a text directive (`#:~:text=`) name no id and are never reported; a link into a page the crawl did not read, past `--max-pages`, or into a file that is no document, is not judged either way. An address is read as a browser reads it wherever it is written - in a link, a canonical, an `hreflang` alternate, an `og:image` - so the `&amp;` a serializer writes in an attribute is the `&` of the address.
 
-**What the app does not answer: `--ignore`.** New in 1.4.1. A production site often has addresses answered by what stands in front of the app: a visit counter the reverse proxy serves at the site's own `/_u/`, as [the Umami recipe](recipes.md#counting-visits-without-following-anyone) and [`analytics` of `sites.ts`](sites.md) write it. On this machine nothing answers there, and the page's `<script src="/_u/script.js">` would be a `broken` error on every page. `--ignore /_u/` says so: an address under a path that ends in `/`, or exactly the path given, is never asked for and never reported - in the crawl, and in the browser, where it is answered empty so that it is no error in the console either. Repeat the flag or separate paths with commas; a query, a wildcard and `/` itself are refused. It hides nothing else: a page that links to `/_u/` and a page that links to a missing `/about` still reports the second.
+**What the app does not answer: `--ignore`.** New in 1.4.1. A production site often has addresses answered by what stands in front of the app: a visit counter the reverse proxy serves at the site's own `/_u/`, as [the Umami recipe](recipe-counting-visits.md) and [`analytics` of `sites.ts`](sites.md) write it. On this machine nothing answers there, and the page's `<script src="/_u/script.js">` would be a `broken` error on every page. `--ignore /_u/` says so: an address under a path that ends in `/`, or exactly the path given, is never asked for and never reported - in the crawl, and in the browser, where it is answered empty so that it is no error in the console either. Repeat the flag or separate paths with commas; a query, a wildcard and `/` itself are refused. It hides nothing else: a page that links to `/_u/` and a page that links to a missing `/about` still reports the second.
 
 **One site of several: `--site`, `--host`, `--all-sites`.** New in 1.4.1. A process with [`sites.ts`](sites.md) tells its sites apart by the `Host` of each request, and a check of `127.0.0.1` reads the default site. `--site react` reads the site of that id, and `--all-sites` each of them in turn: the id is looked up in `.borgo/site.json`, which the build wrote in this folder, and every request is sent with the first name the site answers under as its `Host`; with Playwright, Chromium is sent to that name, resolved to the server being checked, so the server sees what a visitor's browser sends. `--host react.example.com` does the same from anywhere, by the name itself. The process is not restarted and `BORGO_SITE` is not needed - a process started with `BORGO_SITE` is pinned to one site whatever it is asked. A link from one site to another is another site's, and is not followed. A name no site answers under exits `2`.
 

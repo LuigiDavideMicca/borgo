@@ -1,0 +1,56 @@
+{
+  "bun": "1.5.0",
+  "tolerance": {
+    "bytes": 24,
+    "gzip": 12
+  },
+  "recorded": {
+    "page": {
+      "bytes": 25667,
+      "gzip": 10487
+    },
+    "islands": {
+      "bytes": 2799,
+      "gzip": 1529
+    },
+    "islandsLive": {
+      "bytes": 3975,
+      "gzip": 1915
+    },
+    "slotted": {
+      "bytes": 28483,
+      "gzip": 11438
+    },
+    "mutating": {
+      "bytes": 39008,
+      "gzip": 15710
+    },
+    "navigating": {
+      "bytes": 27266,
+      "gzip": 10941
+    }
+  },
+  "reference": {
+    "version": "1.7.0",
+    "entries": {
+      "page": {
+        "bytes": 26364,
+        "gzip": 10488
+      },
+      "islands": {
+        "bytes": 4079,
+        "gzip": 1882
+      },
+      "islandsLive": {
+        "bytes": 4079,
+        "gzip": 1882
+      }
+    },
+    "paid": {
+      "islandsLive": {
+        "bytes": 0,
+        "gzip": 33
+      }
+    }
+  }
+}

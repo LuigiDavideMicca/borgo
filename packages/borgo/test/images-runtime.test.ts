@@ -110,11 +110,23 @@ describe("goBuildEnv", () => {
     expect(goBuildEnv({ PATH: "/bin" }).PATH).toBe("/bin");
   });
 
+  test("a binary to ship states its bridge, and one of borgo dev or with -ldflags of its own does not", () => {
+    const bridge = "0123456789ab";
+    expect(goBuildEnv({ GOFLAGS: "-trimpath" }, { bridge }).GOFLAGS).toBe("-trimpath -tags=nodynamic '-ldflags=-s -X=github.com/LuigiDavideMicca/borgo/v2.bridge=0123456789ab' -buildvcs=false");
+    expect(goBuildEnv({ GOFLAGS: "-ldflags=-w" }, { bridge }).GOFLAGS).toBe("-ldflags=-w -tags=nodynamic -buildvcs=false");
+    expect(goBuildEnv({}, { symbols: true, bridge }).GOFLAGS).toBe("-tags=nodynamic");
+  });
+
   test("a build to ship leaves the debugger's half out, unless GOFLAGS has -ldflags of its own", () => {
-    expect(goBuildEnv({}).GOFLAGS).toBe("-tags=nodynamic -ldflags=-s");
-    expect(goBuildEnv({ GOFLAGS: "-trimpath" }).GOFLAGS).toBe("-trimpath -tags=nodynamic -ldflags=-s");
+    expect(goBuildEnv({}).GOFLAGS).toBe("-tags=nodynamic -ldflags=-s -buildvcs=false");
+    expect(goBuildEnv({ GOFLAGS: "-trimpath" }).GOFLAGS).toBe("-trimpath -tags=nodynamic -ldflags=-s -buildvcs=false");
     for (const own of ["-ldflags=", "-ldflags=-X=main.version=1", "'-ldflags=-X main.version=1'", "--ldflags=-w"]) {
-      expect(goBuildEnv({ GOFLAGS: own }).GOFLAGS).toBe(`${own} -tags=nodynamic`);
+      expect(goBuildEnv({ GOFLAGS: own }).GOFLAGS).toBe(`${own} -tags=nodynamic -buildvcs=false`);
     }
+  });
+
+  test("a binary to ship is the same one at every commit, unless the app asks for the commit in it", () => {
+    expect(goBuildEnv({}, { symbols: true }).GOFLAGS).not.toContain("buildvcs");
+    for (const own of ["-buildvcs=true", "-buildvcs=auto", "--buildvcs", "'-buildvcs=true'"]) expect(goBuildEnv({ GOFLAGS: own }).GOFLAGS).toBe(`${own} -tags=nodynamic -ldflags=-s`);
   });
 });

@@ -3,7 +3,7 @@
 //
 //   - .borgo/api-types.d.ts - route pattern -> response and request types.
 //     The response type of a route is the union of the T in every
-//     borgo.JSON[T] and borgo.WriteJSON call reachable from its handler
+//     borgo.JSON[T] call reachable from its handler
 //     (helper functions are followed, into other packages of the same module
 //     too); the request type comes from borgo.Bind[T] and borgo.BindMax[T]
 //     calls the same way. An inline json.NewEncoder(w).Encode(v) on the
@@ -13,8 +13,10 @@
 //     typing the browser's subscribe callback per topic.
 //   - api/borgo.gen.go - mounting for handlers annotated with a
 //     "//borgo:route METHOD /path" directive, so init() boilerplate is
-//     optional. Manual borgo.Handle registration keeps working alongside. A
-//     third word, "cross-site", mounts it with borgo.HandleCrossSite.
+//     optional. Manual borgo.Handle registration keeps working alongside.
+//     After the path come the route's attributes: "cross-site" mounts it
+//     with borgo.HandleCrossSite, and "limit=5/1m" inside borgo.Limit
+//     (directive.go).
 package main
 
 import (
@@ -41,8 +43,12 @@ import (
 )
 
 const (
-	borgoPath = "github.com/LuigiDavideMicca/borgo"
-	genGoFile = "api/borgo.gen.go"
+	// the repository, and the suffix its major version puts at the end of a
+	// module's path: 1.x had none
+	borgoRepo  = "github.com/LuigiDavideMicca/borgo"
+	borgoMajor = "/v2"
+	borgoPath  = borgoRepo + borgoMajor
+	genGoFile  = "api/borgo.gen.go"
 )
 
 var (
@@ -57,6 +63,8 @@ var (
 
 type route struct {
 	pattern string
+	// the words after the path, as the directive has them
+	attrs   []string
 	handler *types.Func
 	// decl carries the body to read bridge types from when the handler is not a
 	// declared function - an inline closure has no *types.Func to look up.
@@ -74,7 +82,13 @@ type route struct {
 	// crossSite: registered with borgo.HandleCrossSite, which takes a post
 	// from any site and lends it no session
 	crossSite bool
-	pos       token.Position
+	// limit: the limit= of its directive, nil for a route that declares none
+	limit *routeLimit
+	// permit: the permit= of its directive, nil for a route that declares none
+	permit *routePermit
+	// ts: declared in api/*.ts and run by the render service (tsroutes.go)
+	ts  *tsRoute
+	pos token.Position
 }
 
 type genError struct{ msg string }
@@ -110,6 +124,10 @@ func run(root string) (err error) {
 	if _, statErr := os.Stat(filepath.Join(root, "api")); statErr != nil {
 		fail("no api/ directory here; run borgogen from the app root")
 	}
+	// before the load: what it refuses is a package that no longer compiles
+	refuseRemoved(root)
+	refuseTwoBorgos(root)
+	tsRoutes := readTSRoutes(root)
 
 	// no NeedDeps: dependency types come from export data instead of a full
 	// source re-typecheck of the import graph, which dominates wall time
@@ -129,33 +147,33 @@ func run(root string) (err error) {
 		pkg = loadAPI(cfg, root)
 	}
 	if len(pkg.Errors) > 0 {
-		// the driver error (Pos "-") carries the compiler's whole block, and
-		// the per-file errors repeat its lines one by one: joined naively,
-		// every failure printed twice. lines are deduplicated in order, so
-		// each failure is said once whichever shape delivered it
-		seen := map[string]bool{}
-		var lines []string
-		for _, e := range pkg.Errors {
-			for _, line := range strings.Split(e.Error(), "\n") {
-				if line == "" || seen[line] {
-					continue
-				}
-				seen[line] = true
-				lines = append(lines, line)
-			}
-		}
-		fail("%s", strings.Join(lines, "\n"))
+		fail("%s", strings.Join(loadFailures(pkg.Errors, root), "\n"))
 	}
 	dropGeneratedFile(pkg)
 
 	routes := collectRoutes(pkg)
 	decls := funcDecls(pkg)
-	directives := collectDirectives(pkg, decls, routes)
+	permissions := collectPermissions(pkg, decls)
+	warnUnusedDecision(permissions)
+	tenants := collectTenants(pkg, decls)
+	if tenants.byHost != "" {
+		inAPI, commands := ownPackages(cfg, root, pkg)
+		tenants.refuseUnnamed(append(inAPI, commands...))
+		tenants.requireByID(inAPI, commands)
+	}
+	directives := collectDirectives(pkg, decls, routes, permissions)
 	warnLooseRouteComments(pkg, decls)
 	warnExcludedRouteFiles(root, pkg)
 	mw := collectMiddleware(pkg)
 	exportFns := collectExports(pkg, decls)
+	sessions := sessionUse(root, pkg)
+	if sessions == "" {
+		sessions = tsSessionUse(tsRoutes)
+	}
+	directives = append(directives, collectTSRoutes(pkg, tsRoutes, append(routes, directives...), permissions)...)
 	routes = append(routes, directives...)
+	// what the packages the app mounts register, read beside the app's own
+	mounted := collectMounted(root, cfg, pkg)
 
 	sort.Slice(routes, func(i, j int) bool {
 		am, ap := splitPattern(routes[i].pattern)
@@ -182,11 +200,34 @@ func run(root string) (err error) {
 		overrides: collectTypeOverrides(pkg),
 	}
 	loader := newHelperLoader(root, pkg)
+	apiPkg, apiLoader := pkg, loader
+	units := make([]routeUnit, 0, len(routes))
+	for _, r := range routes {
+		units = append(units, routeUnit{route: r, pkg: pkg, decls: decls, loader: loader})
+	}
+	for _, mp := range mounted {
+		for _, r := range mp.routes {
+			units = append(units, routeUnit{route: r, pkg: mp.pkg, decls: mp.decls, loader: mp.loader, owner: mp.record.Name})
+		}
+	}
+	// stable: the app's routes stay in the order sorted above, and a
+	// package's fall among them by path and method
+	sort.SliceStable(units, func(i, j int) bool {
+		am, ap := splitPattern(units[i].pattern)
+		bm, bp := splitPattern(units[j].pattern)
+		if ap != bp {
+			return ap < bp
+		}
+		return am < bm
+	})
 	entries := make(map[string]string, len(routes))
 	var records []routeRecord
 	first := make(map[string]token.Position, len(routes))
 	patterns := make([]string, 0, len(routes))
-	for _, r := range routes {
+	for _, unit := range units {
+		// the package the handler is read in: the api's, or the one that
+		// mounted the route
+		r, pkg, decls, loader := unit.route, unit.pkg, unit.decls, unit.loader
 		if prev, dup := first[r.pattern]; dup {
 			// two borgo.Handle calls for one pattern: http.ServeMux panics at
 			// startup, and emitting the key twice would put two conflicting
@@ -195,11 +236,26 @@ func run(root string) (err error) {
 			continue
 		}
 		first[r.pattern] = r.pos
+		if r.ts != nil {
+			entry, record := gen.tsRecord(r, unit.pkg.PkgPath)
+			entries[r.pattern] = entry
+			patterns = append(patterns, r.pattern)
+			records = append(records, record)
+			continue
+		}
 		hpkg, hdecls, body := handlerBody(pkg, decls, r, loader)
 		gen.multipart = false
 		flow := statusesOf(hpkg, hdecls, body, loader)
-		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader, flow)
+		said := &notes{root: root}
+		ownHandler := r.handler != nil && r.handler.Pkg() != nil && r.handler.Pkg().Path() == borgoPath
+		if body == nil && r.signup == nil && r.auth == nil && borgoAnswer(r.handler) == nil && !ownHandler {
+			// collectRoutes and handlerBody said why, where the generator ran
+			said.say(said.where(r.pos) + ": the handler of this route is not a function this generator reads - a function, a closure or a conversion of one, declared in this module - so its request and response types stay unknown")
+		}
+		forms := &routeForms{}
+		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader, flow, said, forms)
 		if r.signup != nil {
+			forms.add(r.signup, "Signup", r.pos)
 			// decoded by Bind inside Signup: addressable, inbound
 			refuseJSONFile(r.signup, r.pos, "borgo.Signup")
 			var form union
@@ -230,11 +286,31 @@ func run(root string) (err error) {
 			// the client builds a FormData for this route instead of JSON
 			entry += "; multipart: true"
 		}
+		rules, note := forms.one()
+		if note != "" {
+			said.say(said.where(r.pos) + ": " + note)
+		}
+		for _, note := range flow.frameworkRefusals(hpkg, loader, r.authed, r.permit != nil, gen.multipart, r.limit) {
+			said.say(note)
+		}
+		for _, note := range said.list {
+			// said where the generator runs, and kept in api-routes.json
+			fmt.Fprintf(os.Stderr, "borgogen: note: %s: %s\n", r.pattern, note)
+		}
+		errs, errsTS := gen.refusalTypes(flow)
+		if errsTS != "" {
+			// what the route refuses with, by status: ApiError.is narrows on it
+			entry += "; " + errsTS
+		}
 		entries[r.pattern] = entry + " }"
 		patterns = append(patterns, r.pattern)
 
 		method, path := splitPattern(r.pattern)
 		rf := routeFactsOf(hpkg, hdecls, body, loader)
+		if r.permit != nil {
+			// whether nobody may is the decision's to say
+			rf.readsSession = true
+		}
 		if own := borgoAnswer(r.handler); own != nil {
 			flow.status[own.status] = true
 			for _, q := range own.query {
@@ -247,7 +323,7 @@ func run(root string) (err error) {
 		query, status, session, auth := rf.record(method, r.authed, flow.status)
 		if r.crossSite && session != "none" {
 			if session == "required" {
-				fail("%s: %q is a cross-site route and answers nobody without a session: a route open to other sites is lent no session, so it would refuse every request", r.pos, r.pattern)
+				fail("%s: %q is a cross-site route and answers nobody without a session: a route open to other sites is lent no session, so it would refuse every request [BORGO_E7009]", r.pos, r.pattern)
 			}
 			warn("%s: %q is a cross-site route and reads the session: a route open to other sites is lent none, so there is never one there", r.pos, r.pattern)
 			_, _, session, auth = (&facts{readsAuthz: rf.readsAuthz}).record(method, false, nil)
@@ -255,24 +331,35 @@ func run(root string) (err error) {
 		handler := ""
 		if r.handler != nil {
 			handler = r.handler.Name()
-			if hp := r.handler.Pkg(); hp != nil && hp != pkg.Types {
+			if hp := r.handler.Pkg(); hp != nil && hp != apiPkg.Types {
 				handler = hp.Name() + "." + handler
 			}
 		}
+		file, line := whereIs(root, hpkg, body, r.pos)
 		records = append(records, routeRecord{
 			Method: method, Path: path, Pattern: r.pattern, Handler: handler, Doc: docOf(body),
-			Response: resp, Request: req, Multipart: gen.multipart,
+			File: file, Line: line,
+			Response: resp, Request: req, Multipart: gen.multipart, Rules: rules,
 			Query: query, Status: status, Session: session, Auth: auth, CrossSite: r.crossSite,
+			Errors: errs, Notes: said.list, Limit: r.limit.record(), Permit: r.permit.record(), Package: unit.owner, Owner: unit.pkg.PkgPath,
 		})
 	}
+	pkg, loader = apiPkg, apiLoader
+	read := []*packages.Package{apiPkg}
+	for _, mp := range mounted {
+		read = append(read, mp.pkg)
+		read = append(read, mp.loader.loaded()...)
+	}
+	refuseTaggedBinds(append(read, apiLoader.loaded()...))
 
 	wsKeys, wsEntries, wsPatterns := collectPushes(pushSources(pkg, loader), gen)
 	// before the defs are written out: the export stubs add the types they
 	// name to the same api-types.d.ts that go.ts imports them from
-	goTS := gen.exportsTS(exportFns)
+	goTS := gen.exportsTS(exportFns, mounted)
 
 	var out strings.Builder
 	out.WriteString("// generated by borgogen - do not edit\n\n")
+	tenantTS := tenants.typeTS(gen)
 	for _, def := range gen.defs {
 		out.WriteString(def)
 		out.WriteString("\n")
@@ -291,6 +378,8 @@ func run(root string) (err error) {
 		fmt.Fprintf(&out, "    %s: %s;\n", tsString(p), qualifyForModule(entries[p], shadowed))
 	}
 	out.WriteString("  }\n")
+	out.WriteString(permissions.permissionsTS())
+	out.WriteString(tenantTypesTS(qualifyForModule(tenantTS, shadowed)))
 	if len(wsKeys) > 0 {
 		out.WriteString("  interface WsEvents {\n")
 		for _, k := range wsKeys {
@@ -308,7 +397,11 @@ func run(root string) (err error) {
 
 	// the disk is untouched until here: any check above fails the run without
 	// leaving one output regenerated, or deleted, and the other one stale
-	writeMounting(root, pkg.Name, directives, pkg.Types.Scope(), mw, pkg.Types, exportFns)
+	appModule := ""
+	if apiPkg.Module != nil {
+		appModule = apiPkg.Module.Path
+	}
+	writeMounting(root, pkg.Name, directives, pkg.Types.Scope(), mw, pkg.Types, exportFns, sessions, appModule, mounted, permissions, tenants)
 
 	if mkErr := os.MkdirAll(filepath.Join(root, ".borgo"), 0o755); mkErr != nil {
 		fail("%v", mkErr)
@@ -317,15 +410,23 @@ func run(root string) (err error) {
 	if records == nil {
 		records = []routeRecord{}
 	}
-	writeIfChanged(filepath.Join(root, ".borgo", "api-routes.json"), routeFile{Version: routeFileVersion, Routes: records}.encode())
+	bridge := bridgeOf(gen.defs, records, goTS, wsKeys, wsEntries)
+	writeIfChanged(filepath.Join(root, ".borgo", "api-routes.json"), routeFile{Version: routeFileVersion, Bridge: bridge, Routes: records}.encode())
+	writeRules(root, records)
+	writeIfChanged(filepath.Join(root, ".borgo", "api-packages.json"), encodePackages(mounted))
 	writeMiddlewareCover(root, mw)
+	tenants.write(root)
 	fmt.Printf("borgogen: %d routes -> .borgo/api-types.d.ts\n", len(patterns))
 	goPath := filepath.Join(root, ".borgo", "go.ts")
 	if goTS == "" {
 		os.Remove(goPath)
 	} else {
 		writeIfChanged(goPath, goTS)
-		fmt.Printf("borgogen: %d exports -> .borgo/go.ts\n", len(exportFns))
+		exported := len(exportFns)
+		for _, mp := range mounted {
+			exported += len(mp.exports)
+		}
+		fmt.Printf("borgogen: %d exports -> .borgo/go.ts\n", exported)
 	}
 	return nil
 }
@@ -412,7 +513,7 @@ func splitPattern(p string) (method, path string) {
 
 // collectDirectives finds every //borgo:route directive and validates it
 // against the manually registered patterns.
-func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, manual []route) []route {
+func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, manual []route, permissions permissionDecl) []route {
 	taken := map[string]string{}
 	for _, r := range manual {
 		name := "?"
@@ -449,14 +550,14 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 			if m == nil {
 				continue
 			}
-			pattern, crossSite := strings.CutSuffix(strings.TrimSpace(m[1]), " cross-site")
-			pattern = strings.TrimSpace(pattern)
 			pos := pkg.Fset.Position(comment.Pos())
+			pattern, attrs := splitDirective(m[1])
+			crossSite, limit, permit := routeAttributes(pkg, permissions, pos, pattern, attrs)
 			if !patternRe.MatchString(pattern) {
 				fail("%s: //borgo:route %q: want \"METHOD /path\" with METHOD one of GET POST PUT PATCH DELETE HEAD OPTIONS", pos, pattern)
 			}
 			if method, _ := splitPattern(pattern); crossSite && method != "POST" {
-				fail("%s: //borgo:route %q cross-site: a route open to other sites is a POST's, the one method their forms can send", pos, pattern)
+				fail("%s: //borgo:route %q cross-site: a route open to other sites is a POST's, the one method their forms can send [BORGO_E7008]", pos, pattern)
 			}
 			if sig, ok := fn.Type().(*types.Signature); ok {
 				if sig.Recv() != nil {
@@ -473,7 +574,7 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 				fail("%s: pattern %q already registered by %s", pos, pattern, prev)
 			}
 			taken[pattern] = fn.Name() + " (//borgo:route)"
-			out = append(out, route{pattern: pattern, handler: fn, crossSite: crossSite, pos: pos})
+			out = append(out, route{pattern: pattern, attrs: attrs, handler: fn, crossSite: crossSite, limit: limit, permit: permit, pos: pos})
 		}
 	}
 	return out
@@ -484,13 +585,37 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 // blank line before the func): they would otherwise be ignored silently.
 func warnLooseRouteComments(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl) {
 	attached := map[*ast.Comment]bool{}
+	documented := map[*ast.Comment]string{}
 	for _, decl := range decls {
 		if decl.Doc == nil {
 			continue
 		}
 		for _, comment := range decl.Doc.List {
+			documented[comment] = decl.Name.Name
 			if directiveRe.MatchString(comment.Text) {
 				attached[comment] = true
+			}
+		}
+	}
+	variables := map[*ast.Comment]string{}
+	for _, file := range pkg.Syntax {
+		for _, d := range file.Decls {
+			gen, ok := d.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs := spec.(*ast.ValueSpec)
+				doc := vs.Doc
+				if !gen.Lparen.IsValid() {
+					doc = gen.Doc
+				}
+				if doc == nil || len(vs.Names) != 1 {
+					continue
+				}
+				for _, comment := range doc.List {
+					variables[comment] = vs.Names[0].Name
+				}
 			}
 		}
 	}
@@ -501,7 +626,21 @@ func warnLooseRouteComments(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 					continue
 				}
 				pos := pkg.Fset.Position(comment.Pos())
-				fmt.Fprintf(os.Stderr, "borgogen: warning: %s: comment looks like //borgo:route but is not attached to a handler; it was ignored\n", pos)
+				if fn := documented[comment]; fn != "" {
+					fmt.Fprintf(os.Stderr, "borgogen: warning: %s: the route above %s was ignored: write //borgo:route METHOD /path, with no space after // and one before the method\n", pos, fn)
+					continue
+				}
+				if name, pattern := variables[comment], directiveRe.FindStringSubmatch(comment.Text); name != "" && pattern != nil {
+					// the value of a variable is made when the program runs, and
+					// the mounting names functions alone
+					mount := ""
+					if path, attrs := splitDirective(pattern[1]); len(attrs) == 0 {
+						mount = fmt.Sprintf(", or mount the variable itself in an init(), where its types stay unknown: borgo.Handle(%q, %s)", path, name)
+					}
+					warn("%s: //borgo:route is above the variable %s and mounts functions alone: the route is not mounted. Write it as func %s(w http.ResponseWriter, r *http.Request), whose body does what the value did%s", pos, name, name, mount)
+					continue
+				}
+				fmt.Fprintf(os.Stderr, "borgogen: warning: %s: comment looks like //borgo:route but is not attached to a handler; it was ignored: put it on the line right above the func\n", pos)
 			}
 		}
 	}
@@ -729,6 +868,7 @@ func collectExports(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl) 
 				if why := wireRefusal(sig.Params().At(i).Type(), map[types.Type]bool{}); why != "" {
 					fail("%s: //borgo:export %s: parameter %d is %s, which does not cross as json", pos, fn.Name(), i, why)
 				}
+				rulesOf(sig.Params().At(i).Type(), pos) // enforced by ExportDecode, or refused here
 			}
 			if res.Len() == 2 {
 				if why := wireRefusal(res.At(0).Type(), map[types.Type]bool{}); why != "" {
@@ -852,8 +992,14 @@ var tsIdentRe = regexp.MustCompile(`[\p{L}_$][\p{L}\p{Nd}_$]*`)
 // Parameter names are the Go ones, so a rename in Go reads the same in the
 // editor; types go through the same resolver as the routes, so changing a Go
 // type breaks tsc on the caller.
-func (g *tsGen) exportsTS(fns []exportFn) string {
-	if len(fns) == 0 {
+func (g *tsGen) exportsTS(fns []exportFn, mounted []*mountedPackage) string {
+	own := map[string]token.Position{}
+	for _, e := range fns {
+		own[lowerFirst(e.fn.Name())] = e.pos
+	}
+	// the exports of the packages the app mounts, an object each
+	packageStubs := g.packageStubs(mounted, own)
+	if len(fns) == 0 && len(packageStubs) == 0 {
 		return ""
 	}
 	var stubs []string
@@ -889,6 +1035,7 @@ func (g *tsGen) exportsTS(fns []exportFn) string {
 		stubs = append(stubs, fmt.Sprintf("  %s: (%s) => callExport<%s>(%q, [%s]),",
 			lowerFirst(e.fn.Name()), strings.Join(params, ", "), result, e.fn.Name(), strings.Join(args, ", ")))
 	}
+	stubs = append(stubs, packageStubs...)
 	defined := map[string]bool{}
 	for _, name := range g.names {
 		defined[name] = true
@@ -987,7 +1134,7 @@ func exportAdapters(qualifier string, apiPkg *types.Package, scope *types.Scope,
 		for i := 0; i < n; i++ {
 			typ := types.TypeString(sig.Params().At(i+1).Type(), qual)
 			fmt.Fprintf(&b, "\t\tvar borgoA%d %s\n", i, typ)
-			fmt.Fprintf(&b, "\t\tif borgoErr := %s.Unmarshal(borgoArgs[%d], &borgoA%d); borgoErr != nil {\n\t\t\treturn nil, %s.ExportArgument(%q, %d, borgoErr)\n\t\t}\n", jsonAlias, i, i, qualifier, name, i)
+			fmt.Fprintf(&b, "\t\tif borgoErr := %s.ExportDecode(%q, %d, borgoArgs[%d], &borgoA%d); borgoErr != nil {\n\t\t\treturn nil, borgoErr\n\t\t}\n", qualifier, name, i, i, i)
 			call = append(call, fmt.Sprintf("borgoA%d", i))
 		}
 		if sig.Results().Len() == 2 {
@@ -1000,8 +1147,13 @@ func exportAdapters(qualifier string, apiPkg *types.Package, scope *types.Scope,
 	return b.String(), imports
 }
 
-func writeMounting(root, pkgName string, directives []route, scope *types.Scope, mw middlewareDecl, apiPkg *types.Package, exportFns []exportFn) {
-	if len(directives) == 0 && !mw.present && len(exportFns) == 0 {
+func writeMounting(root, pkgName string, directives []route, scope *types.Scope, mw middlewareDecl, apiPkg *types.Package, exportFns []exportFn, sessions string, appModule string, mounted []*mountedPackage, permissions permissionDecl, tenants tenantDecl) {
+	// the file is written for every app whose module is known, one that
+	// registers nothing included: its ExpectMounted is the app saying, once
+	// and first-hand, which module it is and what it mounts. Left out when
+	// the app mounted nothing, the call was anybody's to make - a dependency's
+	// init() made it, naming itself the app
+	if len(directives) == 0 && !mw.present && len(exportFns) == 0 && sessions == "" && len(mounted) == 0 && appModule == "" && permissions.decide == "" && tenants.byHost == "" {
 		os.Remove(filepath.Join(root, genGoFile))
 		return
 	}
@@ -1036,12 +1188,66 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 	var out strings.Builder
 	out.WriteString("// generated by borgogen - do not edit\npackage " + pkgName + "\n\n")
 	out.WriteString(importDecl + "\n\nfunc init() {\n")
+	if sessions != "" {
+		// first, so that the boot knows before anything else of the file runs
+		fmt.Fprintf(&out, "\t%s.UsesSessions(%q)\n", qualifier, sessions)
+	}
+	if len(mounted) == 0 && appModule != "" {
+		fmt.Fprintf(&out, "\t%s.ExpectMounted(%s)\n", qualifier, strconv.Quote(appModule))
+	}
+	if len(mounted) > 0 {
+		// what each package the app mounts was read to register: the boot
+		// holds what runs against it, and refuses a difference. Every word
+		// of a package's goes in as a quoted Go string
+		fmt.Fprintf(&out, "\t%s.ExpectMounted(%s,\n", qualifier, strconv.Quote(appModule))
+		for _, mp := range mounted {
+			rec := mp.record
+			fmt.Fprintf(&out, "\t\t%s.MountedPackage{Name: %s, Prefix: %s, Import: %s", qualifier, strconv.Quote(rec.Name), strconv.Quote(rec.Prefix), strconv.Quote(rec.Module))
+			for _, list := range []struct {
+				field string
+				of    []string
+			}{{"Routes", rec.Routes}, {"Exports", rec.Exports}, {"Jobs", rec.Jobs}, {"Crons", rec.Crons}, {"Commands", rec.Commands}} {
+				if len(list.of) == 0 {
+					continue
+				}
+				quoted := make([]string, len(list.of))
+				for i, v := range list.of {
+					quoted[i] = strconv.Quote(v)
+				}
+				fmt.Fprintf(&out, ", %s: []string{%s}", list.field, strings.Join(quoted, ", "))
+			}
+			for _, flag := range []struct {
+				field string
+				on    bool
+			}{{"Middleware", rec.Middleware}, {"Migrations", mp.migrates}, {"Ready", rec.Ready}} {
+				if flag.on {
+					fmt.Fprintf(&out, ", %s: true", flag.field)
+				}
+			}
+			if mp.migrates && rec.MigrationsHash != "" {
+				// the boot computes the same over what the package hands to
+				// m.Migrations, and refuses a difference
+				fmt.Fprintf(&out, ", MigrationsHash: %s", strconv.Quote(rec.MigrationsHash))
+			}
+			out.WriteString("},\n")
+		}
+		out.WriteString("\t)\n")
+	}
+	out.WriteString(tenants.mounting(qualifier))
+	out.WriteString(permissions.mounting(qualifier))
+	out.WriteString(guardedRoutes(qualifier, sorted))
 	for _, r := range sorted {
 		handle := "Handle"
 		if r.crossSite {
 			handle = "HandleCrossSite"
 		}
-		fmt.Fprintf(&out, "\t%s.%s(%q, %s)\n", qualifier, handle, r.pattern, r.handler.Name())
+		handler := ""
+		if r.ts != nil {
+			handler = r.ts.handler(qualifier)
+		} else {
+			handler = r.handler.Name()
+		}
+		fmt.Fprintf(&out, "\t%s.%s(%q, %s)\n", qualifier, handle, r.pattern, r.limit.wrap(qualifier, r.permit.wrap(qualifier, handler)))
 	}
 	if mw.present {
 		matcher := "nil"
@@ -1053,6 +1259,81 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 	out.WriteString(adapters)
 	out.WriteString("}\n")
 	writeIfChanged(filepath.Join(root, genGoFile), out.String())
+}
+
+// sessionNames are the names of borgo's whose use in api/ means the app has
+// sessions: it signs them, reads them or guards a route with them. Each is
+// useless without SESSION_SECRET, which is why the generated mounting tells
+// the boot (borgo.UsesSessions) and the boot refuses without the key.
+var sessionNames = map[string]bool{
+	"SetSession": true, "GetSession": true, "Authed": true, "Auth": true,
+	"Signup": true, "CheckSession": true, "SubjectAs": true,
+}
+
+// sessionModules set the session themselves, in their own code
+var sessionModules = map[string]string{
+	borgoPath + "/oidc":              "borgo/oidc",
+	borgoRepo + "/saml" + borgoMajor: "borgo/saml",
+	borgoRepo + "/ldap" + borgoMajor: "borgo/ldap",
+}
+
+// borgosOwn is whether a package is of borgo's module, or of one of the
+// modules of its own beside it: their paths end in the major,
+// borgo/saml/v2, so they are not under borgoPath
+func borgosOwn(path string) bool {
+	for _, module := range []string{borgoPath, borgoRepo + "/imagecodec" + borgoMajor, borgoRepo + "/saml" + borgoMajor, borgoRepo + "/ldap" + borgoMajor} {
+		if path == module || strings.HasPrefix(path, module+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionUse is the first place api/ uses a session, as "api/auth.go:12:
+// borgo.SetSession", or "" when it has none. Only what the type checker
+// resolved to borgo counts: an app's own SetSession, or the word in a
+// comment, is not a use, so an app with no sessions is never told it has
+// them. The first in file and line order, so that the generated file does
+// not change with the order the packages were loaded in.
+func sessionUse(root string, pkg *packages.Package) string {
+	type use struct {
+		file string
+		line int
+		what string
+	}
+	var first *use
+	for id, obj := range pkg.TypesInfo.Uses {
+		if obj == nil || obj.Pkg() == nil {
+			continue
+		}
+		var what string
+		switch path := obj.Pkg().Path(); {
+		case path == borgoPath && sessionNames[obj.Name()] && obj.Parent() == obj.Pkg().Scope():
+			what = "borgo." + obj.Name()
+		case sessionModules[path] != "":
+			what = sessionModules[path]
+		default:
+			continue
+		}
+		pos := pkg.Fset.Position(id.Pos())
+		if filepath.Base(pos.Filename) == "borgo.gen.go" {
+			continue
+		}
+		u := &use{file: pos.Filename, line: pos.Line, what: what}
+		if first == nil || u.file < first.file || u.file == first.file && (u.line < first.line || u.line == first.line && u.what < first.what) {
+			first = u
+		}
+	}
+	if first == nil {
+		return ""
+	}
+	name := first.file
+	if abs, err := filepath.Abs(root); err == nil {
+		if rel, err := filepath.Rel(abs, first.file); err == nil {
+			name = rel
+		}
+	}
+	return fmt.Sprintf("%s:%d: %s", filepath.ToSlash(name), first.line, first.what)
 }
 
 // borgoAlias returns the name the generated mounting must import borgo under,
@@ -1073,7 +1354,10 @@ func borgoAlias(scope *types.Scope) string {
 }
 
 func writeIfChanged(path, content string) {
-	if current, err := os.ReadFile(path); err == nil && string(current) == content {
+	// the same lines with CRLF are the same file: a checkout on windows turns
+	// LF into CRLF where core.autocrlf is on, and a run that wrote every such
+	// file again left git listing each as modified with no line changed
+	if current, err := os.ReadFile(path); err == nil && (string(current) == content || strings.ReplaceAll(string(current), "\r\n", "\n") == content) {
 		// still mark the output as regenerated: mtime freshness (borgo doctor)
 		// must clear after a run even when the content is already right
 		now := time.Now()
@@ -1136,7 +1420,7 @@ func collectRoutes(pkg *packages.Package) []route {
 			if fn == nil && decl == nil && signup == nil {
 				// the route is mounted and serves; only the body behind it is
 				// out of reach. Left silent it just came out "response: unknown"
-				warn("%s: borgo.Handle with a handler expression that is not a function, a closure or a conversion of one; the route is registered but its request and response types stay unknown", pos)
+				warn("%s: borgo.Handle with a handler expression that is not a function, a closure or a conversion of one; the route is registered but its request and response types stay unknown. Nothing to do where nobody reads them; for the types, write //borgo:route %s on the handler's own func in place of this call - a borgo.Limit is limit=N/duration after the path, as in limit=5/10m, and a check of the app's own is called at the top of the func, which returns where it refuses", pos, directiveFor(constant.StringVal(tv.Value), name == "HandleCrossSite"))
 			}
 			routes = append(routes, route{
 				pattern: constant.StringVal(tv.Value),
@@ -1153,6 +1437,18 @@ func collectRoutes(pkg *packages.Package) []route {
 		})
 	}
 	return routes
+}
+
+// directiveFor is the directive that would mount a pattern, as far as a
+// directive can: it takes a method and a path
+func directiveFor(pattern string, crossSite bool) string {
+	if !patternRe.MatchString(pattern) {
+		pattern = "METHOD /path"
+	}
+	if crossSite {
+		pattern += " cross-site"
+	}
+	return pattern
 }
 
 func constString(pkg *packages.Package, expr ast.Expr) (string, bool) {
@@ -1188,12 +1484,17 @@ func collectPushes(pkgs []*packages.Package, gen *tsGen) ([]string, map[string]s
 					return true
 				}
 				name, sel := borgoFunc(pkg.TypesInfo, call)
-				if (name != "Push" && name != "PushEach") || len(call.Args) != 3 {
+				args := call.Args
+				// the forms that take a context say the same after it
+				if inTenant := strings.TrimSuffix(name, "In"); inTenant != name && len(args) == 4 {
+					name, args = inTenant, args[1:]
+				}
+				if (name != "Push" && name != "PushEach") || len(args) != 3 {
 					return true
 				}
 				pos := pkg.Fset.Position(call.Pos())
-				topics, computed := pushTopics(pkg, name, call.Args[0])
-				event, eventOK := constString(pkg, call.Args[1])
+				topics, computed := pushTopics(pkg, name, args[0])
+				event, eventOK := constString(pkg, args[1])
 				// a //borgo:topic directive names the shape of a computed
 				// topic, so the generator can key the map by it and keep
 				// owning the payload type - the alternative, a key written
@@ -2085,6 +2386,17 @@ func (l *helperLoader) load(path, from string) *helperPkg {
 	return hp
 }
 
+// loaded are the packages read so far
+func (l *helperLoader) loaded() []*packages.Package {
+	var out []*packages.Package
+	for _, hp := range l.cache {
+		if hp != nil {
+			out = append(out, hp.pkg)
+		}
+	}
+	return out
+}
+
 // encodedType returns the type written by a json.NewEncoder(w).Encode(v)
 // chain aimed at an http.ResponseWriter, or nil. Only the inline chain is
 // recognized: once the encoder lives in a variable or targets another writer,
@@ -2148,12 +2460,11 @@ func takesHTTP(fn *types.Func) bool {
 	return false
 }
 
-// bridgeTypes unions the response type (borgo.JSON[T] and borgo.WriteJSON
-// calls) and the request type (borgo.Bind[T] calls) reachable from the
+// bridgeTypes unions the response type (borgo.JSON[T] calls) and the request type (borgo.Bind[T] calls) reachable from the
 // handler. Helper calls are followed: freely within the same package, and
 // into other packages of the same module when the helper is a package-level
 // function taking a writer or request, capped at maxCrossPkgDepth hops.
-func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader, flow *statusWalker) (response, request string) {
+func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader, flow *statusWalker, said *notes, forms *routeForms) (response, request string) {
 	var resp, refused, req union
 	// a body whose status is known to be an error only by the constant a
 	// helper was handed, or by a WriteHeader before it, is a refusal, which
@@ -2190,19 +2501,19 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 						refuseJSONFile(inst.TypeArgs.At(0), pkg.Fset.Position(call.Pos()), "borgo."+name)
 					}
 					if name != "JSON" {
+						forms.add(inst.TypeArgs.At(0), name, pkg.Fset.Position(call.Pos()))
 						// Bind declares its own value and decodes into &v, so
 						// the decoder holds the address of everything in it
 						req.add(g.tsType(inst.TypeArgs.At(0), inbound()))
 					} else if len(call.Args) != 3 || !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
 						// JSON hands the value to encoding/json through an any,
-						// so what reaches the wire is the unaddressable shape
-						answer(call).add(g.tsType(inst.TypeArgs.At(0), site{}))
-					}
-				}
-			case "WriteJSON":
-				if len(call.Args) == 3 && !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
-					if tv := pkg.TypesInfo.Types[call.Args[2]]; tv.Type != nil {
-						answer(call).add(g.tsType(types.Default(tv.Type), site{}))
+						// so what reaches the wire is the unaddressable shape.
+						// borgo.JSON(w, 200, any(v)) is v's, not any's
+						t, dynamic := jsonType(pkg.TypesInfo, call)
+						if dynamic {
+							said.add(pkg.Fset, call.Pos(), "borgo.JSON is handed a value whose static type is an interface: what it writes is decided at run time, so this answer is typed unknown")
+						}
+						answer(call).add(g.tsType(t, site{}))
 					}
 				}
 			case "":
@@ -2210,19 +2521,32 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 					answer(call).add(g.tsType(t, site{}))
 					return true
 				}
+				if t := flow.encoded[call]; t != nil {
+					// enc := json.NewEncoder(w); enc.Encode(v)
+					if isDynamic(t) {
+						said.add(pkg.Fset, call.Pos(), "an encoder on the response writer is handed a value whose static type is an interface: what it writes is decided at run time, so this answer is typed unknown")
+					}
+					answer(call).add(g.tsType(t, site{}))
+					return true
+				}
 				fn := calledFunc(pkg.TypesInfo, call)
+				if why := unfollowed(pkg, loader, d.Body, call, fn); why != "" {
+					said.add(pkg.Fset, call.Pos(), why)
+					return true
+				}
 				if fn == nil {
 					return true
 				}
+				forms.called(pkg.TypesInfo, call)
 				if fn.Pkg() == pkg.Types {
 					walk(pkg, decls, decls[fn], depth)
 					return true
 				}
-				if fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) || !takesHTTP(fn) {
+				if fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) {
 					return true
 				}
-				if sig, ok := fn.Type().(*types.Signature); !ok || sig.Recv() != nil {
-					// methods cannot be matched by name across loads
+				if !takesHTTP(fn) && !handsHTTP(pkg.TypesInfo, call) {
+					// db.Find, a log helper: nothing to answer with
 					return true
 				}
 				if depth >= maxCrossPkgDepth {
@@ -2232,11 +2556,13 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 						capped[fn] = true
 						warn("%s: %s.%s is more than %d package hops from the handler, so it was not followed; a borgo.JSON or borgo.Bind inside it is missing from this route's types",
 							pkg.Fset.Position(call.Pos()), fn.Pkg().Name(), fn.Name(), maxCrossPkgDepth)
+						said.add(pkg.Fset, call.Pos(), fn.Pkg().Name()+"."+fn.Name()+" is more than "+itoa(maxCrossPkgDepth)+" package hops from the handler, so it was not followed: a borgo.JSON or borgo.Bind inside it is missing from this route's types")
 					}
 					return true
 				}
 				if hp := loader.load(fn.Pkg().Path(), pkg.Fset.Position(call.Pos()).String()+": "); hp != nil {
-					walk(hp.pkg, hp.decls, hp.byName[fn.Name()], depth+1)
+					// a function by its name, a method by its receiver's and its own
+					walk(hp.pkg, hp.decls, hp.declOf(fn), depth+1)
 				}
 			}
 			return true
@@ -2474,6 +2800,21 @@ func (g *tsGen) tsType(t types.Type, s site) tsRef {
 			// the global one by name: an app type called Blob would otherwise
 			// take its place for every file field (found by hunt 3)
 			return tsRef{ts: "globalThis.Blob"}
+		}
+		// borgo.Page[T] writes itself: items always an array, next left out
+		// of the last page (page.go). Its elements sit in a slice, so they
+		// are addressable. And a Cursor is the string it travels as
+		if obj.Pkg() != nil && obj.Pkg().Path() == borgoPath {
+			switch {
+			case obj.Name() == "Page" && t.TypeArgs().Len() == 1:
+				elem := g.tsType(t.TypeArgs().At(0), s.at(true)).String()
+				if s.w == in {
+					return tsRef{ts: "{ items?: Array<" + elem + "> | null; next?: string | null }"}
+				}
+				return tsRef{ts: "{ items: Array<" + elem + ">; next?: string }"}
+			case obj.Name() == "Cursor":
+				return tsRef{ts: "string"}
+			}
 		}
 		// time.Time and json.Number cross the same way in both directions, so
 		// neither of these two needs to know which one it is on

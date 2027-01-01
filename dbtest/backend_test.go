@@ -26,9 +26,9 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // backend is one database the tests run on
@@ -119,6 +119,9 @@ var postgresBackend = backend{
 		if err != nil {
 			t.Fatal(err)
 		}
+		// the server is shared and has a hundred connections: a test takes
+		// twenty of them at most
+		pool.SetMaxOpenConns(20)
 		t.Cleanup(func() {
 			pool.Close()
 			if again, err := sql.Open("pgx", raw); err == nil {

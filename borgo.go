@@ -29,15 +29,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/stopping"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/stopping"
 )
 
 // Version is the version of the borgo module, the same number as the npm
 // packages and the git tag of the release. The release PR sets it: the
 // marker below names the line to release-please-config.json's extra-files.
 // TestVersionMatchesManifest fails the build when this disagrees with
-// .release-please-manifest.json.
-const Version = "1.7.0" // x-release-please-version
+// .release-please-manifest.json - but for a new major, which the tree carries
+// before its release: Go takes no path ending in /v2 at a version that is not
+// v2, so the two change together.
+const Version = "2.0.0" // x-release-please-version
 
 var (
 	// init() registers on one goroutine, but an app may register lazily
@@ -45,8 +47,11 @@ var (
 	routes   = map[string]http.HandlerFunc{}
 	// latched when the mux is built, after the last refusal: a run that
 	// would not start leaves Handle working
-	served    bool
-	patternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`)
+	served bool
+	// the latch was set by the boot's check and no run has mounted yet:
+	// whose it is to undo (owners.go)
+	bootLatched bool
+	patternRe   = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`)
 	// the mux is the authority on pattern syntax and conflicts: registering
 	// eagerly moves the panic from Serve to the offending Handle call
 	patternCheck = http.NewServeMux()
@@ -56,11 +61,16 @@ var (
 // e.g. "GET /api/tasks" or "GET /api/tasks/{id}".
 func Handle(pattern string, h http.HandlerFunc) {
 	_, file, line, _ := runtime.Caller(1)
-	register("borgo.Handle", pattern, h, false, file, line)
+	register("borgo.Handle", pattern, h, false, file, line, "")
 }
 
 // register is Handle and HandleCrossSite, named by who called
-func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file string, line int) {
+//
+// The owner is written in the same hold of the lock that takes the route
+// and reads the latch: a route is never in the registry with nobody to
+// answer for it, whatever runs beside this call. mount is the prefix of the
+// package it was registered through, "" for a route of the app's.
+func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file string, line int, mount string) {
 	if !patternRe.MatchString(pattern) {
 		panic(by + `: pattern must be "METHOD /path", e.g. "GET /api/tasks" or "GET /api/tasks/{id}"; got "` + pattern + `"`)
 	}
@@ -73,7 +83,7 @@ func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file str
 		panic(by + `: pattern "` + pattern + `" registered after borgo.Serve: the route table is already mounted, so this route would never be served; register in init() or before calling Serve`)
 	}
 	if _, dup := routes[pattern]; dup {
-		panic(by + `: pattern "` + pattern + `" registered twice; each route file must use a unique method + path`)
+		panic(by + `: pattern "` + pattern + `" registered twice; each route file must use a unique method + path` + routeOwner(pattern))
 	}
 	validatePattern(by, pattern, file, line)
 	if fromAnySite {
@@ -82,6 +92,11 @@ func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file str
 		h = func(w http.ResponseWriter, r *http.Request) { inner(w, withholdSession(r)) }
 	}
 	routes[pattern] = h
+	kind := "route"
+	if fromAnySite {
+		kind = "cross-site route"
+	}
+	recordOwner(kind, pattern, mount)
 }
 
 func validatePattern(by, pattern, file string, line int) {
@@ -95,17 +110,6 @@ func validatePattern(by, pattern, file string, line int) {
 		}
 	}()
 	patternCheck.Handle(pattern, http.NotFoundHandler())
-}
-
-// WriteJSON writes v as a JSON response with the given status code.
-//
-// Deprecated: use JSON, which is the same call with the response's type
-// visible to borgogen: borgo.JSON(w, status, v) writes exactly what this
-// does, and a v of interface type infers what this took. For a refusal that
-// must stay out of a route's type, use Error. WriteJSON keeps working, and
-// borgogen keeps reading it, until 2.0.
-func WriteJSON(w http.ResponseWriter, status int, v any) {
-	writeJSON(w, status, v)
 }
 
 // the buffers writeJSON encodes into. A response's bytes are copied by
@@ -193,6 +197,14 @@ var errContentType = errors.New("Content-Type must be application/json")
 // BindMax is Bind with an explicit body size limit in bytes; limit <= 0
 // disables the cap.
 func BindMax[T any](r *http.Request, limit int64) (T, error) {
+	if err := refuseTagged(reflect.TypeFor[T](), "borgo.Bind"); err != nil {
+		var none T
+		return none, err
+	}
+	return decodeBody[T](r, limit)
+}
+
+func decodeBody[T any](r *http.Request, limit int64) (T, error) {
 	var v T
 	// required, not merely checked when present: a cross-site fetch can send
 	// a body with no Content-Type and no preflight (a Blob with an empty type
@@ -274,7 +286,19 @@ func Middleware(h http.Handler) http.Handler {
 // 500 too; once bytes are committed the panic is only logged.
 func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rw := &recoverWriter{ResponseWriter: w}
+		// a copy, where the app decides permissions: what the mux writes on it
+		// is given back, as guardRequests does, or the front counts every
+		// request of such an app under /api/*
+		outer := r
+		r, asked := watchPermissions(r)
+		defer func() { outer.Pattern = r.Pattern }()
+		rw := &recoverWriter{ResponseWriter: w, req: r, asked: asked}
+		// watched for one question: was it read before the connection is taken
+		if hasBody(r) {
+			rw.body = r.Body
+			r.Body = (*watchedBody)(rw)
+			defer func() { r.Body = rw.body }()
+		}
 		defer func() {
 			// the write paths commit from Write, WriteHeader and Flush; a
 			// handler that staged a cookie and returned without writing
@@ -283,6 +307,11 @@ func recoverMiddleware(next http.Handler) http.Handler {
 			v := recover()
 			if v == nil {
 				return
+			}
+			if rw.taken != nil {
+				// no response is left to answer on, and net/http closes
+				// nothing it handed over; after the line below is written
+				defer rw.taken.Close()
 			}
 			if v == http.ErrAbortHandler {
 				panic(v) // net/http's own signal to drop the response
@@ -297,10 +326,33 @@ func recoverMiddleware(next http.Handler) http.Handler {
 				// would hand out a login the request never completed
 				dropAbandonedHeaders(rw.Header())
 				writeJSON(rw, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			} else {
+				// part of a response went out and the rest never will: the
+				// client must not read that part as the whole
+				cutResponse(w, errPanicked)
 			}
 		}()
 		next.ServeHTTP(rw, r)
 	})
+}
+
+var errPanicked = errors.New("borgo: the handler panicked after part of the response")
+
+// cutResponse marks a response as cut where a writer underneath can: the
+// deadline writer of the public port (front_deadlines.go cut)
+func cutResponse(w http.ResponseWriter, err error) {
+	// a bound: an Unwrap that returns its own writer would walk for ever
+	for depth := 0; w != nil && depth < 32; depth++ {
+		if c, ok := w.(interface{ cut(error) }); ok {
+			c.cut(err)
+			return
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = u.Unwrap()
+	}
 }
 
 // connectionHeaders survive a response being replaced by the recovery's 500:
@@ -334,14 +386,23 @@ func dropAbandonedHeaders(h http.Header) {
 // Flush and Unwrap so streaming handlers and http.ResponseController reach
 // the real writer.
 //
-// Hijack is not a method here or on gzipResponseWriter, so `w.(http.Hijacker)`
-// fails in a borgo handler; ResponseController.Hijack still succeeds through
-// Unwrap, on a connection that may already hold staged headers or a gzip
-// stream. Supporting in-process upgrades means a Hijack that refuses once
-// bytes are buffered or committed, not a blind forward.
+// Hijack is a method here and on every other writer of borgo's, so
+// `w.(http.Hijacker)` and ResponseController.Hijack reach the same guard: one
+// that refuses once bytes are buffered or committed, not a blind forward
+// (hijack.go).
 type recoverWriter struct {
 	http.ResponseWriter
 	wrote bool
+	// the connection, once a handler took it: hijack.go
+	taken net.Conn
+	// the request, for the server whose shutdown ends what a handler took
+	req *http.Request
+	// the request's body when it has one, and whether it was read to its end
+	body      io.ReadCloser
+	bodyEnded bool
+	// set once the app's permission check was asked for this request; nil in
+	// an app that has none (permissions.go)
+	asked *permissionMark
 }
 
 // commit runs the Set-Cookie/Cache-Control guard as the headers reach the
@@ -354,6 +415,9 @@ func (w *recoverWriter) commit() {
 		return
 	}
 	privateIfCookies(w.Header())
+	if w.taken == nil {
+		w.asked.settle(w.req, w.Header())
+	}
 }
 
 func (w *recoverWriter) WriteHeader(status int) {
@@ -380,6 +444,9 @@ func (w *recoverWriter) Flush() { w.FlushError() }
 
 // FlushError is what http.ResponseController asks for: whether it went out
 func (w *recoverWriter) FlushError() error {
+	if w.taken != nil {
+		return http.ErrHijacked
+	}
 	w.commit()
 	w.wrote = true
 	return http.NewResponseController(w.ResponseWriter).Flush()
@@ -502,6 +569,7 @@ func newServer(port string, handler http.Handler) (*http.Server, error) {
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
+		ConnContext:       keepPublicConn,
 	}, nil
 }
 
@@ -552,6 +620,19 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err := CheckEnv(); err != nil {
 		return err
 	}
+	// what was registered, and by whom: a route a dependency slipped in, or
+	// a package that registers more than the build read, stops the boot
+	// The registries are closed before they are judged, so that nothing is
+	// registered between the check and the mount; a run that stops before it
+	// mounts opens them again
+	if err := latchedBootCheck(); err != nil {
+		return err
+	}
+	defer releaseBootLatch()
+	// what the dependencies the app allowed did register: nothing else says it
+	for _, line := range allowedLines() {
+		log.Print(line)
+	}
 	srv, err := newServer(port, nil)
 	if err != nil {
 		return err
@@ -601,14 +682,34 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if srv.Addr, err = apiOnlyAddr(port); err != nil {
 		return err
 	}
+	if on, _ := strconv.ParseBool(os.Getenv("BORGO_API_LOOPBACK")); on && strings.HasPrefix(srv.Addr, "127.0.0.1:") {
+		exportAnswers.Store(true)
+		defer exportAnswers.Store(false)
+	}
 	// borgo export's api, on loopback for its loaders alone: the language
 	// rules of a localePrefix "never" app, which no front is here to read
 	if v := os.Getenv("BORGO_EXPORT_I18N"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") {
 		exportLanguageRules.Store(parseLanguageRules([]byte(v)))
 	}
+	// and the render service of that export, for the routes written in
+	// TypeScript that its loaders call
+	if v := os.Getenv("BORGO_EXPORT_RENDER"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") && hasTypeScript() {
+		if err := exportTypeScript(v); err != nil {
+			return err
+		}
+		defer typeScript.Store(nil)
+	}
 	// bound here, not in ListenAndServe: a port in use is a refusal like the
 	// others, with the registry untouched and no banner printed
-	ln, err := net.Listen("tcp", srv.Addr)
+	// https on this port, when the operator set the pair: not for the api of
+	// an export, which is its own loaders' and on loopback
+	var cert *frontTLS
+	if !strings.HasPrefix(srv.Addr, "127.0.0.1:") || os.Getenv("BORGO_API_LOOPBACK") == "" {
+		if cert, err = tlsFromEnv(); err != nil {
+			return err
+		}
+	}
+	ln, err := listenPublic(srv.Addr)
 	if err != nil {
 		return err
 	}
@@ -620,6 +721,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 			undoRefusedRun(latched, ln)
 		}
 	}()
+	defer serveTLSOn(srv, cert)()
 	// the same public port protections the front applies, minus the one that
 	// would break this shape. An api alone is still on a public port, and
 	// what guarded it through 0.22 was the bun front server that is no
@@ -677,7 +779,9 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err := applyLogFormat(); err != nil {
 		return err
 	}
-	country, err := countryFromEnv(processTrust())
+	// with TLS here and no proxy named, the port believes nobody
+	believed := publicTrust(processTrust(), cert)
+	country, err := countryFromEnv(believed)
 	if err != nil {
 		return err
 	}
@@ -692,7 +796,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 	defer stopTracing()
-	watch := observation{trusted: processTrust(), accessLog: accessLog, country: country, timing: timing}
+	watch := observation{trusted: believed, accessLog: accessLog, country: country, timing: timing}
 	if accessLog {
 		watch.names = newPathNames(patterns, nil)
 	}
@@ -712,7 +816,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	defer stopWatchingParent()
 
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ln) }()
+	go func() { errCh <- servePublic(srv, ln, cert) }()
 	select {
 	case err := <-errCh:
 		onShutdown()
@@ -779,7 +883,15 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 	// every process of the render service, the first of which is renderer
-	all, err := renderURLs(os.Getenv("BORGO_RENDER_URL"))
+	all := []*url.URL{renderer}
+	if named := os.Getenv("BORGO_RENDER_URL"); named != "" {
+		if all, err = renderURLs(named); err != nil {
+			return err
+		}
+	}
+	// the directory the two halves are joined by, when one is named: the
+	// internal listener is a socket in it, and no loopback port is opened
+	link, err := linkFromEnv()
 	if err != nil {
 		return err
 	}
@@ -807,6 +919,13 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 	publicTimeouts(public)
+	// https and HTTP/2 on the public port, when the operator set the pair
+	cert, err := tlsFromEnv()
+	if err != nil {
+		return err
+	}
+	// with TLS here and no proxy named, the public port believes nobody
+	trusted = publicTrust(trusted, cert)
 	internal, err := newServer(apiPort, nil)
 	if err != nil {
 		return err
@@ -814,14 +933,24 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	// loopback only, by address and not by convention: the old topology
 	// bound the api on every interface and called it internal
 	internal.Addr = "127.0.0.1:" + apiPort
-	publicLn, err := net.Listen("tcp", public.Addr)
+	publicLn, err := listenPublic(public.Addr)
 	if err != nil {
 		return err
 	}
-	internalLn, err := net.Listen("tcp", internal.Addr)
+	var internalLn net.Listener
+	if link != nil {
+		internalLn, err = link.listen(linkAPISocket)
+	} else {
+		internalLn, err = net.Listen("tcp", internal.Addr)
+	}
 	if err != nil {
 		publicLn.Close()
 		return err
+	}
+	if link != nil {
+		// the key is the operator's here, the same in two containers: named
+		// by what a mismatch can be read off, never by itself
+		log.Printf("borgo: the halves are joined by %s (BORGO_LINK_DIR): the api answers the render service on %s, and the key of the link has the fingerprint %s - the render service prints the same one", link.dir, link.socket(linkAPISocket), keyFingerprint(key))
 	}
 
 	mux, patterns, latched := mountRoutes()
@@ -831,7 +960,8 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 			undoRefusedRun(latched, publicLn, internalLn)
 		}
 	}()
-	api := Middleware(mux)
+	defer serveTLSOn(public, cert)()
+	api := Middleware(countBridgeSkew(bridge, mux))
 	// read after mountRoutes latched the registry: nothing can register now
 	app := registeredMiddleware()
 	dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV"))
@@ -839,6 +969,9 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	// redirects.ts's hosts and trailing slash, from the first request on
 	site, err := siteFromBuild(siteFile)
 	if err != nil {
+		return err
+	}
+	if err := tenantsAtBoot(site.rules.sites); err != nil {
 		return err
 	}
 	// a cdn in front: read in dev too, so a refusal is the same in both;
@@ -873,16 +1006,20 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	assets.crossOrigin = assetOrigin != ""
 	// /_image, when images.ts turns it on: refused here, before a port is
 	// served, when a format it lists has no encoder in this binary
-	images, err := newRuntimeImages(imagesFile, assets.serves, cdn, imageCacheDirFromEnv())
+	builds := &frontBuilds{api: api, key: key, timeout: renderTimeout, purges: purges}
+	images, err := newRuntimeImages(imagesFile, builds.publicFile, cdn, imageCacheDirFromEnv())
 	if err != nil {
 		return err
 	}
-	var imagesHandler http.Handler
 	if images != nil {
-		imagesHandler = images
-		liveImages.Store(images)
-		defer liveImages.Store(nil)
+		if images.remote != nil {
+			// a pattern of images.ts that names this machine is honoured
+			// under borgo dev and nowhere else
+			images.remote.setDev(dev)
+			images.remote.announce()
+		}
 	}
+	defer liveImages.Store(nil)
 	var purging *purging
 	if !dev {
 		purging = startPurges(purges)
@@ -899,8 +1036,10 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if !dev {
 		pages = newIsr(nil, isrPersistFromEnv(outputs), func(line string) { log.Print("borgo: " + line) })
 	}
-	setFrontIsr(pages)
 	defer setFrontIsr(nil)
+	defer frontPolicies.Store(nil)
+	defer frontBridge.Store(nil)
+	defer typeScript.Store(nil)
 	metricsOn, err := metricsEnabled()
 	if err != nil {
 		return err
@@ -929,6 +1068,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	var counters *metrics
 	if metricsOn {
 		counters = newMetrics(startTime)
+		counters.proto = cert != nil
 	}
 	// on only with the counters on, which vitalsEnabled holds it to
 	renderDownExit, err := envRenderDownExit()
@@ -956,14 +1096,13 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		devCh = newDevChannel()
 		pokes = devCh.pokes()
 	}
-	public.Handler = newFrontHandler(api, frontOptions{
+	builds.opts = frontOptions{
 		csrf:           csrf,
 		security:       security,
 		maxBody:        maxBody,
 		renderDownExit: renderDownExit,
+		servesTLS:      cert != nil,
 		trusted:        trusted,
-		assets:         assets,
-		isr:            pages,
 		metrics:        counters,
 		access:         accessLog,
 		apiPatterns:    patterns,
@@ -976,16 +1115,24 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		assetOrigin:    assetOrigin,
 		ownCSP:         security != nil && security.ownCSP,
 		mirrors:        mirrors,
-		site:           site,
 		timing:         timing,
-		images:         imagesHandler,
 		vitals:         vitals,
-		renderOthers:   all[1:],
-	}, renderer, key, renderTimeout)
+	}
+	// the build of this boot, and the way in for the ones after it (reload.go)
+	first := &servedBuild{id: outputs.build, boot: os.Getenv("BORGO_RENDER_BOOT"), site: site, assets: assets, pages: pages, images: images}
+	builds.make(first, all)
+	builds.serve(first)
+	public.Handler = builds
 	internal.Handler = internalHandler(key, app, api, pokes)
+	if !dev && link == nil {
+		internal.Handler = builds.orders(internal.Handler)
+	}
+	defer drainingBuild.Store(nil)
+	defer servingBuild.Store(nil)
 	defer armStreamShutdown(public)()
 	defer armStreamShutdown(internal)()
-	printFrontStartup(patterns, public.Addr, internal.Addr, renderer, len(all))
+	renderShown, apiShown := bannerCables(link, internal.Addr, renderer)
+	printFrontStartup(patterns, public.Addr, apiShown, renderShown, len(all))
 	defer servingEnded()
 	if err := startCrons(); err != nil {
 		return err
@@ -996,7 +1143,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	defer stopWatchingParent()
 
 	errCh := make(chan error, 2)
-	go func() { errCh <- public.Serve(publicLn) }()
+	go func() { errCh <- servePublic(public, publicLn, cert) }()
 	go func() { errCh <- internal.Serve(internalLn) }()
 	both := func() {
 		// the purges of the last requests go out under the same grace
@@ -1047,7 +1194,9 @@ func mountRoutes() (mux *http.ServeMux, patterns []string, latched bool) {
 		patterns = append(patterns, pattern)
 	}
 	_, healthzTaken := routes["GET /healthz"]
-	latched = !served
+	// closed by the boot's check and mounted by nobody yet: this run's too
+	latched = !served || bootLatched
+	bootLatched = false
 	mountCrossSite(mux)
 	served = true
 	routesMu.Unlock()
@@ -1108,6 +1257,12 @@ func watchParent(pid int) (<-chan struct{}, func()) {
 // internal/stopping, a jobs.Queue among them, all at once and under the one
 // grace: the work a request left behind is given what the request was given
 func shutdownAll(grace time.Duration, servers ...*http.Server) {
+	// a socket the service manager handed over is left first: this process's
+	// copy is closed, what was accepted is served for a moment more, and
+	// what arrives from here on waits in the socket for the next process
+	if h := handed.Load(); h != nil {
+		leaveHanded(h)
+	}
 	var wg sync.WaitGroup
 	for _, srv := range servers {
 		wg.Go(func() { shutdown(srv, grace) })
@@ -1171,6 +1326,15 @@ func CheckEnv() error {
 	if _, err := sessionSecure(); err != nil {
 		return err
 	}
+	if err := tlsEnvRefusal(); err != nil {
+		return err
+	}
+	if err := linkEnvRefusal(); err != nil {
+		return err
+	}
+	if err := inheritEnvRefusal(); err != nil {
+		return err
+	}
 	if _, err := listenAddr("0"); err != nil {
 		return err
 	}
@@ -1181,6 +1345,12 @@ func CheckEnv() error {
 		return err
 	}
 	if _, err := loginAttemptCount(); err != nil {
+		return err
+	}
+	if _, err := permissionEnv(); err != nil {
+		return err
+	}
+	if err := attributesRefusal(); err != nil {
 		return err
 	}
 	if _, err := connCapFromEnv(wsSockets.name, defaultMaxSockets); err != nil {
@@ -1198,7 +1368,13 @@ func CheckEnv() error {
 	if _, err := connCapFromEnv("BORGO_WS_HANDSHAKES_PER_SESSION", defaultWsHandshakesPerSession); err != nil {
 		return err
 	}
+	if _, err := connCapFromEnv(hijackedConns.name, defaultMaxHijacked); err != nil {
+		return err
+	}
 	if _, err := connCapFromEnv(sseStreams.name, defaultMaxStreams); err != nil {
+		return err
+	}
+	if err := keepEnvRefusal(); err != nil {
 		return err
 	}
 	if err := retiredPushEnv(); err != nil {
@@ -1234,10 +1410,16 @@ func CheckEnv() error {
 	secret := os.Getenv("SESSION_SECRET")
 	switch {
 	case secret == "":
-		// said at the first session USE instead (sessionSecret): an app
-		// with no sessions was warned at every boot about routes it does
-		// not have. the short-key case below stays a boot refusal - a weak
-		// key is a mistake, not an omission
+		// an app with no sessions is not told of routes it does not have.
+		// One that has them - borgogen saw the use in api/, or the app said
+		// so with UsesSessions - is refused here in production since 2.0,
+		// and warned under borgo dev. Anything neither saw still learns at
+		// the first session use (sessionSecret). the short-key case below
+		// is a boot refusal for everybody - a weak key is a mistake, not an
+		// omission
+		if err := sessionsWithoutSecret(); err != nil {
+			return err
+		}
 	case len(secret) < sessionSecretMinLen:
 		return fmt.Errorf(
 			"borgo: SESSION_SECRET is %d bytes; it must be at least %d (openssl rand -base64 48). "+
@@ -1302,14 +1484,36 @@ func trustNotice(dev bool) string {
 	if dev || !trustUnset() {
 		return ""
 	}
+	said := ""
+	if tenants.Load() != nil {
+		said = ". This app has tenants: the names a stranger invents are then counted against every visitor, and a new tenant's first request waits behind them"
+	}
 	return "BORGO_TRUSTED_PROXIES is unset: X-Forwarded-For is believed from loopback alone, no longer from the private ranges (1.5.0). " +
-		"Behind a proxy in another container or on another host, name it - an address, a cidr, or \"private\" for the old rule - or every visitor is counted as the proxy"
+		"Behind a proxy in another container or on another host, name it - an address, a cidr, or \"private\" for the old rule - or every visitor is counted as the proxy" + said
+}
+
+// bannerCables is what the banner says of the two inner ends: an address
+// where one listens, and the socket file where the halves are joined by
+// BORGO_LINK_DIR or the render service is named by unix: - there the api's
+// server still carries 127.0.0.1:$API_PORT as its Addr and the render
+// service a name that never resolves, and neither is what listens
+func bannerCables(link *frontLink, internalAddr string, renderer *url.URL) (render, api string) {
+	// Redacted: a password written in BORGO_RENDER_URL is not the banner's
+	// to print, nor the log's that keeps it
+	render, api = renderer.Redacted(), internalAddr
+	if socket := linkSocketOf(renderer.Host); socket != "" {
+		render = socket + " (a socket, no port)"
+	}
+	if link != nil {
+		api = link.socket(linkAPISocket) + " (a socket, no port)"
+	}
+	return render, api
 }
 
 // printFrontStartup is printStartup for front mode: the public port first,
 // then where the two halves meet, so an operator reading the banner sees
 // which address is theirs and which is the cable.
-func printFrontStartup(patterns []string, publicAddr, internalAddr string, renderer *url.URL, processes int) {
+func printFrontStartup(patterns []string, publicAddr, internalAddr, renderer string, processes int) {
 	more := ""
 	if processes > 1 {
 		more = fmt.Sprintf(" and %d more", processes-1)
@@ -1327,7 +1531,7 @@ func printFrontStartup(patterns []string, publicAddr, internalAddr string, rende
 		return
 	}
 	fmt.Printf("\n  %s%s%s borgo %s%s %s%s\n", terra, home, reset, dim, dot, publicAddr, reset)
-	fmt.Printf("  %srender %s %s%s\n", dim, dot, renderer.String()+more, reset)
+	fmt.Printf("  %srender %s %s%s\n", dim, dot, renderer+more, reset)
 	fmt.Printf("  %sapi    %s %s (internal)%s\n", dim, dot, internalAddr, reset)
 	for _, p := range patterns {
 		parts := strings.SplitN(p, " ", 2)
@@ -1361,7 +1565,7 @@ func apiOnlyAddr(port string) (string, error) {
 // the front; /ws is the relay's, behind the same guards, nil when there is
 // none.
 func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware, mux http.Handler, ws http.Handler) http.Handler {
-	var routed http.Handler = Middleware(mux)
+	var routed http.Handler = Middleware(countBridgeSkew(bridge, mux))
 	if ws != nil {
 		api := routed
 		routed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1378,6 +1582,9 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 	// both shapes - absent (found by the verifier of phase 7)
 	// the headers outside the slash refusal, as on the front: its 400 is an answer of this port too
 	return withFormCleanup(security.middleware(refuseSlashAlias(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuseNoTarget(w, r) {
+			return
+		}
 		if rules := exportLanguageRules.Load(); rules != nil {
 			r = withExportLanguage(r, rules)
 		}
@@ -1394,6 +1601,15 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 		default:
 			setKind(r, kindAPI)
 		}
+		if cleaned := path.Clean(r.URL.Path); cleaned != "/healthz" && cleaned != "/readyz" {
+			if serveTenantAsk(w, r, processTrust()) {
+				return
+			}
+			ok := false
+			if w, r, ok = serveTenant(w, r, processTrust()); !ok {
+				return
+			}
+		}
 		guarded.ServeHTTP(w, r)
 	}))))
 }
@@ -1405,13 +1621,20 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 func internalHandler(key string, app *appMiddleware, api http.Handler, pokes http.Handler) http.Handler {
 	// the dev channel's pokes are borgo's own, like the exports: behind the
 	// key, ahead of the app's middleware, and nothing in production
-	inner := withDevPokes(pokes, withSessionOnce(withExports(withholdFromCrossSite(withAppMiddleware(app, api)))))
+	inner := withDevPokes(pokes, withSessionOnce(withPermissions(withExports(withholdFromCrossSite(withAppMiddleware(app, api))))))
 	// behind the key the caller is the render service, on this machine: the
 	// id it passes on is the one the front gave the page's request
 	// and the trace it passes on is the page request's, with the hop to it as
 	// the parent of each call: a span of its own, and the call's time counted
 	// toward the render's Server-Timing
 	identified := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == purgedPath {
+			servePurged(w, r)
+			return
+		}
+		if purges.on.Load() {
+			w = &purgeStating{ResponseWriter: w}
+		}
 		started := time.Now()
 		// believed whatever address the request carries: requireInternalKey
 		// has put the visitor's in RemoteAddr by now, and the id and the
@@ -1420,11 +1643,14 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 		trace := startTrace(r, everyPeer, traceSampler())
 		r = r.WithContext(withTrace(r.Context(), trace, nil))
 		sw := &statusWriter{ResponseWriter: w}
-		inner.ServeHTTP(sw, r)
+		if _, asked, ok := statedTenant(sw, r); ok {
+			r = asked
+			watchFill(sw, r, inner)
+		}
 		took := time.Since(started)
 		countRenderCall(r, took)
 		if trace.sampled && activeExporter() != nil {
-			status := sw.status
+			status := int(sw.status)
 			if status == 0 {
 				status = http.StatusOK
 			}

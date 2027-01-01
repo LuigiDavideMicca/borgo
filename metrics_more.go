@@ -3,6 +3,7 @@ package borgo
 import (
 	"crypto/subtle"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/LuigiDavideMicca/borgo/internal/exposition"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/exposition"
 )
 
 // What the three series of metrics.go do not say: how close the process is
@@ -57,12 +58,33 @@ var appMetrics struct {
 	histograms []*Histogram
 }
 
+// lateCaller is the package whose code makes a metric after Serve, read
+// from the stack as every owner is. A variable, for the tests.
+var lateCaller = callerOwner
+
 // registerMetric keeps a metric under the names it writes, the first its own;
 // by is the function the app called
 func registerMetric(by, kind string, metric any, names ...string) {
 	name := names[0]
 	if !metricName.MatchString(name) || strings.HasPrefix(name, "borgo_") {
 		panic("borgo." + by + ": " + name + " is not a name for an app's " + kind + " (lower case, digits and underscores, not starting with borgo_)")
+	}
+	// whose a name in /metrics is is judged when Serve starts: one made
+	// later would be recorded and never judged. So it is judged here, in the
+	// hold of the lock that reads the latch: the app's own code makes a
+	// metric when it likes, as it did before packages (the first time a
+	// handler needs it), and anybody else's is refused, as a route is. A
+	// package the app allowed is not asked about: who is allowed was settled
+	// at Serve. A binary that does not say which module is the app's judges
+	// nobody at Serve, and nobody here.
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	if served {
+		if app := appModule(); app != "" {
+			if owner, _ := lateCaller(); owner != "main" && !within(owner, app) && !borgoOwn(owner) {
+				panic("borgo." + by + ": " + name + " made after borgo.Serve by the package " + owner + ", which is not of the app's module " + app + ": whose the names in /metrics are is settled when serving starts - make the " + kind + " in a package-level var, in init() or before the app calls Serve")
+			}
+		}
 	}
 	appMetrics.mu.Lock()
 	defer appMetrics.mu.Unlock()
@@ -77,6 +99,9 @@ func registerMetric(by, kind string, metric any, names ...string) {
 	for _, n := range names {
 		appMetrics.names[n] = true
 	}
+	// a name in /metrics is the app's to give: whose it is is held to the
+	// rule of routes at Serve (owners.go)
+	recordOwner("metric", name, "")
 	switch m := metric.(type) {
 	case *Counter:
 		appMetrics.counters = append(appMetrics.counters, m)
@@ -111,6 +136,11 @@ func NewCounter(name, help string) *Counter {
 // renderGauges is the second half of /metrics
 func renderGauges() string {
 	var b strings.Builder
+	if t := liveTLS.Load(); t != nil {
+		b.WriteString(t.render())
+	}
+	b.WriteString(renderLinkMetrics())
+	b.WriteString(renderReloadMetrics())
 	gauge := func(name, help string, value int64) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n%s %d\n", name, help, name, name, value)
 	}
@@ -122,6 +152,12 @@ func renderGauges() string {
 	gauge("borgo_websocket_connections_max", "BORGO_MAX_SOCKETS, 0 for no limit", wsSockets.max.Load())
 	gauge("borgo_event_streams", "event streams borgo.SSE holds", sseStreams.held.Load())
 	gauge("borgo_event_streams_max", "BORGO_MAX_STREAMS, 0 for no limit", sseStreams.max.Load())
+	gauge("borgo_hijacked_connections", "connections handlers took and have not closed", hijackedConns.held.Load())
+	gauge("borgo_hijacked_connections_max", "BORGO_MAX_HIJACKED, 0 for no limit", hijackedConns.max.Load())
+	fmt.Fprint(&b, "# HELP borgo_hijacks_total attempts of a handler to take its connection, by how each ended\n# TYPE borgo_hijacks_total counter\n")
+	for _, r := range hijackResults() {
+		fmt.Fprintf(&b, "borgo_hijacks_total{result=%q} %d\n", r.result, r.n)
+	}
 	counter("borgo_panics_total", "handlers that panicked and were answered 500", panicsTotal.Load())
 	gauge("borgo_api_requests_in_flight", "api requests counted against BORGO_MAX_INFLIGHT", guardServing.Load())
 	counter("borgo_overload_refusals_total", "api requests answered 503 past BORGO_MAX_INFLIGHT", overloadsTotal.Load())
@@ -129,7 +165,17 @@ func renderGauges() string {
 	counter("borgo_untrusted_forwarded_requests_total", "requests carrying X-Forwarded-For or Forwarded from a peer, public or private, that is not in BORGO_TRUSTED_PROXIES", untrustedForwarded.total.Load())
 	counter("borgo_ws_handshake_refusals_total", "websocket handshakes answered 429 past BORGO_WS_HANDSHAKES_PER_CLIENT or BORGO_WS_HANDSHAKES_PER_SESSION", wsHandshakes.refused.Load())
 	counter("borgo_ws_refusals_unlogged_total", "refused /ws handshakes whose log line was not written: one a client in 10 s, 10 a second in all", wsRefusals.unlogged.Load())
-	counter("borgo_render_refusals_total", "page requests answered 503 past BORGO_MAX_RENDERS", rendersRefused.Load())
+	labelled := func(name, help, label string, values map[string]int64) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s counter\n", name, help, name)
+		for _, value := range slices.Sorted(maps.Keys(values)) {
+			fmt.Fprintf(&b, "%s{%s=%q} %d\n", name, label, value, values[value])
+		}
+	}
+	keepMetrics(gauge, counter, labelled)
+	renderLiveMetrics(counter, labelled)
+	navigationDocuments.write(&b)
+	bridgeSkew.write(&b, "borgo_bridge_skew_total", "api calls from a page or a render service whose build has another bridge than this one")
+	counter("borgo_render_refusals_total", "requests answered 503 past BORGO_MAX_RENDERS: pages, and routes written in TypeScript", rendersRefused.Load())
 	counter("borgo_login_refusals_total", "sign-ins answered 429 by the attempt limit", loginRefusals.Load())
 	gauge("borgo_go_goroutines", "goroutines in the process", int64(runtime.NumGoroutine()))
 	var mem runtime.MemStats
@@ -149,6 +195,8 @@ func renderGauges() string {
 	for _, h := range histograms {
 		h.write(&b)
 	}
+	// the fetches of pictures of other sites, once /_image made one
+	renderRemoteImageMetrics(&b)
 	// the cron jobs' series, when the app has any
 	exposition.Write(&b)
 	return b.String()

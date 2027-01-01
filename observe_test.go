@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -73,7 +74,7 @@ func captured(t *testing.T) *bytes.Buffer {
 	var buf bytes.Buffer
 	before := slog.Default()
 	beforeFlags, beforeOut := log.Flags(), log.Writer()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(capturedWriter{&buf}, nil)))
 	t.Cleanup(func() {
 		slog.SetDefault(before)
 		log.SetFlags(beforeFlags)
@@ -82,10 +83,25 @@ func captured(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
+// a record is written when its request ends, on the server's goroutine,
+// and a test that waits for one reads the buffer meanwhile: both under this
+var capturedMu sync.Mutex
+
+type capturedWriter struct{ buf *bytes.Buffer }
+
+func (w capturedWriter) Write(p []byte) (int, error) {
+	capturedMu.Lock()
+	defer capturedMu.Unlock()
+	return w.buf.Write(p)
+}
+
 func records(t *testing.T, buf *bytes.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+	capturedMu.Lock()
+	text := buf.String()
+	capturedMu.Unlock()
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
 		if line == "" {
 			continue
 		}

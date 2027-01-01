@@ -364,14 +364,21 @@ func TestHasherRejectsAbsurdParameters(t *testing.T) {
 		"more digits than go": fmt.Sprintf("pbkdf2$%s$%s$%s", strings.Repeat("9", 30), enc.EncodeToString(salt), enc.EncodeToString(key[:pbkdf2KeyLen])),
 	}
 	for name, hash := range crafted {
-		start := time.Now()
-		if DefaultHasher().Verify("anything", hash) {
-			t.Errorf("%s: crafted hash verified", name)
-		}
 		// a real verify is ~100 ms; anything in this ballpark means the
-		// crafted parameters were honoured
-		if elapsed := time.Since(start); elapsed > 20*time.Millisecond {
-			t.Errorf("%s: rejected only after %v of work", name, elapsed)
+		// crafted parameters were honoured. Honoured, they are every time: the
+		// quickest of five tries is the work, and a slower one is the machine's
+		quickest := time.Hour
+		for range 5 {
+			start := time.Now()
+			if DefaultHasher().Verify("anything", hash) {
+				t.Errorf("%s: crafted hash verified", name)
+			}
+			if quickest = min(quickest, time.Since(start)); quickest <= 20*time.Millisecond {
+				break
+			}
+		}
+		if quickest > 20*time.Millisecond {
+			t.Errorf("%s: rejected only after %v of work", name, quickest)
 		}
 	}
 	// the parameters borgo itself writes keep verifying
@@ -561,7 +568,7 @@ func TestLoginReplacesAnExistingSession(t *testing.T) {
 func TestAuthed(t *testing.T) {
 	t.Setenv("SESSION_SECRET", "test-secret-long-enough-to-be-a-key")
 	handler := Authed(func(w http.ResponseWriter, r *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
 	w := httptest.NewRecorder()

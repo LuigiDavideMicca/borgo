@@ -1444,9 +1444,10 @@ describe("findAsset takes its rule from the index it is given", async () => {
 
 // on a genuinely case-sensitive filesystem: fsutil marks an NTFS directory
 // case-sensitive without admin rights and bun respects it (existsSync("logo.png")
-// false with only Logo.png on disk). windows only, and the coexistence assertion
-// in the first test stops a directory that quietly stayed case-insensitive from passing the rest
+// false with only Logo.png on disk). On linux any directory will do; a mac's disk folds case. The coexistence
+// assertion in the first test stops a directory that quietly stayed case-insensitive from passing the rest
 const caseSensitiveDir = (): string | null => {
+  if (process.platform === "linux") return mkdtempSync(join(tmpdir(), "borgo-cs-"));
   if (process.platform !== "win32") return null;
   const dir = mkdtempSync(join(tmpdir(), "borgo-cs-"));
   const done = spawnSync("fsutil.exe", ["file", "setCaseSensitiveInfo", dir, "enable"], {
@@ -1488,8 +1489,8 @@ describe.skipIf(CS_ROOT === null)("on a case-sensitive filesystem", async () => 
 
   test("the measurement reads it as case-sensitive", async () => {
     expect(foldsCase([join(pub, "assets/Logo.png").replaceAll("\\", "/")])).toBe(false);
-    // and the platform still says the opposite, which is the whole point
-    expect(CASE_INSENSITIVE_FS).toBe(true);
+    // on windows the platform still says the opposite, which is the whole point
+    expect(CASE_INSENSITIVE_FS).toBe(process.platform === "win32");
   });
 
   // what the platform constant did here: two urls with no file behind them,
@@ -1596,7 +1597,7 @@ describe("hunting round 2: the pump survives an abort during backpressure", () =
       await reader.cancel("client gone");
     }
     // give every woken pump its turns to unwind
-    for (let t = 0; t < 20; t++) await new Promise((r) => setTimeout(r, 5));
+    for (let t = 0; t < 2_000 && activeGzipPumps() !== before; t++) await new Promise((r) => setTimeout(r, 5));
     expect(activeGzipPumps()).toBe(before);
   }, 30_000);
 });

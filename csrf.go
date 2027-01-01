@@ -9,6 +9,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // The /api half of borgo's csrf check. The bun front server used to run it
@@ -35,24 +37,29 @@ import (
 const (
 	csrfCookie = "borgo_csrf"
 	csrfHeader = "X-CSRF-Token"
+	// where it is Secure: session.go says why
+	hostCsrfCookie = hostPrefix + csrfCookie
 )
 
-// csrfEnforced reads BORGO_CSRF with the ParseBool grammar: unset is on in
-// production and off in dev (BORGO_DEV), the rule bun applies.
+// csrfEnforced reads BORGO_CSRF with the ParseBool grammar: unset is on,
+// the rule bun applies. Before 2.0 unset was off under borgo dev
+// (BORGO_DEV), and a form without its <CsrfField /> passed on the
+// developer's machine and was refused in production; BORGO_CSRF=0 is still
+// how to switch the check off, there or anywhere.
 func csrfEnforced() (bool, error) {
 	if v := os.Getenv("BORGO_CSRF"); v != "" {
 		on, err := strconv.ParseBool(v)
 		if err != nil {
-			return false, fmt.Errorf(`borgo: BORGO_CSRF: invalid value %q (want "1"/"true" or "0"/"false"; unset means on in production, off in dev)`, v)
+			return false, fmt.Errorf(`borgo: BORGO_CSRF: invalid value %q (want "1"/"true" or "0"/"false"; unset means on)`, v)
 		}
 		return on, nil
 	}
+	// no longer what decides, and still refused when it cannot be read: a
+	// typo here is a typo for everything else that reads it
 	if v := os.Getenv("BORGO_DEV"); v != "" {
-		dev, err := strconv.ParseBool(v)
-		if err != nil {
+		if _, err := strconv.ParseBool(v); err != nil {
 			return false, fmt.Errorf(`borgo: BORGO_DEV: invalid value %q (want "1"/"true" or "0"/"false")`, v)
 		}
-		return !dev, nil
 	}
 	return true, nil
 }
@@ -75,11 +82,21 @@ func unsafeMethod(method string) bool {
 // drops a cookie whose value fails RFC 6265, so a tossed `borgo_csrf=a b`
 // beside the real token would be invisible here and a disagreeing duplicate
 // there - and the two halves must give one verdict (found by the verifier).
+//
+// A token under the __Host- name is the only one looked at: a bare one beside
+// it is a sibling's, and neither stops it nor stands in for it.
 func csrfCookieValue(r *http.Request) (value string, present bool) {
+	if value, present = csrfCookieNamed(r, hostCsrfCookie); present || hostCookiesOnly(tenant.From(r.Context())) {
+		return value, present
+	}
+	return csrfCookieNamed(r, csrfCookie)
+}
+
+func csrfCookieNamed(r *http.Request, called string) (value string, present bool) {
 	for _, header := range r.Header.Values("Cookie") {
 		for _, part := range strings.Split(header, ";") {
 			name, found, ok := strings.Cut(part, "=")
-			if !ok || strings.TrimSpace(name) != csrfCookie {
+			if !ok || strings.TrimSpace(name) != called {
 				continue
 			}
 			found = strings.TrimSpace(found)
@@ -198,7 +215,7 @@ func foreignOrigin(r *http.Request) bool {
 }
 
 func hasSessionCookie(r *http.Request) bool {
-	return len(r.CookiesNamed(sessionCookie)) > 0
+	return cookieMentions(r, sessionCookie) && (len(r.CookiesNamed(sessionCookie)) > 0 || len(r.CookiesNamed(hostSessionCookie)) > 0)
 }
 
 // formSendable reports whether the body is one an HTML form can send
@@ -213,16 +230,48 @@ func formSendable(r *http.Request) bool {
 	return false
 }
 
-// csrfMiddleware guards the public /api path in front mode.
-func csrfMiddleware(next http.Handler) http.Handler {
+// csrfMiddleware guards the public /api path in front mode. Under borgo dev
+// the refusal goes on to say which mistake it is and what to write instead;
+// in production it is the three words it always was, which tell a stranger
+// nothing of how the check is armed.
+func csrfMiddleware(next http.Handler, dev bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if apiCsrfRejects(r) && !isCrossSite(r) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, "invalid csrf token")
+			if dev {
+				fmt.Fprintf(w, "\n\n%s %s: %s\n\n(this explanation is borgo dev's: in production the answer is the first line alone. docs/security.md has the check; BORGO_CSRF=0 switches it off.)\n", r.Method, r.URL.Path, apiCsrfRefusalCause(r))
+			}
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// apiCsrfRefusalCause says, of a request apiCsrfRejects refused, which of
+// its branches did and what the developer writes instead. The same order as
+// the verdict: it explains that decision and makes none of its own.
+func apiCsrfRefusalCause(r *http.Request) string {
+	const viaForm = `a <form> cannot set the X-CSRF-Token header this route is guarded by. Either post the form to its page - <form method="post"> with <CsrfField /> inside, handled by the page's action, which calls the api - or send it from a script with apiFetch (import { apiFetch } from "borgo-framework"), which adds the header`
+	if r.Method == http.MethodPost && formSendable(r) && foreignOrigin(r) {
+		said := "Origin: " + r.Header.Get("Origin")
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+			said = "Sec-Fetch-Site: " + site
+		}
+		return "the browser says a page of another origin posted this (" + said + "), and a form post from another origin is refused whatever it carries. If that origin is yours, mount the route with //borgo:route ... cross-site (borgo.HandleCrossSite) and check the caller yourself; if it is this app behind a proxy, the proxy is changing the Host [BORGO_E3001]"
+	}
+	expected, present := csrfCookieValue(r)
+	switch {
+	case !present:
+		return "the request carries a session and no borgo_csrf cookie, with a body a <form> can send; " + viaForm + " [BORGO_E3002]"
+	case expected == "":
+		return "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one [BORGO_E3003]"
+	case r.Header.Get(csrfHeader) == "" && formSendable(r):
+		return "this is a form posted straight to an /api route, with no X-CSRF-Token header; " + viaForm + " [BORGO_E3004]"
+	case r.Header.Get(csrfHeader) == "":
+		return `this request has no X-CSRF-Token header: it was not sent through apiFetch. Replace fetch(...) with apiFetch(...) (import { apiFetch } from "borgo-framework") or use the typed api client, which does; both add the header from the borgo_csrf cookie [BORGO_E3005]`
+	}
+	return "the X-CSRF-Token header does not match the borgo_csrf cookie. A header written by hand, or a token read before the cookie changed (a sign-in in another tab): let apiFetch read it at the moment of the call [BORGO_E3006]"
 }

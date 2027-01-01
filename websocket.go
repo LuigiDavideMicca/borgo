@@ -36,7 +36,7 @@ const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 const (
 	// one message, fragments summed: the relay's cap, the same as bun's today
 	wsMaxMessage = 1 << 20
-	// the client refuses both at the call site (MAX_TOPIC_LENGTH in index.ts)
+	// the client refuses both at the call site (MAX_TOPIC_LENGTH in client-api.ts)
 	// and the server refuses them again on the handshake
 	wsMaxTopics      = 32
 	wsMaxTopicLength = 128

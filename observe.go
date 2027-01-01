@@ -214,6 +214,14 @@ func pageKind(r *http.Request) string {
 		return kindProps
 	case "view":
 		return kindView
+	case navigationDoor:
+		// the data of a navigation, as the props are
+		if asksNavigation(r) {
+			if r.Header.Get(prefetchHeader) == "1" {
+				return kindPrefetch
+			}
+			return kindProps
+		}
 	}
 	if speculative(r.Header) {
 		return kindPrefetch
@@ -257,7 +265,7 @@ func (l *routeLabel) loggedKind() string {
 // not something to keep in a log.
 func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status int, bytes int64, elapsed time.Duration, country bool) {
 	// room for the five that are not always there
-	attrs := append(make([]slog.Attr, 0, 15),
+	attrs := append(make([]slog.Attr, 0, 16),
 		slog.String("request_id", RequestID(r)),
 		slog.String("trace_id", TraceID(r)),
 		slog.String("method", r.Method),
@@ -267,13 +275,17 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 		slog.Int("status", status),
 		slog.Int64("bytes", bytes),
 		slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),
-		slog.String("client", ClientIP(r)),
+		slog.String("client", clientIP(r)),
 	)
 	if country {
 		attrs = append(attrs, slog.String("country", Country(r)))
 	}
 	if label.site != "" {
-		attrs = append(attrs, slog.String("site", label.site))
+		name := "site"
+		if label.ofTenant {
+			name = "tenant"
+		}
+		attrs = append(attrs, slog.String(name, label.site))
 	}
 	if label.mirror != "" {
 		attrs = append(attrs, slog.String("mirror", label.mirror))
@@ -284,6 +296,15 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 	}
 	if label.redirect != "" {
 		attrs = append(attrs, slog.String("redirect", label.redirect))
+	}
+	if r.TLS != nil {
+		// the front answered https itself: which of its two protocols
+		attrs = append(attrs, slog.String("proto", protoLabel(r)))
+	}
+	if label.hijacked {
+		// the handler took the connection: the status is what it became, the
+		// bytes and the time are of the request, not of what followed
+		attrs = append(attrs, slog.Bool("hijacked", true))
 	}
 	slog.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
 }

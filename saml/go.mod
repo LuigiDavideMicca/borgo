@@ -1,4 +1,4 @@
-module github.com/LuigiDavideMicca/borgo/saml
+module github.com/LuigiDavideMicca/borgo/saml/v2
 
 go 1.27.5
 
@@ -7,7 +7,7 @@ go 1.27.5
 // apps that import it and by nobody else. Versions pinned exactly; a bump is
 // a reviewed change of its own
 require (
-	github.com/LuigiDavideMicca/borgo v1.7.0 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo/v2 v2.0.0 // x-release-please-version
 	github.com/beevik/etree v1.8.1
 	github.com/russellhaering/gosaml2 v0.12.0
 	github.com/russellhaering/goxmldsig v1.6.1
@@ -21,4 +21,4 @@ require (
 
 // developed beside the borgo it registers with; ignored where the module is
 // required from elsewhere, which resolves borgo at the version above
-replace github.com/LuigiDavideMicca/borgo => ../
+replace github.com/LuigiDavideMicca/borgo/v2 => ../

@@ -1,4 +1,7 @@
+import { appSourceRefusals } from "./permission-calls";
+import { permissionImportGuard } from "./permission-imports";
 import { Glob } from "bun";
+import { PACKAGES_LOCK, bootText, checkLock, packageSurface, resolveHeads, type PackageHeads, type PackageSurface } from "./packages-lock";
 import {
   existsSync,
   mkdirSync,
@@ -10,9 +13,13 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readAppModule } from "./app-module";
+import { keptStyles, saveKept } from "./dev-memo";
+import { FRAMES_ENTRY, VENDOR_ENTRY, entryFiles, libraryEra, libraryHomes, mixedFrames, readVendors, returningNames, sessionOfDev, vendorSource, vendorsAsked, writeVendors, type DevGraph, type DevMeta } from "./dev-graph";
 import { c, g } from "./colors";
+import { errorAnchor, errorCodeOf } from "./errors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
 import {
   APP_ENV_FILE,
@@ -21,15 +28,18 @@ import {
   clientEnvFingerprint,
   clientEnvRefusal,
   envClientShim,
+  type AppEnv,
 } from "./env-app";
 import { stampWorkerFile, writeBuiltPublic } from "./pwa";
 import { MANIFEST_PATH, planPwa, readPwa } from "./pwa-build";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
-import { defineI18n, type I18n } from "./i18n";
+import { asNeededRedirects, defineI18n, languagePrefix, type I18n } from "./i18n";
 import { checkTrailingSlash, compileHosts, compileRedirects, hostMatches, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
+import { refuseWithTenants, TENANTS_FILE, tenantsDefine } from "./tenants-server";
 import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites";
 import { checkCsp } from "./csp";
+import { CASED_FOLDERS } from "./conventions";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { defineTheme, themeClientSettings, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
@@ -38,12 +48,60 @@ import { checkLlmsShape, type Llms } from "./llms";
 import { checkFeedsShape, type Feeds } from "./feeds";
 import { contentHash, planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { imageImportPlugin, planImages, readBuiltImages, writeImages, type BuiltImages } from "./images-build";
-import { checkImagesConfig, resolveRuntimeImages, type ImagesConfig } from "./images-config";
+import { checkImagesConfig, resolveRuntimeImages, runtimeImagesFile, type ImagesConfig } from "./images-config";
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
-import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
+import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, routeGroups, slotFolder, slotFolderName, unwrappedSlotName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
+import { writeRecord } from "./engine-record";
+import { engineWords, rendererSwitches } from "./ssr-string/switches";
+import { someSource } from "./app-sources";
+import { learnUses, usesDefine } from "./client-uses";
+import { dropEmptyScripts } from "./empty-outputs";
+import { rulesTable } from "./rules-table";
+import { serverRoutes } from "./ts-routes";
+import { bridgeDefine, sourceBridge } from "./bridge";
+import { generationsToKeep, recordedFiles, type Generations } from "./generations";
+import { notInBrowser, warnNotRun, type NotRun } from "./not-in-browser";
+import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, readBoundaryIndex, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
+import { ISLANDS_DOOR } from "./boundaries";
+import { writeModules } from "./navigation-modules";
+import { createRequire } from "node:module";
+import { forgetNavigation, navigationBuildId, navigationClient, navigationDefine, navigationOvers, overKey, planNavigation, writeNavigation, type NavigationPlan, type Over } from "./navigation-build";
+import {
+  PACKAGES_FILE,
+  PACKAGES_SUMMARY,
+  appLayoutChain,
+  refuseMountOverlaps,
+  type AppChain,
+  agentsText,
+  notesHash,
+  bundlerPlugins,
+  checkPackages,
+  mountPages,
+  packageEntryKey,
+  packageLayoutsOf,
+  packageLines,
+  packagePageKey,
+  packagesAgentsBlock,
+  readGoPackages,
+  readPackages,
+  readPackagesFile,
+  refuseMountCollisions,
+  registerPackagePages,
+  runStyle,
+  stylePackages,
+  styleSources,
+  summarize,
+  withPackagesAgents,
+  writeAdmin,
+  writePackageTypes,
+  type MountedPackage,
+} from "./packages-build";
+import { readPackageContentFolders, withPackageCollections } from "./packages-content";
+import { buildDevPanels } from "./packages-panels";
+import { pageCspRefusal, type PackageRecord } from "./packages";
 import {
   ClientBundleFailed,
   buildClientEntries,
@@ -60,6 +118,8 @@ import {
   type ClientBuild,
   type ClientEntryIndex,
 } from "./client-entries";
+import { adaptersSource, buildAdapterIslands, checkAdapters, forgetAdapters, listAdapterIslands, writeIslandTypes, type AdapterBuild } from "./adapter-build";
+import type { ClientConfig } from "./client-config";
 
 const outDir = "public/assets";
 const genDir = ".borgo";
@@ -130,14 +190,301 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
   const seen = new Map<string, string>();
   for (const { pattern, file } of pages) {
     const reason = patternRefusal(pattern);
-    if (reason?.startsWith("a [...")) throw new Error(`pages/${file}: ${reason}`);
+    if (reason?.startsWith("a [...")) throw new Error(`pages/${file}: ${reason} [BORGO_E4002]`);
     if (reason) warn(`  ${c.terracotta(g.change)} pages/${file} routes ${pattern}, which ${reason}`);
     // /docs/:slug+ and /docs/:path+ are one route spelled twice
     const shape = pattern.replace(/:\w+/g, ":");
     const other = seen.get(shape);
-    if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached`);
+    // through a route group it is refused: before 2.0 no two folders could
+    // hold one address, so nothing built relies on which of the two wins
+    if (other && (routeGroups(file).length || routeGroups(other).length)) {
+      const [first, second] = [file, other].sort();
+      throw new Error(
+        `pages/${first} and pages/${second} are both the page of ${pattern}: a folder in parentheses is a route group and is no part of the address (2.0), so the two files claim one address - move or delete one of the two [BORGO_E4004]`,
+      );
+    }
+    if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached [BORGO_E4003]`);
     else seen.set(shape, file);
   }
+}
+
+// (2.0) The slots of the layouts, read from the files of pages/: a folder
+// (@name)/ beside a _layout.tsx is a slot of that layout, and its files are
+// slot pages, not pages. Which slot page a route shows is decided here, at
+// build, by one rule: the file at the page's own place under the layout,
+// route groups left out of both sides; else the slot's default.tsx; else the
+// build stops. `of` is the answer for a page file - one object per layout
+// of its chain, slot name -> slot file - and `check` refuses what cannot be.
+//
+// A file of a slot whose first name starts with (.) or (..) is an interceptor:
+// shown in the slot, over the page one is on, when a client navigation from
+// under the layout asks for the page it names - (.) at the layout's own level,
+// (..) one segment of the address up for each. `intercepts` is the list for a
+// page file: the layout's place in its chain, the slot, the interceptor's
+// file and the file of the page it stands in for.
+export type SlotPlan = {
+  isSlotFile: (file: string) => boolean;
+  of: (file: string) => Array<Record<string, string>>;
+  intercepts: (file: string) => Array<{ layout: number; slot: string; file: string; target: string }>;
+  check: (pageFiles: readonly string[]) => void;
+};
+
+// what belongs to a page and means nothing on a slot page
+const PAGE_ONLY_EXPORTS = ["head", "action", "actions", "guard", "hydrate", "revalidate", "tags", "languages", "cacheQuery", "prerender", "prerenderPaths", "csp", "scripts", "card", "messages", "viewTransition"];
+
+export function slotPageRefusal(file: string, exports: readonly string[]): string | null {
+  const found = PAGE_ONLY_EXPORTS.find((name) => exports.includes(name));
+  return found
+    ? `pages/${file} exports ${found}: a slot is part of the page it is shown with, and is kept, exported and guarded with it - a slot page exports its component, and loader, ErrorBoundary and Loading if it has them [BORGO_E4005]`
+    : null;
+}
+
+export function planSlots(files: readonly string[]): SlotPlan {
+  const foldersOf = (file: string) => file.split("/").slice(0, -1);
+  const isSlotFile = (file: string) => foldersOf(file).some(isSlotFolder);
+  const layoutDirs = new Set(
+    files.filter((f) => !isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx"))).map((f) => f.slice(0, -"_layout.tsx".length).replace(/\/$/, "")),
+  );
+  // layout folder -> slot name -> the slot's files by their place in it, groups left out
+  const slots = new Map<string, Map<string, Map<string, string>>>();
+  // layout folder -> its interceptors
+  const interceptors = new Map<string, Array<{ slot: string; file: string; target: string }>>();
+  // the pages by their place, route groups left out: what an interceptor names
+  const pageAt = new Map<string, string>();
+  for (const file of files) {
+    if (!isSlotFile(file) && !file.split("/").pop()!.startsWith("_")) pageAt.set(withoutGroups(file), file);
+  }
+  const problems: string[] = [];
+  // @modal/ without its parentheses is a folder of an address, whatever its
+  // name: /@luigi is a page. An interceptor is what no address has and only a
+  // slot holds, so one inside it says a slot was meant
+  for (const file of files.filter((f) => !isSlotFile(f)).sort()) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && unwrappedSlotName(part) !== null);
+    if (at < 0 || !parts.slice(at + 1).some((part) => /^\(\.+\)/.test(part) && !isRouteGroup(part))) continue;
+    const dir = parts.slice(0, at).join("/");
+    const beside = `pages/${dir ? dir + "/" : ""}`;
+    problems.push(
+      `pages/${file}: (.) and (..) are read in a slot, and ${beside}${parts[at]}/ is a folder of the address /${[...routeSegments(dir), parts[at]].join("/")} - a slot's folder is in parentheses: rename it to ${beside}${slotFolder(unwrappedSlotName(parts[at]!)!)}/ [BORGO_E4006]`,
+    );
+  }
+  for (const file of files.filter(isSlotFile).sort()) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
+    const dir = parts.slice(0, at).join("/");
+    const folder = parts[at]!;
+    const name = slotFolderName(folder);
+    const inside = parts.slice(at + 1);
+    const base = inside[inside.length - 1]!;
+    const where = `pages/${dir ? dir + "/" : ""}${folder}/`;
+    if (inside.slice(0, -1).some(isSlotFolder)) {
+      problems.push(`pages/${file}: a slot holds no slot of its own - a second slot is a second folder beside the layout [BORGO_E4005]`);
+      continue;
+    }
+    if (base === "_layout.tsx") {
+      problems.push(`pages/${file}: a slot holds no layout - the frame of a slot page is a component it renders [BORGO_E4005]`);
+      continue;
+    }
+    if (base === "_404.tsx" || base === "_500.tsx") {
+      problems.push(`pages/${file}: a slot holds no error page - _404.tsx and _500.tsx are the app's, at the root of pages/ [BORGO_E4005]`);
+      continue;
+    }
+    // any other _file is no page anywhere: a helper beside the slot pages
+    if (base.startsWith("_")) continue;
+    if (name === "children") {
+      problems.push(`${where}: a slot is a prop of its layout, and children is the page - name the folder for what it shows [BORGO_E4005]`);
+      continue;
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+      problems.push(`${where}: a slot is a prop of its layout, named by the folder - letters, digits and _, not starting with a digit [BORGO_E4005]`);
+      continue;
+    }
+    if (!layoutDirs.has(dir)) {
+      problems.push(
+        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - a folder of pages/ named ${slotFolder("name")} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), `@${name}`].join("/")}/..., name the folder @${name}, without the parentheses [BORGO_E4005]`,
+      );
+      continue;
+    }
+    const byPlace = slots.get(dir)?.get(name) ?? new Map<string, string>();
+    if (!slots.has(dir)) slots.set(dir, new Map());
+    slots.get(dir)!.set(name, byPlace);
+    // an interceptor: (.)x or (..)x as the first name in the slot
+    const lead = inside.findIndex((part) => !isRouteGroup(part));
+    const marker = /^((?:\(\.+\))+)(.*)$/.exec(inside[lead]!);
+    if (inside.some((part, i) => i !== lead && /^\(\.+\)/.test(part) && !isRouteGroup(part))) {
+      problems.push(`pages/${file}: (.) and (..) are the first thing in a slot - pages/${dir ? dir + "/" : ""}${folder}/(.)name [BORGO_E4006]`);
+      continue;
+    }
+    if (marker) {
+      const marks = marker[1]!.match(/\(\.+\)/g)!;
+      if (marks.some((mark) => mark.length > 4)) {
+        problems.push(`pages/${file}: (...) is not supported - write (..) once per segment of the address to go up [BORGO_E4006]`);
+        continue;
+      }
+      if (marks.includes("(.)") && marks.length > 1) {
+        problems.push(`pages/${file}: (.) is the layout's own level and stands alone - (..) once per segment to go up [BORGO_E4006]`);
+        continue;
+      }
+      const ups = marks[0] === "(.)" ? 0 : marks.length;
+      const base = routeSegments(dir);
+      if (ups > base.length) {
+        problems.push(`pages/${file}: (..) goes above pages/ - the layout is ${base.length} segment${base.length === 1 ? "" : "s"} of the address deep [BORGO_E4006]`);
+        continue;
+      }
+      const rest = withoutGroups([marker[2]!, ...inside.slice(lead + 1)].filter(Boolean).join("/"));
+      const targetPlace = [...base.slice(0, base.length - ups), rest].join("/");
+      const target = pageAt.get(targetPlace);
+      if (!target) {
+        const address = "/" + targetPlace.replace(/\.tsx$/, "").replace(/(^|\/)index$/, "");
+        problems.push(`pages/${file} intercepts ${address.length > 1 ? address.replace(/\/$/, "") : address}, and no page of the app has that address - an interceptor stands in for a page, pages/${targetPlace} [BORGO_E4006]`);
+        continue;
+      }
+      const held = interceptors.get(dir) ?? [];
+      const twin = held.find((one) => one.slot === name && one.target === target);
+      if (twin) {
+        problems.push(`pages/${twin.file} and pages/${file} are both shown in ${slotFolder(name)} for pages/${target} - move or delete one of the two [BORGO_E4006]`);
+        continue;
+      }
+      held.push({ slot: name, file, target });
+      interceptors.set(dir, held);
+      continue;
+    }
+    const place = withoutGroups(inside.join("/"));
+    const other = byPlace.get(place);
+    if (other) {
+      problems.push(`pages/${other} and pages/${file} are both the ${slotFolder(name)} of one page: a route group is no part of a place - move or delete one of the two [BORGO_E4005]`);
+      continue;
+    }
+    byPlace.set(place, file);
+  }
+  const chainOf = (file: string) => {
+    const folders = foldersOf(file);
+    const chain: string[] = [];
+    for (let i = 0; i <= folders.length; i++) {
+      const dir = folders.slice(0, i).join("/");
+      if (layoutDirs.has(dir)) chain.push(dir);
+    }
+    return chain;
+  };
+  const placeIn = (dir: string, file: string) => withoutGroups(dir ? file.slice(dir.length + 1) : file);
+  return {
+    isSlotFile,
+    of: (file) =>
+      chainOf(file).map((dir) => {
+        const shown: Record<string, string> = {};
+        for (const [name, byPlace] of [...(slots.get(dir) ?? [])].sort(([a], [b]) => a.localeCompare(b))) {
+          const found = byPlace.get(placeIn(dir, file)) ?? byPlace.get("default.tsx");
+          if (found) shown[name] = found;
+        }
+        return shown;
+      }),
+    intercepts: (file) => chainOf(file).flatMap((dir, layout) => (interceptors.get(dir) ?? []).map((one) => ({ layout, ...one }))),
+    check: (pageFiles) => {
+      if (problems.length) throw new Error(problems[0]);
+      for (const file of pageFiles) {
+        for (const dir of chainOf(file)) {
+          for (const [name, byPlace] of slots.get(dir) ?? []) {
+            if (byPlace.has(placeIn(dir, file)) || byPlace.has("default.tsx")) continue;
+            const where = `pages/${dir ? dir + "/" : ""}${slotFolder(name)}/`;
+            throw new Error(
+              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (A folder of pages/ named ${slotFolder("name")} is a slot of the layout beside it and no part of an address: for pages at an address, name the folder @${name}, without the parentheses.) [BORGO_E4005]`,
+            );
+          }
+        }
+      }
+    },
+  };
+}
+
+// A default.tsx is the one file a slot must have and a page seldom is: in a
+// folder @name beside a layout it is most likely a slot written without its
+// parentheses. It is a page - /@luigi/default may be meant - so the build says
+// it and goes on. One line for each such folder
+export function slotLookalikes(files: readonly string[]): string[] {
+  const said: string[] = [];
+  for (const file of [...files].sort()) {
+    const parts = file.split("/");
+    const folder = parts[parts.length - 2];
+    const name = folder === undefined ? null : unwrappedSlotName(folder);
+    if (name === null || parts[parts.length - 1] !== "default.tsx" || parts.slice(0, -2).some(isSlotFolder)) continue;
+    const dir = parts.slice(0, -2).join("/");
+    const beside = `pages/${dir ? dir + "/" : ""}`;
+    if (!files.includes(`${dir ? dir + "/" : ""}_layout.tsx`)) continue;
+    said.push(
+      `pages/${file} is the page of ${filePathToPattern(file)}: a folder that starts with @ is a segment of the address. If a slot of ${beside}_layout.tsx is meant, name the folder ${beside}${slotFolder(name)}/`,
+    );
+  }
+  return said;
+}
+
+// the segments a folder of pages/ adds to an address: its route groups left out
+const routeSegments = (dir: string) => (dir ? dir.split("/").filter((folder) => !isRouteGroup(folder)) : []);
+
+export type GroupAddressRef = { file: string; line: number; found: string; group: string; write: string };
+
+// 2.0 gave pages/(name)/ a meaning: in 1.x the folder was a segment, and its
+// pages were at /(name)/.... An app that still links to that address - a
+// string that starts there, in its own code - would find a 404 where 1.x
+// answered: found here, by file and line, with the address to write.
+// `files` are the files of pages/; `sources` the app's code, by path from its root
+export function groupAddressRefs(files: readonly string[], sources: ReadonlyMap<string, string>): GroupAddressRef[] {
+  const groups = [...new Set(files.flatMap((file) => file.split("/").slice(0, -1).filter(isRouteGroup)))];
+  if (!groups.length) return [];
+  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const spelled = groups.map((group) => `${literal(group)}|%28${literal(group.slice(1, -1))}%29`).join("|");
+  // a string that is an address of this app: opened by a quote, a path from
+  // the root, the folder as one whole segment of it
+  const address = new RegExp("[\"'`]((?:/[^\"'`\\s/?#]+)*/(" + spelled + ")((?:/[^\"'`\\s?#]*)?))(?=[\"'`?#])", "gi");
+  const refs: GroupAddressRef[] = [];
+  for (const [file, source] of sources) {
+    if (!source.includes("(") && !/%28/i.test(source)) continue;
+    const lines = source.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      for (const m of lines[i]!.matchAll(address)) {
+        const found = m[1]!;
+        // the from of a redirect is the old address on purpose: where it is sent on from
+        if (/\bfrom["']?\s*:\s*$/.test(lines[i]!.slice(0, m.index))) continue;
+        const group = groups.find((one) => one === m[2] || `%28${one.slice(1, -1)}%29`.toLowerCase() === m[2]!.toLowerCase())!;
+        const write =
+          found
+            .split("/")
+            .filter((segment) => !groups.some((one) => one === segment || `%28${one.slice(1, -1)}%29`.toLowerCase() === segment.toLowerCase()))
+            .join("/") || "/";
+        refs.push({ file, line: i + 1, found, group, write });
+      }
+    }
+  }
+  return refs.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+}
+
+// the app's own code, for groupAddressRefs: pages/ as the build already read
+// it, and every other source file of the app
+function groupSources(pageSources: ReadonlyMap<string, string>, root = "."): Map<string, string> {
+  const sources = new Map<string, string>();
+  for (const [file, text] of pageSources) sources.set(`pages/${file}`, text);
+  for (const rel of walkSources(root)) {
+    const path = rel.replaceAll("\\", "/");
+    if (sources.has(path) || !CODE_EXT.has(extname(path).toLowerCase())) continue;
+    try {
+      if (statSync(join(root, rel)).size > MAX_SOURCE_BYTES) continue;
+      sources.set(path, readFileSync(join(root, rel), "utf8"));
+    } catch {}
+  }
+  return sources;
+}
+
+export function refuseGroupAddresses(files: readonly string[], pageSources: ReadonlyMap<string, string>, root = "."): void {
+  if (!files.some((file) => routeGroups(file).length || file.split("/").slice(0, -1).some(isRouteGroup))) return;
+  const refs = groupAddressRefs(files, groupSources(pageSources, root));
+  if (!refs.length) return;
+  const group = refs[0]!.group;
+  throw new Error(
+    [
+      `pages/${group}/ is a route group since 2.0: a folder in parentheses holds pages and a layout and is no part of their addresses, so its pages moved from /${group}/... to the address without it. This app still names the old address:`,
+      ...refs.map((ref) => `  ${ref.file}:${ref.line}: ${ref.found} ${g.dot} write ${ref.write}`),
+      `To keep the address 1.x gave it instead, rename the folder so that its name is not in parentheses, and send /${group}/... there from redirects.ts. [BORGO_E4007]`,
+    ].join("\n"),
+  );
 }
 
 // paths the front server answers before the route table is consulted, the
@@ -285,16 +632,19 @@ export function scanCode(source: string): Scan {
   return { code: chars.join(""), strings };
 }
 
-// anchored to the start of a line: an `export` is a top-level statement
-const hydrateRe = /^[ \t]*export\s+const\s+hydrate\s*(?::[^=\n]+)?=\s*(false|true|["']visible["'])/gm;
+// where a statement begins: a line's start, or after the end of the one before it - an `export` is a top-level statement
+const hydrateRe = /(?:^|[;}])[ \t]*export\s+const\s+hydrate\s*(?::[^=\n]+)?=\s*(false|true|["']visible["'])/gm;
+// the same export in a spelling that is not read: let, a list, a value that is no literal, export { hydrate }
+const hydrateUnread = /(?:^|[;}])[ \t]*export\s+(?:(?:const|let|var)\s+(?:[^;]*,\s*)?hydrate\b|\{[^}]*\bhydrate\s*[,}])/gm;
 
-export function parseHydrate(source: string): "false" | "true" | '"visible"' {
+// `warn` hears of an export that is there and is not read: the page would ship its JavaScript and nobody would know why
+export function parseHydrate(source: string, warn?: () => void): "false" | "true" | '"visible"' {
   const { code, strings } = scanCode(source);
+  const isCode = (match: RegExpMatchArray) => !strings.some(([from, to]) => match.index! >= from && match.index! < to);
   for (const match of code.matchAll(hydrateRe)) {
-    const at = match.index;
-    if (strings.some(([from, to]) => at >= from && at < to)) continue;
-    return match[1] === "false" ? "false" : match[1] === "true" ? "true" : '"visible"';
+    if (isCode(match)) return match[1] === "false" ? "false" : match[1] === "true" ? "true" : '"visible"';
   }
+  if (warn && [...code.matchAll(hydrateUnread)].some(isCode)) warn();
   return "true";
 }
 
@@ -409,7 +759,7 @@ export function caseOnlyMismatches(
 // `Style.scss` compiles on windows; on linux cssSource finds no source, the
 // build drops the stylesheet, exits 0 and the site ships unstyled
 export const CONVENTIONAL_PATHS = [
-  "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages", "client",
+  "index.html", "style.scss", "style.css", ...CASED_FOLDERS,
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
   "client.config.ts", "llms.ts", "content.ts",
   "theme.ts", "pwa.ts",
@@ -576,9 +926,17 @@ const RUNTIME_URL_REF =
   /new\s+URL\s*\(\s*(["'])(\.{1,2}\/[^"'\n]*)\1\s*,\s*import\s*\.\s*meta\s*\.\s*url\s*\)/g;
 
 export function runtimeUrlRefs(source: string): string[] {
-  const found: string[] = [];
-  for (const match of source.matchAll(RUNTIME_URL_REF)) found.push(match[2]);
-  return found;
+  return inCode(source, RUNTIME_URL_REF).map((match) => match[2]!);
+}
+
+// what is written in a string asks for nothing: borgo's own refusals say
+// `new URL("./pages", import.meta.url)` to whoever writes a package, and an
+// `import * as` of borgo-framework brought them into a bundle and stopped it
+function inCode(source: string, asked: RegExp): RegExpMatchArray[] {
+  const found = [...source.matchAll(asked)];
+  if (!found.length) return found;
+  const mask = codeMask(source);
+  return found.filter((match) => mask[match.index!] === source[match.index!]);
 }
 
 // `import.meta.dir + "/x.png"`: ssr renders the native on-disk path, the
@@ -588,9 +946,7 @@ const META_PATH_CONCAT =
   /(?:\+\s*import\s*\.\s*meta\s*\.\s*(?:dir|path)\b|import\s*\.\s*meta\s*\.\s*(?:dir|path)\s*\+)/g;
 
 export function metaPathConcats(source: string): number {
-  let n = 0;
-  for (const _ of source.matchAll(META_PATH_CONCAT)) n++;
-  return n;
+  return inCode(source, META_PATH_CONCAT).length;
 }
 
 // `import.meta.url` in a chunk is that chunk's url, so relative specifiers resolve against this
@@ -907,7 +1263,14 @@ export function declaresCsp(source: string): boolean {
 // that does not load on its own - one that imports an image of images/,
 // which only the server's loader reads - is checked when the server boots
 // instead, before a port is bound, and the build says so
-export async function checkPageCsp(files: readonly string[], sources: ReadonlyMap<string, string>, dir = process.cwd(), dev = false): Promise<void> {
+export async function checkPageCsp(
+  files: readonly string[],
+  sources: ReadonlyMap<string, string>,
+  dir = process.cwd(),
+  dev = false,
+  // (packages) what a file of a package exports is held to the package's record
+  each?: (file: string, value: unknown) => void,
+): Promise<void> {
   const declaring = files.filter((f) => declaresCsp(sources.get(f) ?? ""));
   await Promise.all(
     declaring.map(async (file) => {
@@ -918,7 +1281,10 @@ export async function checkPageCsp(files: readonly string[], sources: ReadonlyMa
         console.warn(`  ${c.terracotta(g.change)} pages/${file} declares a csp and does not load on its own ${g.dot} it is checked when the server boots`);
         return;
       }
-      if (read && read.value !== null) checkCsp(read.value, `pages/${file}: csp`, { dev });
+      if (read && read.value !== null) {
+        each?.(file, read.value);
+        checkCsp(read.value, `pages/${file}: csp`, { dev });
+      }
     }),
   );
 }
@@ -931,7 +1297,9 @@ export async function checkPageCsp(files: readonly string[], sources: ReadonlyMa
 // nothing writes nothing.
 //
 // theme.ts's own themes and axes are in it too (AppTheme), in an app that has any.
-export function pageRoutesTypes(patterns: readonly string[], theme: ThemeSettings | null = null): string {
+//
+// And the islands of other frameworks, each with its props (adapter-build.ts).
+export function pageRoutesTypes(patterns: readonly string[], theme: ThemeSettings | null = null, islands: readonly string[] = []): string {
   const keys = [...new Set(patterns.map(patternToKey))].sort();
   return [
     "// generated by borgo - do not edit",
@@ -942,18 +1310,22 @@ export function pageRoutesTypes(patterns: readonly string[], theme: ThemeSetting
     ...keys.map((key) => `    ${JSON.stringify(key)}: true;`),
     "  }",
     ...themeTypes(theme),
+    ...islands,
     "}",
     "",
   ].join("\n");
 }
 
+// the islands of islands/ that an adapter of client.config.ts answers for
+const adapterIslandsOf = (config: ClientConfig | null) => (config?.adapters?.length ? listAdapterIslands(checkAdapters(config.adapters)) : []);
+
 // images.ts's runtime settings, for the go front to read at boot: it serves
 // /_image by them, and <Image> writes its addresses by the same widths and
 // formats. borgo dev asks for them before its first build of the pages, since
 // it starts the go side first
-export async function writeRuntimeImages(config = readImagesConfig()) {
+export async function writeRuntimeImages(config = readImagesConfig(), dev = false) {
   const runtime = resolveRuntimeImages(await config);
-  if (runtime) await writeIfChanged(`${genDir}/images.json`, `${JSON.stringify(runtime)}\n`);
+  if (runtime) await writeIfChanged(`${genDir}/images.json`, `${JSON.stringify(runtimeImagesFile(runtime, dev))}\n`);
   else rmSync(`${genDir}/images.json`, { force: true });
   return runtime;
 }
@@ -976,9 +1348,23 @@ function themeTypes(theme: ThemeSettings | null): string[] {
   ];
 }
 
-export async function generateManifest(dev = false, imagesConfig?: Promise<ImagesConfig | null>) {
+// page file -> the files of the layouts around it, outermost first, from the
+// same chain the manifest imports them by
+export function layoutFilesOf(pageFiles: readonly string[], layoutsFor: (file: string) => string[]): Record<string, string[]> {
+  const chains: Record<string, string[]> = {};
+  for (const file of [...pageFiles].sort()) chains[file] = layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`);
+  return chains;
+}
+
+// the record of each package as the last manifest checked it, by name
+let buildSurfaces: { dev: boolean; record: Record<string, string> } | null = null;
+
+export const NO_PAGES = "no pages/ directory here - run borgo from the app root (the folder holding pages/)";
+
+export async function generateManifest(dev = false, imagesConfig?: Promise<ImagesConfig | null>, clientConfig?: ClientConfig | null) {
+  const adapterIslands = adapterIslandsOf(clientConfig === undefined ? await readClientConfig() : clientConfig);
   if (!existsSync("pages")) {
-    throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
+    throw new Error(NO_PAGES);
   }
   // before the first generated file: that is what a later boot mistakes for a finished build
   markBuildStarted();
@@ -998,16 +1384,37 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
 
   const special = (f: string) => f.split("/").pop()!.startsWith("_");
 
+  // packages.ts: the pages each package mounts join the route table under the
+  // names a file of pages/ would have from there ("../node_modules/cms/pages/a.tsx")
+  const packages = await readPackages();
+  if (packages) checkPackages(packages);
+  const mounted = packages ? mountPages(packages) : [];
+  registerPackagePages(mounted);
+  buildPackages = { dir: process.cwd(), list: packages, mounted };
+  const packageFiles = mounted.flatMap((m) => m.files);
+  const mountedOf = (file: string) => (mounted.length ? (mounted.find((m) => file.startsWith(`${m.key}/`)) ?? null) : null);
+
   const sources = new Map<string, string>();
-  for (const f of files) sources.set(f, await Bun.file(`pages/${f}`).text());
+  for (const f of [...files, ...packageFiles]) sources.set(f, await Bun.file(`pages/${f}`).text());
 
   // a full basename: `endsWith("_layout.tsx")` made pages/post_layout.tsx a
   // phantom layout importing "../pages/post/_layout"
-  const layoutDirs = files
-    .filter((f) => f === "_layout.tsx" || f.endsWith("/_layout.tsx"))
+  // (2.0) the folders (@name)/ are the layouts' slots: their files are no pages
+  const slotPlan = planSlots(files);
+  const appLayoutDirs = files
+    .filter((f) => !slotPlan.isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx")))
     .map((f) => f.slice(0, -"_layout.tsx".length).replace(/\/$/, ""));
+  // the app's first, so that a layout's number does not move when a package is listed
+  const layoutDirs = [...appLayoutDirs, ...packageFiles.filter((f) => f.endsWith("/_layout.tsx")).map((f) => f.slice(0, -"/_layout.tsx".length))];
+  // a package's page: the app's layouts above its mount, by address, then its
+  // own. Known once the app's pages are routed (below): a translation of
+  // i18n.ts moves the addresses a folder of pages/[lang]/ is above
+  const chains = new Map<string, AppChain>();
+  const aboveMount = (m: MountedPackage) => chains.get(m.name)?.chain ?? [];
 
   const layoutsFor = (file: string) => {
+    const pkg = mountedOf(file);
+    if (pkg) return [...aboveMount(pkg), ...packageLayoutsOf(pkg, file, layoutDirs)];
     const parts = file.split("/").slice(0, -1);
     const chain: string[] = [];
     for (let i = 0; i <= parts.length; i++) {
@@ -1017,25 +1424,125 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     return chain;
   };
 
+  const errorPages = ["_404.tsx", "_500.tsx"].filter((f) => files.includes(f));
+  slotPlan.check([...files.filter((f) => !special(f) && !slotPlan.isSlotFile(f)), ...errorPages]);
+  for (const f of files) {
+    if (!slotPlan.isSlotFile(f) || special(f)) continue;
+    const refusal = slotPageRefusal(f, exportScannerTsx.scan(sources.get(f)!).exports);
+    if (refusal) throw new Error(refusal);
+  }
   const pageFiles = files
-    .filter((f) => !special(f))
+    .filter((f) => !special(f) && !slotPlan.isSlotFile(f))
     .map((file) => ({ file, pattern: filePathToPattern(file) }))
     .sort((a, b) => compareRoutes(a.pattern, b.pattern));
   refuseUnroutable(pageFiles);
+  for (const note of slotLookalikes(files)) console.warn(`  ${c.terracotta(g.change)} ${note}`);
+  refuseGroupAddresses(files, sources);
 
   // i18n.ts names the languages: every page under pages/[lang]/ becomes one
   // route per language, at its translated address
   const i18n = await reads.i18n;
-  const pages: LocalizedRoute[] = i18n ? localizeRoutes(pageFiles, i18n) : pageFiles;
+  const appPages: LocalizedRoute[] = i18n ? localizeRoutes(pageFiles, i18n) : pageFiles;
+  // a package's pages after the app's are known, at the addresses the app's
+  // really have: an address two files claim is refused, whoever they are
+  const packagePages = mounted.flatMap((m) => m.pages.map((page) => ({ file: page.file, pattern: page.pattern })));
+  if (packagePages.length) {
+    refuseUnroutable(packagePages);
+    refuseMountCollisions(appPages, mounted);
+  }
+  // an address of the app's a package's page would answer first, and the
+  // layouts of the app that stand above each mount - or the build stops
+  const takenOver = refuseMountOverlaps(appPages, mounted, packages?.choices);
+  for (const m of mounted) {
+    chains.set(
+      m.name,
+      appLayoutChain(m.name, m.mount, appLayoutDirs, {
+        languages: i18n ? [...new Set(i18n.languages.map((lang) => languagePrefix(i18n, lang)))].map((prefix) => prefix.split("/").filter(Boolean)) : undefined,
+        routes: appPages,
+        under: packages?.choices[m.name]?.under,
+      }),
+    );
+  }
+  for (const m of mounted) {
+    if (m.layout !== "app") continue;
+    for (const dir of aboveMount(m)) {
+      const slot = files.find((f) => (dir ? f.startsWith(`${dir}/`) : true) && isSlotFolder((dir ? f.slice(dir.length + 1) : f).split("/")[0]!));
+      if (slot) {
+        throw new Error(
+          `package ${m.name} is mounted at ${m.mount} inside the app's layout pages/${dir ? dir + "/" : ""}_layout.tsx, which has slots (pages/${slot}): a package's pages have no page for a slot - ` +
+            `mount it with pages.layout "own", where the app's guards above ${m.mount} still run [BORGO_E9013]`,
+        );
+      }
+    }
+  }
+  // what each package adds, against what the app accepted of it: packages.lock.json
+  const packageHeads = new Map<string, PackageHeads>();
+  // each package's notes for coding agents, read once in a build: the lock's
+  // hash and the block of AGENTS.md are of this one text
+  const packageNotes = new Map<string, string | null>();
+  if (packages) {
+    const goHalf = readGoPackages() ?? [];
+    const surfaces: Record<string, PackageSurface> = {};
+    for (const pkg of packages) {
+      // asked once per mode in a build: the lock, the manifest and
+      // .borgo/packages.json are written from this one answer
+      packageHeads.set(pkg.name, resolveHeads(pkg));
+      packageNotes.set(pkg.name, agentsText(pkg));
+      const m = mounted.find((one) => one.name === pkg.name);
+      const { name: _name, module: _module, ...go } = (goHalf.find((one) => one.name === pkg.name) ?? {}) as Record<string, unknown>;
+      surfaces[pkg.name] = packageSurface(pkg, {
+        pages: m?.pages.map((one) => one.pattern),
+        behind: m ? aboveMount(m).map((dir) => `pages/${dir ? dir + "/" : ""}_layout.tsx`) : undefined,
+        notBehind: m ? chains.get(m.name)!.skipped.map((dir) => `pages/${dir ? dir + "/" : ""}_layout.tsx`) : undefined,
+        over: takenOver[pkg.name],
+        go: Object.keys(go).length ? go : null,
+        heads: packageHeads.get(pkg.name),
+        agents: notesHash(packageNotes.get(pkg.name)!),
+      });
+    }
+    // a package mounted in main.go that packages.ts does not list has a Go half alone
+    for (const one of goHalf) {
+      if (Object.hasOwn(surfaces, one.name)) continue;
+      const { name: _name, module: _module, ...go } = one as unknown as Record<string, unknown>;
+      surfaces[one.name] = { go };
+    }
+    checkLock(surfaces);
+    buildSurfaces = { dev, record: Object.fromEntries(packages.map((pkg) => [pkg.name, bootText(pkg, dev, packageHeads.get(pkg.name)![dev ? "dev" : "build"])])) };
+  } else if (existsSync(PACKAGES_LOCK) || (readGoPackages() ?? []).length) {
+    const surfaces: Record<string, PackageSurface> = {};
+    for (const one of readGoPackages() ?? []) {
+      const { name: _name, module: _module, ...go } = one as unknown as Record<string, unknown>;
+      surfaces[one.name] = { go };
+    }
+    checkLock(surfaces);
+  }
+  const pages: LocalizedRoute[] = packagePages.length ? [...appPages, ...packagePages].sort((a, b) => compareRoutes(a.pattern, b.pattern)) : appPages;
   const moduleOf = new Map<string, string>();
   for (const p of pages) if (!moduleOf.has(p.file)) moduleOf.set(p.file, `page${moduleOf.size}`);
   const localizedFields = (p: LocalizedRoute) =>
     (p.i18n ? `, i18n: ${JSON.stringify(p.i18n)}` : "") + (p.fixed ? `, fixed: ${JSON.stringify(p.fixed)}` : "");
 
   warnDeadRoutes(pages);
-  await checkPageCsp(files, sources, process.cwd(), dev);
+  await checkPageCsp([...files, ...packageFiles], sources, process.cwd(), dev, (file, value) => {
+    // a page or a layout of a package: its csp is no wider than the record's,
+    // which is the one packages.lock.json pins. A file the build cannot load
+    // on its own, or whose export this reading of its text misses, is held to
+    // the same by the server before it listens (packages-runtime.ts)
+    const m = mountedOf(file);
+    const pkg = m && packages?.find((one) => one.name === m.name);
+    const why = m && pkg ? pageCspRefusal(pkg, file.slice(m.key.length + 1), value) : null;
+    if (why) throw Object.assign(new Error(why), { code: "BORGO_E9020" });
+  });
   const redirectsFile = await reads.redirects;
-  const redirectEntries = redirectsFile?.redirects ?? null;
+  // i18n.ts's "as-needed" sends /<default language>/... to the address without
+  // it: entries of the same table, after the app's own, and not where the app
+  // wrote a redirect of that address itself
+  const ownRedirects = redirectsFile?.redirects ?? null;
+  const shapeOfFrom = (from: unknown) => (typeof from === "string" ? from.replace(/\[\[?(\.\.\.)?\w+\]?\]/g, ":") : "");
+  const languageRedirects = (i18n ? asNeededRedirects(i18n) : []).filter(
+    (ours) => !(Array.isArray(ownRedirects) ? ownRedirects : []).some((own) => shapeOfFrom((own as { from?: unknown } | null)?.from) === shapeOfFrom(ours.from)),
+  );
+  const redirectEntries = languageRedirects.length && (ownRedirects === null || Array.isArray(ownRedirects)) ? [...(ownRedirects ?? []), ...languageRedirects] : ownRedirects;
   const hosts = redirectsFile?.hosts ?? null;
   const trailingSlash = redirectsFile?.trailingSlash ?? null;
   const redirects = redirectEntries
@@ -1045,9 +1552,13 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const site = await reads.site;
   const sites = await reads.sites;
   if (sites) refuseSitesConflicts(sites, { i18n, ...site }, hosts);
+  if (existsSync(TENANTS_FILE)) refuseWithTenants({ sites, i18n, ...site });
   const theme = await reads.theme;
-  const imagesRuntime = await writeRuntimeImages(reads.images);
-  const imagesForPages = imagesRuntime ? { widths: imagesRuntime.widths, formats: imagesRuntime.formats } : null;
+  const imagesRuntime = await writeRuntimeImages(reads.images, dev);
+  // the list of other sites goes to the pages too: an <Image> of an address off it says so where it is written
+  const imagesForPages = imagesRuntime
+    ? { widths: imagesRuntime.widths, formats: imagesRuntime.formats, ...(imagesRuntime.remote ? { remote: imagesRuntime.remote.patterns } : {}) }
+    : null;
   await writeIfChanged(
     `${genDir}/images-runtime.gen.ts`,
     ["// generated by borgo - do not edit", `export const imagesRuntime: unknown = ${JSON.stringify(imagesForPages)};`, ""].join("\n"),
@@ -1070,19 +1581,88 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
   );
   // a file whose origin is given where the app runs: built, and said once
-  for (const file of sites ? [] : originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
+  for (const file of sites || existsSync(TENANTS_FILE) ? [] : originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
     console.warn(`  ${c.terracotta(g.change)} ${file} names no origin, nor does i18n.ts ${g.dot} the app boots only where ${ORIGIN_ENV} is set, https://example.com`);
   }
 
   const layoutName = (dir: string) => `layout${layoutDirs.indexOf(dir)}`;
-  const chainFor = (file: string) => layoutsFor(file).map(layoutName).join(", ");
-  const layoutImports = layoutDirs.map(
-    (dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`,
-  );
+  // (packages) a package mounted with its own layout is not framed by the
+  // app's layouts above its mount, and is still behind them: each is there as
+  // a gate - its guard, then its loader - that renders nothing of its own
+  const gateDirs = [...new Set(mounted.filter((m) => m.layout === "own").flatMap(aboveMount))];
+  const gateName = (dir: string) => `gate${layoutDirs.indexOf(dir)}`;
+  const chainFor = (file: string) => {
+    const pkg = mountedOf(file);
+    if (!pkg || pkg.layout !== "own") return layoutsFor(file).map(layoutName).join(", ");
+    const above = aboveMount(pkg);
+    return layoutsFor(file).map((dir, at) => (at < above.length ? gateName(dir) : layoutName(dir))).join(", ");
+  };
+  const layoutImports = [
+    ...(gateDirs.length ? ['import { gateLayout } from "borgo-framework/router";'] : []),
+    ...layoutDirs.map((dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`),
+    ...gateDirs.map((dir) => `const ${gateName(dir)} = gateLayout(${layoutName(dir)}, ${JSON.stringify(`${dir ? dir + "/" : ""}_layout.tsx`)});`),
+  ];
+
+  // the slot pages each route shows, one object per layout of its chain;
+  // nothing for a route none of whose layouts has a slot, which is then
+  // written as it always was
+  const slotsOf = new Map<string, Array<Record<string, string>>>();
+  const shownSlots = (file: string) => {
+    // a package's page is in no slot plan: refused above where a layout around it has slots
+    if (mountedOf(file)) return null;
+    if (!slotsOf.has(file)) slotsOf.set(file, slotPlan.of(file));
+    const shown = slotsOf.get(file)!;
+    return shown.some((layer) => Object.keys(layer).length) ? shown : null;
+  };
+  // the interceptors of the layouts above each page: asked for by a navigation
+  // from it, so the 404 page, which no navigation is from, has none
+  const interceptsOf = new Map<string, ReturnType<SlotPlan["intercepts"]>>();
+  const isServerPage = (file: string) => parseHydrate(sources.get(file)!) === "false";
+  for (const { file } of pageFiles) {
+    const found = slotPlan.intercepts(file);
+    for (const one of found) {
+      if (!isServerPage(one.target)) continue;
+      if (!rendererSwitches().navigationBuild) {
+        throw new Error(
+          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false: a page that ships no JavaScript is never reached by a client navigation, so nothing is ever shown in its place - delete the interceptor, let the page hydrate, or build and start with BORGO_ENGINE=2 and BORGO_NAVIGATION=1, which go from one such page to another without loading it [BORGO_E4006]`,
+        );
+      }
+      // from a hydrated page a server page is a page of its own: only another server page has it over itself
+      if (!pageFiles.some((page) => isServerPage(page.file) && slotPlan.intercepts(page.file).some((it) => it.file === one.file))) {
+        throw new Error(
+          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false, and every page under its layout hydrates: such a page is shown over one that says hydrate = false too, so nothing is ever shown in its place - delete the interceptor, or let pages/${one.target} hydrate [BORGO_E4006]`,
+        );
+      }
+    }
+    if (found.length) interceptsOf.set(file, found);
+  }
+  const slotModules = [
+    ...new Set([
+      ...[...pageFiles.map((p) => p.file), ...errorPages].flatMap((file) => (shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))),
+      ...[...interceptsOf.values()].flatMap((found) => found.map((one) => one.file)),
+    ]),
+  ].sort();
+  const slotName = (file: string) => `slot${slotModules.indexOf(file)}`;
+  const slotImport = (file: string) => `import * as ${slotName(file)} from "../pages/${file.replace(/\.tsx$/, "")}";`;
+  // (`client`: what the bundle of the hydrated pages holds. An interceptor of a server page is drawn on the server)
+  const slotsField = (file: string, client = false) => {
+    const shown = shownSlots(file);
+    if (!shown) return "";
+    const layer = (slots: Record<string, string>) => {
+      const entries = Object.entries(slots).map(([name, slot]) => `${JSON.stringify(name)}: ${slotName(slot)}`);
+      return entries.length ? `{ ${entries.join(", ")} }` : "{}";
+    };
+    return `, slots: [${shown.map(layer).join(", ")}]${interceptsField(file, client)}`;
+  };
+  const interceptsField = (file: string, client: boolean) => {
+    const found = interceptsOf.get(file)?.filter((one) => !client || !isServerPage(one.target));
+    if (!found?.length) return "";
+    return `, intercepts: [${found.map((one) => `{ layout: ${one.layout}, slot: ${JSON.stringify(one.slot)}, target: ${JSON.stringify(one.target)}, module: ${slotName(one.file)} }`).join(", ")}]`;
+  };
 
   const specialRoute = (file: string, name: string) =>
     files.includes(file)
-      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}] };`
+      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}]${slotsField(file)} };`
       : `export const ${name}: Route | null = null;`;
 
   // middleware.ts at the root of the app: imported by this server manifest
@@ -1094,6 +1674,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "// generated by borgo - do not edit",
     'import type { Route } from "borgo-framework/router";',
     ...layoutImports,
+    ...slotModules.map(slotImport),
     ...[...moduleOf].map(([file, name]) => `import * as ${name} from "../pages/${file.replace(/\.tsx$/, "")}";`),
     ...(files.includes("_404.tsx") ? ['import * as notFoundPage from "../pages/_404";'] : []),
     ...(files.includes("_500.tsx") ? ['import * as serverErrorPage from "../pages/_500";'] : []),
@@ -1104,11 +1685,12 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(site.feeds ? ['import { feeds as feedsConfig } from "../feeds";'] : []),
     ...(site.llms ? ['import { llms as llmsConfig } from "../llms";'] : []),
     ...(sites ? ['import { sites as sitesConfig } from "../sites";'] : []),
+    ...(packages ? ['import packagesConfig from "../packages";'] : []),
     "",
     "export const routes: Route[] = [",
     ...pages.map(
       (p) =>
-        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${localizedFields(p)} },`,
+        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${slotsField(p.file)}${localizedFields(p)} },`,
     ),
     "];",
     specialRoute("_404.tsx", "notFound"),
@@ -1125,9 +1707,33 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
     ...(site.llms ? ["export const llms: unknown = llmsConfig;"] : []),
     ...(sites ? ["export const sites: unknown = sitesConfig;"] : []),
+    // packages.ts: the list the render service reads its head tags, its policy and its settings from
+    ...(packages ? ["export const packages: unknown = packagesConfig;"] : []),
+    // what the build checked of each record, for the boot to hold the record to
+    ...(packages ? [`export const packagesChecked: Record<string, string> = ${JSON.stringify(buildSurfaces?.record ?? {})};`] : []),
+    // and which package each mounted page file is of, for `borgo routes`
+    ...(mounted.length ? [`export const packageFiles: Record<string, { package: string; file: string }> = ${JSON.stringify(Object.fromEntries(mounted.flatMap((m) => m.files.map((f) => [f, { package: m.name, file: f.slice(m.key.length + 1) }]))))};`] : []),
     ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),
     ...(pwa ? [`export const pwaHead: unknown = ${JSON.stringify(pwa.head)};`] : []),
     ...(imagesForPages ? [`export const imagesRuntime: unknown = ${JSON.stringify(imagesForPages)};`] : []),
+    // each page's layout files, outermost first: what `borgo routes` prints
+    `export const layoutFiles: Record<string, string[]> = ${JSON.stringify(layoutFilesOf([...moduleOf.keys(), ...["_404.tsx", "_500.tsx"].filter((f) => files.includes(f))], layoutsFor))};`,
+    // and each page's slot files, per layout of its chain - in an app that has slots
+    ...(slotModules.length
+      ? [
+          `export const slotFiles: Record<string, Array<Record<string, string>>> = ${JSON.stringify(
+            Object.fromEntries([...moduleOf.keys(), ...errorPages].sort().flatMap((file) => (shownSlots(file) ? [[file, shownSlots(file)!]] : []))),
+          )};`,
+        ]
+      : []),
+    // and the interceptors a navigation from each page may be shown in
+    ...(interceptsOf.size
+      ? [
+          `export const interceptFiles: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>> = ${JSON.stringify(
+            Object.fromEntries([...interceptsOf].sort(([a], [b]) => (a < b ? -1 : 1))),
+          )};`,
+        ]
+      : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
@@ -1141,22 +1747,51 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     rmSync(`${genDir}/site.json`, { force: true });
   }
 
+  // (dev) the frames of every page the browser renders, and the islands, by a
+  // way in of their own: how an edit of one reaches a page that is open (dev-graph.ts)
+  const devFrames = (rows: string[]) => [
+    "// generated by borgo - do not edit",
+    'import type { ClientRoute } from "borgo-framework/runtime";',
+    ...(adapterIslands.length ? ['import { islands as ours } from "./islands.gen";', 'import { adapters } from "./adapters.gen";'] : ['import { islands } from "./islands.gen";']),
+    ...layoutImports,
+    ...slotModules.filter((file) => clientSlotFiles.has(file)).map(slotImport),
+    "",
+    'export const frames: Record<string, Pick<ClientRoute, "layouts" | "slots" | "intercepts">> = {',
+    ...rows.map((file) => `  ${JSON.stringify(file)}: { layouts: [${chainFor(file)}]${slotsField(file, true)} },`),
+    "};",
+    adapterIslands.length ? "export const islands = { ...ours, ...adapters };" : "export { islands };",
+    "",
+  ].join("\n");
+
   // hydrate=false pages ship no js at all
   const hydrateOf = new Map<string, string>();
-  for (const p of pages) hydrateOf.set(p.file, parseHydrate(sources.get(p.file)!));
-  if (files.includes("_404.tsx")) hydrateOf.set("_404.tsx", parseHydrate(sources.get("_404.tsx")!));
+  for (const file of [...pages.map((p) => p.file), ...(files.includes("_404.tsx") ? ["_404.tsx"] : [])])
+    hydrateOf.set(
+      file,
+      parseHydrate(sources.get(file)!, () =>
+        console.warn(`  ${c.red(g.err)} pages/${file}: its hydrate export is not read, and the page hydrates - write it as a statement of its own: export const hydrate = false`),
+      ),
+    );
 
   const clientEntry = (pattern: string, file: string, fixed?: Record<string, string>) => {
     const importPath = `../pages/${file.replace(/\.tsx$/, "")}`;
     const fixes = fixed ? `, fixed: ${JSON.stringify(fixed)}` : "";
-    return `{ pattern: ${JSON.stringify(pattern)}, file: ${JSON.stringify(file)}, hydrate: ${hydrateOf.get(file)}, load: () => import(${JSON.stringify(importPath)}), layouts: [${chainFor(file)}]${fixes} }`;
+    return `{ pattern: ${JSON.stringify(pattern)}, file: ${JSON.stringify(file)}, hydrate: ${hydrateOf.get(file)}, load: () => import(${JSON.stringify(importPath)}), layouts: [${chainFor(file)}]${slotsField(file, true)}${fixes} }`;
   };
 
   const clientPages = pages.filter((p) => hydrateOf.get(p.file) !== "false");
+  // the slot pages of the pages the browser renders: with the layouts, in the entry
+  const clientSlotFiles = new Set(
+    [...clientPages.map((p) => p.file), ...(files.includes("_404.tsx") && hydrateOf.get("_404.tsx") !== "false" ? ["_404.tsx"] : [])].flatMap((file) => [
+      ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer)),
+      ...(interceptsOf.get(file) ?? []).filter((one) => !isServerPage(one.target)).map((one) => one.file),
+    ]),
+  );
   const clientManifest = [
     "// generated by borgo - do not edit",
     'import type { ClientRoute } from "borgo-framework/runtime";',
     ...layoutImports,
+    ...slotModules.filter((file) => clientSlotFiles.has(file)).map(slotImport),
     "",
     "export const routes: ClientRoute[] = [",
     ...clientPages.map((p) => `  ${clientEntry(p.pattern, p.file, p.fixed)},`),
@@ -1167,12 +1802,19 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/client-routes.gen.ts`, clientManifest);
+  if (dev) {
+    const framed = [...new Set(clientPages.map((p) => p.file)), ...(files.includes("_404.tsx") && hydrateOf.get("_404.tsx") !== "false" ? ["_404.tsx"] : [])];
+    await writeIfChanged(`${genDir}/${FRAMES_ENTRY}`, devFrames(framed));
+    await writeIfChanged(`${genDir}/${VENDOR_ENTRY}`, vendorSource(readVendors(genDir)));
+  }
   // the addresses href() is typed by: types alone, read by tsc and never bundled
-  await writeIfChanged(`${genDir}/page-routes.d.ts`, pageRoutesTypes(pages.map((p) => p.pattern), theme));
+  await writeIfChanged(`${genDir}/page-routes.d.ts`, pageRoutesTypes(pages.map((p) => p.pattern), theme, writeIslandTypes(adapterIslands, genDir, (path, text) => {
+    if (!existsSync(path) || readFileSync(path, "utf8") !== text) writeFileSync(path, text);
+  })));
 
-  // registered eagerly: island code rides with the entry, client="visible" defers only the hydration
+  // registered together: the first island a page takes over brings the code of all of them
   const islandFiles = existsSync("islands")
-    ? [...new Glob("*.tsx").scanSync("islands")].sort()
+    ? [...new Glob("*.tsx").scanSync("islands")].filter((file) => !adapterIslands.some((island) => island.file === `islands/${file}`)).sort()
     : [];
   const islandsManifest = [
     "// generated by borgo - do not edit",
@@ -1185,6 +1827,10 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/islands.gen.ts`, islandsManifest);
+  // what <Island> is registered with in the browser: createElement, and in an
+  // app with islands of another framework the one that knows them (adaptersSource)
+  const adaptersImport = adapterIslands.length ? ['import { adapters, islandElement } from "./adapters.gen";'] : [];
+  const registerLine = adapterIslands.length ? "registerIslands({ ...islands, ...adapters }, islandElement);" : "registerIslands(islands, createElement);";
 
   // the refresh runtime must install itself before react loads: its own module,
   // imported first. the globals are the real implementations, not stubs: bun's
@@ -1213,63 +1859,178 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const themeImport = themeClient ? ['import { configureTheme } from "borgo-framework/internal";'] : [];
   const themeLines = themeClient ? [`configureTheme(${JSON.stringify(themeClient)});`] : [];
 
+  // (2.0) what only some apps use is asked for only by their entries, so that
+  // a page of an app without it downloads none of its code: the slots and the
+  // intercepted navigations (with slotsDefine, which folds them out of the
+  // runtime), and the list of other sites an <Image> may name
+  const slots = clientSlotFiles.size > 0;
+  const remoteImages = !!imagesForPages && "remote" in imagesForPages;
+  const remoteImport = remoteImages ? ['import { registerImageRemote } from "borgo-framework/internal";'] : [];
+  // nothing is registered where images.ts turns no runtime images on: what
+  // reads the registry finds none either way, and the import above the call
+  // is then one the bundler drops with what it names
+  const imageLines = [...(imagesForPages ? ["registerImageRuntime(imagesRuntime);"] : []), ...(remoteImages ? ["registerImageRemote(imagesRuntime);"] : [])];
+
   // react is imported from inside the app and handed to the runtime, so a
   // linked borgo checkout never brings a second copy into the bundle
   const entry = [
     "// generated by borgo - do not edit",
     ...(dev ? ['import "./refresh";'] : []),
-    'import { Component, Fragment, createContext, createElement, useContext, useSyncExternalStore } from "react";',
+    `import { Component, Fragment, ${slots ? "Suspense, " : ""}createContext, createElement, useContext, useSyncExternalStore } from "react";`,
     'import { flushSync, preload } from "react-dom";',
-    'import { hydrateRoot } from "react-dom/client";',
+    `import { ${navigationBuild(dev) ? "createRoot, " : ""}hydrateRoot } from "react-dom/client";`,
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
+    ...remoteImport,
     ...themeImport,
     'import { mount } from "borgo-framework/runtime";',
     'import { routes, notFound } from "./client-routes.gen";',
     'import { islands } from "./islands.gen";',
+    ...adaptersImport,
     'import { imagesRuntime } from "./images-runtime.gen";',
     "",
-    "registerImageRuntime(imagesRuntime);",
-    "registerIslands(islands, createElement);",
+    ...imageLines,
+    registerLine,
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
     ...themeLines,
-    `mount({ createElement, hydrateRoot, Component, routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
+    // (mount registers the islands again after an edit, with the createElement it was given)
+    `mount({ createElement${adapterIslands.length ? ": islandElement" : ""}, hydrateRoot, Component, ${slots ? "Suspense, " : ""}routes, notFound, flushSync${navigationBuild(dev) ? ", createRoot" : ""}${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/client.tsx`, entry);
 
-  // for hydrate=false pages that use islands: hydrates the island markers only
-  const islandsEntry = [
-    "// generated by borgo - do not edit",
-    'import { Fragment, createContext, createElement, useContext, useSyncExternalStore } from "react";',
-    'import { preload } from "react-dom";',
-    'import { hydrateRoot } from "react-dom/client";',
-    'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
-    ...themeImport,
-    'import { mountIslands } from "borgo-framework/runtime";',
-    'import { islands } from "./islands.gen";',
-    'import { imagesRuntime } from "./images-runtime.gen";',
-    "",
-    "registerImageRuntime(imagesRuntime);",
-    "registerIslands(islands, createElement);",
-    "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
-    ...themeLines,
-    "mountIslands({ createElement, hydrateRoot, islands });",
-    "",
-  ].join("\n");
-  await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry);
+  // for hydrate=false pages that use islands: hydrates the island markers only. Two files: what such a page
+  // asks for, which reads its islands and waits, and what that one downloads when the first of them is to live -
+  // React, the islands, and what they read of borgo.
+  // `shown`: the app's server pages have "use client" boundaries too (BORGO_ENGINE=2), whose server children may
+  // hold an island that is shown later - known once the pages' graphs are read, so the entry is written then
+  const islandsEntry = (shown: boolean) =>
+    [
+      "// generated by borgo - do not edit",
+      ...themeImport,
+      'import { mountIslands } from "borgo-framework/runtime";',
+      "",
+      ...themeLines,
+      `const names = ${JSON.stringify(Object.fromEntries(islandFiles.map((file) => [file.replace(/\.tsx$/, ""), 1])))};`,
+      `${shown ? ISLANDS_DOOR : ""}mountIslands({ names, load: () => import("./islands-react") });`,
+      "",
+    ].join("\n");
+  await writeIfChanged(
+    `${genDir}/islands-react.tsx`,
+    [
+      "// generated by borgo - do not edit",
+      'import { Fragment, createContext, createElement, useContext, useSyncExternalStore } from "react";',
+      'import { preload } from "react-dom";',
+      `import { ${navigationBuild(dev) ? "createRoot, " : ""}hydrateRoot } from "react-dom/client";`,
+      'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
+      ...remoteImport,
+      'import { islandsReact } from "borgo-framework/runtime";',
+      'import { islands } from "./islands.gen";',
+      ...adaptersImport,
+      'import { imagesRuntime } from "./images-runtime.gen";',
+      "",
+      ...imageLines,
+      registerLine,
+      "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
+      `export const react = islandsReact({ createElement, hydrateRoot, ${navigationBuild(dev) ? "createRoot, " : ""}islands${islandScopeBuild() ? ", scoped: true" : ""} });`,
+      "",
+    ].join("\n"),
+  );
+  // (a build without the switch has no boundaries to wait for: its entry is what it was, written here)
+  if (!islandScopeBuild()) await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry(false));
 
-  return { hasIslands: islandFiles.length > 0, pwa, theme };
+  // BORGO_ENGINE=2: the pages that are never hydrated, each with the files it is rendered from - where the
+  // build looks for "use client" modules (boundaries.ts). None without the switch
+  const serverPages = islandScopeBuild()
+    ? [...pages.map((p) => p.file), ...(files.includes("_404.tsx") ? ["_404.tsx"] : [])]
+        .filter((file) => hydrateOf.get(file) === "false")
+        .map((file) => ({
+          file,
+          layouts: layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`),
+          roots: [file, ...layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`), ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))].map((f) => `pages/${f}`),
+        }))
+    : [];
+  // BORGO_NAVIGATION=1: what is shown over a server page in the place of another one. Each is drawn by itself, so it has
+  // its templates, its components and its entry as a page has (navigation-build.ts)
+  const overs: Over[] = [];
+  if (navigationBuild(dev))
+    for (const from of pages) {
+      if (hydrateOf.get(from.file) !== "false") continue;
+      for (const { layout, slot, file, target } of interceptsOf.get(from.file) ?? []) {
+        if (hydrateOf.get(target) !== "false") continue;
+        const dir = layoutsFor(from.file)[layout]!;
+        const name = `${dir ? dir + "/" : ""}_layout.tsx`;
+        let over = overs.find((one) => one.file === file && one.target === target && one.layout === name);
+        if (!over) overs.push((over = { file, target, layout: name, slot, ways: [] }));
+        // (between two pages of one language: router.ts, interceptFor)
+        const to = pages.filter((to) => to.file === target && (to.fixed?.lang ?? null) === (from.fixed?.lang ?? null)).map((to) => to.pattern);
+        const way = over.ways.find((one) => one.to.join("\n") === to.join("\n"));
+        if (way) way.from.push(from.pattern);
+        else if (to.length) over.ways.push({ from: [from.pattern], to });
+      }
+    }
+  // whether any page is hydrated as a whole: with the islands, what the pages' own bundle is for
+  const hydratedPages = [...pages.map((p) => p.file), ...(files.includes("_404.tsx") ? ["_404.tsx"] : [])].some((file) => hydrateOf.get(file) !== "false");
+  // what packages.ts adds beside the route table: each package's .d.ts files,
+  // the admin entries, and the record `borgo doctor`, `borgo routes` and the
+  // build's own report read
+  const packageTypes = packages ? await writePackageTypes(packages, dev) : {};
+  if (packages || existsSync(".borgo/admin.gen.ts")) await writeAdmin(packages ?? []);
+  if (packages) await writeIfChanged(PACKAGES_SUMMARY, `${JSON.stringify(summarize(packages, mounted, packageTypes, dev, packageHeads), null, 2)}\n`);
+  else rmSync(PACKAGES_SUMMARY, { force: true });
+  if (packages && existsSync("AGENTS.md")) {
+    const agents = withPackagesAgents(readFileSync("AGENTS.md", "utf8"), packagesAgentsBlock(packages, packageNotes));
+    if (agents !== null) {
+      writeFileSync("AGENTS.md", agents);
+      console.log(`  ${c.terracotta(g.change)} AGENTS.md ${c.dim(`${g.dot} the packages' block was written again from ${PACKAGES_FILE}`)}`);
+    }
+  }
+
+  // what is drawn on the server alone, and what the browser is sent beside it: not-in-browser.ts
+  const rootsOf = (file: string) => [file, ...layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`), ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))].map((f) => `pages/${f}`);
+  const all = [...hydrateOf];
+  const still = {
+    drawn: [...all.filter(([, hydrate]) => hydrate === "false").map(([file]) => ({ file, roots: rootsOf(file) })), ...(files.includes("_500.tsx") ? [{ file: "_500.tsx", roots: ["pages/_500.tsx"] }] : [])],
+    sent: [...new Set([...all.filter(([, hydrate]) => hydrate !== "false").flatMap(([file]) => rootsOf(file)), ...islandFiles.map((file) => `islands/${file}`), ...adapterIslands.map((one) => one.file)])],
+  };
+
+  return { still, hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, runtimeImages: !!imagesForPages, remoteImages, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
+}
+
+// packages.ts as the last generateManifest of this process read it: what the
+// stylesheet and the bundles are built with. undefined before the first
+let buildPackages: { dir: string; list: readonly PackageRecord[] | null; mounted: MountedPackage[] } | undefined;
+async function packagesOfBuild(): Promise<{ list: readonly PackageRecord[] | null; mounted: MountedPackage[] }> {
+  if (!buildPackages || buildPackages.dir !== process.cwd()) {
+    const list = await readPackages();
+    if (list) checkPackages(list);
+    buildPackages = { dir: process.cwd(), list, mounted: list ? mountPages(list) : [] };
+  }
+  return buildPackages;
+}
+
+// what each package adds, as `borgo build` prints it after the routes
+export function packagesReport(dir = process.cwd()): string[] {
+  const file = readPackagesFile(dir);
+  const go = readGoPackages(dir);
+  if (!file && !go?.length) return [];
+  return packageLines(file ?? { version: 1, borgo: "", packages: [] }, go, dir);
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };
 export type BuildResult = {
   assets: Asset[];
+  // borgo dev's: what a page that is open is told of this build
+  graph?: DevGraph;
   chunkMap: Record<string, string>;
   names: AssetNames;
   fonts: string[];
   preloaded: string[];
   // what client/'s entries were bundled into: entries, their chunks and stylesheets
   clientAssets: Asset[];
+  // what a page that is never hydrated asks of a browser, which borgo dev shows on the page as well
+  notRun?: NotRun[];
+  // in an app with a react-compiler.json: how many functions it compiled, wrapped in memo, left
+  reactCompiler?: import("./react-compiler").CompilerReport;
 };
 
 // hashed over content, not names: a dev build names its entries client.js and
@@ -1284,72 +2045,11 @@ export async function precacheStamp(dir: string, files: string[]): Promise<strin
   return String(Bun.hash(payload));
 }
 
-// the postcss plugin, not @tailwindcss/cli (which drags @parcel/watcher and its
-// blocked postinstall): in-process, a rebuild goes from ~300ms to ~15ms.
-// Loaded from the app, so the app's tailwind version runs
-type Processor = { process: (css: string, opts: { from: string; to: string }) => Promise<{ css: string }> };
-let tailwindPostcss: { dev: boolean; processor: Processor } | null = null;
-
-function resolveFromApp(specifier: string): string | null {
-  try {
-    return Bun.resolveSync(specifier, process.cwd());
-  } catch {
-    return null;
-  }
-}
-
-async function compileTailwind(dev: boolean) {
-  if (!existsSync("style.css")) {
-    throw new Error(
-      '--tailwind expects a style.css entry in the app root (start with `@import "tailwindcss";`)',
-    );
-  }
-
-  const pluginPath = resolveFromApp("@tailwindcss/postcss");
-  const postcssPath = resolveFromApp("postcss");
-  // apps scaffolded before 0.21 only have the cli
-  if (!pluginPath || !postcssPath) {
-    if (!existsSync("node_modules/@tailwindcss/cli")) {
-      throw new Error(
-        "--tailwind needs tailwind in the app: bun add -d tailwindcss @tailwindcss/postcss postcss",
-      );
-    }
-    const args = ["x", "@tailwindcss/cli", "-i", "style.css", "-o", `${outDir}/style.css`];
-    if (!dev) args.push("--minify");
-    // tailwind logs its banner to stderr even on success: only the exit code decides
-    // the bun that runs this build, not the first one PATH names: they can differ
-    const proc = Bun.spawn([process.execPath, ...args], { stdout: "ignore", stderr: "pipe" });
-    const stderr = await new Response(proc.stderr).text();
-    if ((await proc.exited) !== 0) throw new Error(`tailwind failed:\n${stderr.trim()}`);
-    return;
-  }
-
-  // the processor is where the speedup lives; `optimize` is fixed at
-  // construction, so a mode flip rebuilds it
-  if (tailwindPostcss?.dev !== dev) {
-    const plugin = (await import(pluginPath)).default as (opts: { optimize: boolean }) => unknown;
-    const postcss = (await import(postcssPath)).default as (plugins: unknown[]) => Processor;
-    tailwindPostcss = { dev, processor: postcss([plugin({ optimize: !dev })]) };
-  }
-  const source = await Bun.file("style.css").text();
-  const result = await tailwindPostcss.processor.process(source, {
-    from: "style.css",
-    to: `${outDir}/style.css`,
-  });
-  await Bun.write(`${outDir}/style.css`, result.css);
-}
-
 // null, and only null, means the emitted stylesheet has no source left and is an orphan
 export function cssSource(dir = "."): "scss" | "css" | null {
   if (existsSync(join(dir, "style.scss"))) return "scss";
   if (existsSync(join(dir, "style.css"))) return "css";
   return null;
-}
-
-function stylesheetOnDisk(dir = outDir): string | null {
-  const emitted = readAssetNames()["style.css"];
-  if (emitted && existsSync(`${dir}/${emitted}`)) return emitted;
-  return existsSync(`${dir}/style.css`) ? "style.css" : null;
 }
 
 // only names the build's own inventory claims: without a record the file is
@@ -1359,36 +2059,100 @@ function dropStylesheet(inventory: string[] | null = readBuildInventory()): stri
   // the content-named one too, or the orphan stays under the name still being served
   const emitted = readAssetNames()["style.css"];
   const removed: string[] = [];
+  const served = new Set(Object.values(generationsToKeep()).flat());
   for (const name of new Set([...(emitted ? [emitted] : []), "style.css"])) {
     if (!owned.has(name)) continue;
-    for (const suffix of ["", ".gz", ".br"]) rmSync(`${outDir}/${name}${suffix}`, { force: true });
+    // of a build that is being served: the next one names it no more, and it stays
+    if (!served.has(name)) for (const suffix of ["", ".gz", ".br"]) rmSync(`${outDir}/${name}${suffix}`, { force: true });
     removed.push(name);
   }
   return removed;
 }
 
+// Whether a stylesheet hands itself to Tailwind: its first import is
+// "tailwindcss", or a file of that package ("tailwindcss/theme.css"). Read
+// past what may stand before an import - comments, @charset, a layer order -
+// and no further: the first import decides, so that the answer is one line a
+// person can see at the top of the file, and never a search through it.
+export function importsTailwind(css: string): boolean {
+  let rest = css.replace(/^\uFEFF/, "");
+  for (;;) {
+    rest = rest.replace(/^(?:\s+|\/\*[\s\S]*?\*\/)+/, "");
+    const before = /^@(?:charset\s+(?:"[^"]*"|'[^']*')|layer\s+[^{;]*)\s*;/i.exec(rest);
+    if (!before) break;
+    rest = rest.slice(before[0].length);
+  }
+  const first = /^@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)')/i.exec(rest);
+  if (!first) return false;
+  const specifier = first[1] ?? first[2];
+  return specifier === "tailwindcss" || specifier.startsWith("tailwindcss/");
+}
+
+// What compiles the app's stylesheet, read from the stylesheet itself (2.0).
+// In 1.x Tailwind was the --tailwind flag, repeated on dev, build, start and
+// export: a command without it left the last build's stylesheet in place, or
+// failed on a clean clone. Now style.scss is Sass's, and a style.css whose
+// first import is "tailwindcss" is Tailwind's, on every command alike. The two
+// arrangements the flag used to settle, and nothing can settle now, are
+// refused with what to do - a stylesheet is never compiled by a guess.
+export type StylesheetPipeline = { kind: "sass" } | { kind: "tailwind" } | { kind: "css" } | { kind: "none" } | { kind: "refused"; reason: string };
+
+// styled: the packages of packages.ts that have a `style`, by name - what the
+// build passes. Left out, the question is the file's alone, as borgo upgrade
+// and borgo doctor ask it before there is a packages.ts to read
+export function stylesheetPipeline(dir = ".", styled?: readonly string[] | null): StylesheetPipeline {
+  const scss = existsSync(join(dir, "style.scss"));
+  const cssPath = join(dir, "style.css");
+  if (!existsSync(cssPath)) return scss ? { kind: "sass" } : { kind: "none" };
+  const tailwind = importsTailwind(readFileSync(cssPath, "utf8"));
+  if (scss && tailwind) {
+    return {
+      kind: "refused",
+      reason:
+        'the app has both style.scss and a style.css that imports "tailwindcss". In 1.x the --tailwind flag chose between them; ' +
+        "since 2.0 the files alone decide, and these two do not say which one is the stylesheet - delete the one the app does not use: " +
+        "style.scss if this is a Tailwind app, style.css if it is a Sass one [BORGO_E1003]",
+    };
+  }
+  if (scss) return { kind: "sass" };
+  // (packages) Tailwind is the first package: the import says the stylesheet
+  // is written for it, and the line of packages.ts is what runs it
+  if (tailwind && styled && !styled.includes("tailwind")) {
+    return {
+      kind: "refused",
+      reason:
+        `style.css imports "tailwindcss", and since 2.0 Tailwind is a package the app lists: nothing compiles the stylesheet until ${PACKAGES_FILE} names it. ` +
+        `Write ${PACKAGES_FILE} at the app root - import { definePackages } from "borgo-framework"; import tailwind from "borgo-framework/tailwind"; ` +
+        `export default definePackages([tailwind()]); - or add tailwind() to the list it has. \`borgo upgrade\` writes the file [BORGO_E9015]`,
+    };
+  }
+  if (tailwind) return { kind: "tailwind" };
+  // a stylesheet for another package's transform: handed to the list as it is
+  if (styled?.length) return { kind: "css" };
+  return {
+    kind: "refused",
+    reason:
+      'style.css is the app\'s stylesheet, and its first import is not `@import "tailwindcss";`. Since 2.0 that line is what says the ' +
+      "stylesheet is Tailwind's, where 1.x asked for the --tailwind flag: put it first in style.css, before any other import - " +
+      `or, if the app does not use Tailwind, rename the file to style.scss, where plain css is compiled as it is; a style.css for another package's transform needs that package in ${PACKAGES_FILE} [BORGO_E1004]`,
+  };
+}
+
+// --tailwind is still taken, on every command, so that the scripts of an app
+// written for 1.x keep running; it decides nothing. One line, once: cli.ts
+// marks the environment its children inherit.
+export function tailwindFlagNotice(argv: string[]): string | null {
+  if (!argv.includes("--tailwind")) return null;
+  return '--tailwind does nothing since 2.0: a style.css whose first import is `@import "tailwindcss";` is compiled by Tailwind on every command - remove it from the scripts of package.json [BORGO_E1005]';
+}
+
 // true only if this build compiled the stylesheet: what it did not write it must not rename or record
 export async function compileCss(dev = false): Promise<boolean> {
-  if (process.env.BORGO_TAILWIND === "1") {
-    await compileTailwind(dev);
-    return true;
-  }
-  if (existsSync("style.scss")) {
-    // both present without --tailwind: scss wins, and the dev log naming a
-    // style.css edit while recompiling style.scss let the user's css edit
-    // vanish without a word - said here, where the choice is made
-    if (existsSync("style.css")) {
-      console.warn(
-        `  ${c.terracotta(g.change)} both style.scss and style.css exist - style.scss wins without --tailwind, and style.css is ignored`,
-      );
-    }
-    const sass = await import("sass-embedded");
-    const css = await sass.compileAsync("style.scss", { style: dev ? "expanded" : "compressed" });
-    await Bun.write(`${outDir}/style.css`, css.css);
-    return true;
-  }
-  // also the scss -> tailwind switch, whose first build runs without BORGO_TAILWIND
-  if (cssSource() === null) {
+  const { list, mounted } = await packagesOfBuild();
+  const styled = stylePackages(list);
+  const pipeline = stylesheetPipeline(".", styled);
+  if (pipeline.kind === "refused") throw new Error(pipeline.reason);
+  if (pipeline.kind === "none") {
     for (const name of dropStylesheet()) {
       console.warn(
         `  ${c.terracotta(g.change)} public/assets/${name} dropped ` +
@@ -1397,20 +2161,31 @@ export async function compileCss(dev = false): Promise<boolean> {
     }
     return false;
   }
-  // tailwind is opt-in by flag, never by detection: not compiled, not deleted, and said
-  const kept = stylesheetOnDisk();
-  if (!kept) {
-    // on a clean clone there is no last build to leave: nothing recovers without the flag
-    throw new Error(
-      "style.css is the app's stylesheet but this command ran without --tailwind, " +
-        "and public/assets holds no stylesheet from an earlier build - re-run with --tailwind",
-    );
+  let css: string;
+  let file = "style.css";
+  if (pipeline.kind === "sass") {
+    // both present, and the css is not Tailwind's: scss wins, and the dev log
+    // naming a style.css edit while recompiling style.scss let the user's css
+    // edit vanish without a word - said here, where the choice is made
+    if (existsSync("style.css")) {
+      console.warn(
+        `  ${c.terracotta(g.change)} both style.scss and style.css exist - style.scss is compiled, and style.css, which does not import tailwindcss, is ignored`,
+      );
+    }
+    css = await keptStyles(process.cwd(), "style.scss", async () => {
+      const sass = await import("sass-embedded");
+      const compiled = await sass.compileAsync("style.scss", { style: dev ? "expanded" : "compressed" });
+      const files = compiled.loadedUrls.map((url) => (url.protocol === "file:" ? fileURLToPath(url) : null));
+      return { css: compiled.css, files: files.every((file) => file !== null) ? files : null };
+    });
+    file = "style.scss";
+  } else {
+    css = await Bun.file("style.css").text();
   }
-  console.warn(
-    `  ${c.terracotta(g.change)} style.css is the app's stylesheet but this command ran without ` +
-      `${c.bold("--tailwind")} ${c.dim(`${g.dot} public/assets/${kept} left as the last build wrote it`)}`,
-  );
-  return false;
+  // packages.ts: every package's style, in list order - Tailwind's is one of them
+  if (styled.length) css = await runStyle(list!, css, { file, dev, sources: styleSources(mounted) });
+  await Bun.write(`${outDir}/style.css`, css);
+  return true;
 }
 
 // fonts.ts as the last build linked it, or null
@@ -1481,6 +2256,16 @@ export function readBuildInventory(path = inventoryPath): string[] | null {
 // only the bundler knows which names it hashed: `stripe-checkout.js` matches
 // any eight-letter shape. Absent or malformed record: the empty set, which
 // pins nothing and spends a conditional request per asset
+// the word of its own every borgo build records; "" where there is none
+export function readBuildWord(path = inventoryPath): string {
+  try {
+    const { build } = JSON.parse(readFileSync(path, "utf8")) as { build?: unknown };
+    return typeof build === "string" ? build : "";
+  } catch {
+    return "";
+  }
+}
+
 export function readBuildOutputs(path = inventoryPath): BuildOutputs {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as { dir?: unknown; hashed?: unknown };
@@ -1636,7 +2421,9 @@ export function recordedOutputSizes(dir: string, names: readonly string[]): Reco
 // beside the entry. From the bundler's own chunk graph: the chunks the client
 // entry imports statically, and per page the chunk its import() loads and
 // what that one imports statically. Names only, of files this build wrote
-export type ModulePreloads = { entry: string[]; pages: Record<string, string[]> };
+// `islands`: the entry of a page of islands alone. What it imports, and what it downloads when the first of
+// React's is to live - at once, on a page where one says so
+export type ModulePreloads = { entry: string[]; pages: Record<string, string[]>; islands: { entry: string[]; react: string[] } };
 
 const PRELOADABLE = /^[A-Za-z0-9._-]+\.js$/;
 
@@ -1667,22 +2454,30 @@ export function modulePreloads(metafile: unknown, renamed: (name: string) => str
   if (client) entry.delete(client);
   const pages: Record<string, string[]> = {};
   for (const [name, output] of graph) {
-    if (!output.entryPoint.startsWith("pages/") || name === client) continue;
+    // a page of the app, or one a package mounts: named as the route table names it
+    const page = output.entryPoint.startsWith("pages/") ? output.entryPoint.slice("pages/".length) : packageEntryKey(output.entryPoint);
+    if (page === null || name === client) continue;
     const own = new Set<string>();
     reach(name, own);
     for (const shared of loaded) own.delete(shared);
-    pages[output.entryPoint.slice("pages/".length)] = named(own);
+    pages[page] = named(own);
   }
-  return { entry: named(entry), pages };
+  const islands = { entry: new Set<string>(), react: new Set<string>() };
+  for (const [name, { entryPoint }] of graph) {
+    if (entryPoint === `${genDir}/islands-client.tsx`) reach(name, islands.entry), islands.entry.delete(name);
+    if (entryPoint === `${genDir}/islands-react.tsx`) reach(name, islands.react);
+  }
+  for (const shared of islands.entry) islands.react.delete(shared);
+  return { entry: named(entry), pages, islands: { entry: named(islands.entry), react: named(islands.react) } };
 }
 
 // the build's record, read the way readAssetNames reads it: anything that
 // is not a list of plain names of scripts is dropped, and no record is none
 export function readModulePreloads(path = inventoryPath): ModulePreloads {
-  const none: ModulePreloads = { entry: [], pages: {} };
+  const none: ModulePreloads = { entry: [], pages: {}, islands: { entry: [], react: [] } };
   try {
     const modules = (JSON.parse(readFileSync(path, "utf8")) as { modules?: unknown }).modules as
-      | { entry?: unknown; pages?: unknown }
+      | { entry?: unknown; pages?: unknown; islands?: { entry?: unknown; react?: unknown } }
       | undefined;
     if (!modules || typeof modules !== "object") return none;
     const names = (list: unknown) =>
@@ -1691,7 +2486,7 @@ export function readModulePreloads(path = inventoryPath): ModulePreloads {
     if (modules.pages && typeof modules.pages === "object" && !Array.isArray(modules.pages)) {
       for (const [file, list] of Object.entries(modules.pages)) pages[file] = names(list);
     }
-    return { entry: names(modules.entry), pages };
+    return { entry: names(modules.entry), pages, islands: { entry: names(modules.islands?.entry), react: names(modules.islands?.react) } };
   } catch {
     return none;
   }
@@ -1707,13 +2502,15 @@ export async function writeBuildInventory(
   modules: ModulePreloads | null = null,
   clientEntries: ClientEntryIndex | null = null,
   clientEnv: Record<string, string> | null = null,
+  bridge = "",
+  kept: Generations = {},
 ) {
   const hashed: Record<string, number> = {};
   for (const name of Object.keys(vouched?.sizes ?? {}).sort()) hashed[name] = vouched!.sizes[name];
   // one per build: the page cache keys its persisted copies to it, and the
   // hashed names alone do not move when only a loader changed - loaders are
   // stripped from the client chunks (found by hunt 3)
-  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), ...(clientEnv ? { clientEnv } : {}), build: crypto.randomUUID() };
+  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), ...(clientEnv ? { clientEnv } : {}), ...(bridge ? { bridge } : {}), ...(Object.keys(kept).length ? { kept } : {}), build: crypto.randomUUID() };
   await Bun.write(path, JSON.stringify(body) + "\n");
 }
 
@@ -1776,6 +2573,9 @@ export function sweepBuildOutput(
 //
 // A build without maps empties the directory: what the build before left
 // would be maps of other chunks, under names that look current.
+// where `borgo dev` keeps the maps of its build, for the error overlay
+export const DEV_SOURCEMAPS = ".borgo/sourcemaps";
+
 export function keepSourceMaps<T extends { path: string; kind: string }>(outputs: T[], kept: string, wanted: boolean): string[] {
   rmSync(kept, { recursive: true, force: true });
   if (!wanted) return [];
@@ -1793,9 +2593,24 @@ export function keepSourceMaps<T extends { path: string; kind: string }>(outputs
   return names.sort();
 }
 
+const safeChunkName = (file: string): string => file.replace(/\[name\]/g, "chunk").replace(/[[\]]/g, "").replace(/^\.+/, "");
+
+// the bundle's files that carry a hash in their name, asked against the ones
+// this session has served (returningNames)
+async function namesOfThisBuild(outputs: ReadonlyArray<{ path: string; hash: string | null }>) {
+  const files = new Map<string, string>();
+  for (const output of outputs) {
+    const file = basename(output.path);
+    if (file.endsWith(".js") && nameCarriesHash(file, output.hash)) files.set(safeChunkName(file), (await Bun.file(output.path).text()).replaceAll("[name]", "chunk"));
+  }
+  return returningNames(genDir, sessionOfDev(), files);
+}
+
+
 // bun leaves the "[name]" token literal for a chunk it cannot name; brackets
 // in a url path are legal, but s3, some cdns and some proxies mangle them
-export async function renameUnsafeChunks(paths: string[]): Promise<Map<string, string>> {
+// `also`: names this build may not use, with the ones they take (dev-graph.ts)
+export async function renameUnsafeChunks(paths: string[], also: ReadonlyMap<string, string> = new Map()): Promise<Map<string, string>> {
   const renamed = new Map<string, string>();
   for (const path of paths) {
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -1803,8 +2618,9 @@ export async function renameUnsafeChunks(paths: string[]): Promise<Map<string, s
     const file = path.slice(slash + 1);
     // a catch-all page, [...slug].tsx, is named ...slug-<hash>.js: a hidden
     // file, which the front's static server refuses to serve
-    if (!/[[\]]/.test(file) && !file.startsWith(".")) continue;
-    const safe = file.replace(/\[name\]/g, "chunk").replace(/[[\]]/g, "").replace(/^\.+/, "");
+    if (!/[[\]]/.test(file) && !file.startsWith(".") && !also.has(safeChunkName(file))) continue;
+    const plain = safeChunkName(file);
+    const safe = also.get(plain) ?? plain;
     renameSync(path, dir + safe);
     renamed.set(path, dir + safe);
   }
@@ -1828,7 +2644,90 @@ export function buildDefine(dev: boolean, env: NodeJS.ProcessEnv = process.env):
   return {
     "process.env.NODE_ENV": JSON.stringify(dev ? "development" : "production"),
     "process.env.BORGO_STATIC": JSON.stringify(env.BORGO_STATIC === "1" ? "1" : "0"),
+    // the browser's half of a production build: what a prop or a config is refused for is said there by its first words -
+    // whole by the server, which renders the same page, by the build, which reads the same file, and under dev - and
+    // what only a server runs is not there
+    "globalThis.__BORGO_BROWSER__": `${!dev}`,
   };
+}
+
+// BORGO_ENGINE=2 at the build: the islands of a page that is never hydrated as a whole are given the id scope
+// the server rendered them in, by the one line of the generated islands entry that differs (generateManifest).
+// No source the browser is sent changes, so a build without the variable is the bytes it always was.
+// ...and the "use client" modules of such a page are boundaries, whatever renders it (boundaries-react.ts)
+export const islandScopeBuild = (env: NodeJS.ProcessEnv = process.env): boolean => rendererSwitches(env).islandScopeBuild;
+// BORGO_NAVIGATION=1 beside it: the templates of a navigation by data (navigation-build.ts). Not under dev, and not in
+// an export, where nobody answers one
+export const navigationBuild = (dev: boolean, env: NodeJS.ProcessEnv = process.env): boolean => !dev && env.BORGO_STATIC !== "1" && rendererSwitches(env).navigationBuild;
+
+// what the last build was, for the server: it writes an island's scope only into a document whose bundle reads it
+const islandScopePath = `${genDir}/island-scope`;
+export function readBuildIslandScope(path = islandScopePath): boolean {
+  try {
+    return readFileSync(path, "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
+}
+// (2.0) The slots of the layouts and the navigations they intercept are the
+// browser's code only in an app that has them: for an app none of whose
+// hydrated pages is under a layout with a slot, the question the runtime asks
+// (mount.ts, __BORGO_SLOTS__) is answered here, and the bundler drops every
+// branch behind it. An app that has them is answered too, so that the question
+// itself is no code in its bundle; unanswered - a bundle made by hand - it is
+// asked in the browser, and is true
+export const slotsDefine = (slots: boolean): Record<string, string> => ({ "globalThis.__BORGO_SLOTS__": slots ? "true" : "false" });
+
+// (2.0) The same for what borgo-framework/mutation asks of the runtime. True
+// under dev, where bytes are not counted and a file may import it at any edit
+export const mutationsDefine = (mutations: boolean): Record<string, string> => ({ "globalThis.__BORGO_MUTATIONS__": mutations ? "true" : "false" });
+
+// (2.0) ...and for what reads the address of a picture of another site, in an app whose images.ts lists none
+export const imageRemoteDefine = (remote: boolean): Record<string, string> => ({ "globalThis.__BORGO_IMAGE_REMOTE__": `${remote}` });
+
+// Whether a source of the app imports borgo-framework/mutation, as far as its
+// text says, before anything is bundled. A guess, and a quick one: what the
+// bundler then found is the answer (bundlesMutations), and where the two
+// differ the pages are bundled again
+export const importsMutations = (root = "."): boolean => someSource(root, (text) => text.includes("borgo-framework/mutation"));
+
+// whether a bundle holds borgo-framework/mutation, by the graph it was made from
+const MUTATION_MODULE = realPath(join(import.meta.dir, "mutation.ts"));
+function bundlesMutations(metafile: { outputs: Record<string, { inputs: Record<string, unknown> }> } | undefined, otherwise: boolean): boolean {
+  if (!metafile) return otherwise;
+  const inputs = new Set(Object.values(metafile.outputs).flatMap((output) => Object.keys(output.inputs)));
+  return [...inputs].some((path) => /(?:^|[\\/])mutation\.ts$/.test(path) && realPath(resolve(path)) === MUTATION_MODULE);
+}
+function realPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
+type BuildPosition = { file: string; line: number; column?: number; lineText?: string };
+// The place in the file as it was written. A page reaches the bundler as the
+// transpiler left it, imports of React's on top, and the line the bundler
+// counts is one of that text: where the file says something else there, what
+// the message names is looked for in it, and no line is better than a wrong one
+function writtenPlace(position: BuildPosition, message: string): { line: number; column?: number } | null {
+  if (position.lineText === undefined) return position;
+  let lines: string[];
+  try {
+    lines = readFileSync(position.file, "utf8").split(/\r?\n/);
+  } catch {
+    return position;
+  }
+  if (lines[position.line - 1]?.trimEnd() === position.lineText.trimEnd()) return position;
+  const named = /"([^"\n]+)"/.exec(message)?.[1];
+  if (!named) return null;
+  const asked = new RegExp(`\\b(?:from|import|require)\\s*\\(?\\s*(["'])${named.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\\1`);
+  for (const [i, text] of lines.entries()) {
+    const found = asked.exec(text);
+    if (found) return { line: i + 1, column: found.index + found[0].length - named.length - 1 };
+  }
+  return null;
 }
 
 // bun reports file and position separately, and sometimes not at all
@@ -1837,7 +2736,8 @@ export function formatBuildLog(log: unknown): string {
   const position = (log as { position?: { file?: string; line?: number; column?: number } }).position;
   const file = position?.file?.replaceAll("\\", "/");
   if (!file) return message;
-  const at = position?.line ? `:${position.line}${position.column ? `:${position.column}` : ""}` : "";
+  const place = position?.line ? writtenPlace(position as BuildPosition, message) : null;
+  const at = place ? `:${place.line}${place.column ? `:${place.column}` : ""}` : "";
   return `${file}${at} ${g.dot} ${message}`;
 }
 
@@ -1880,14 +2780,17 @@ export function reportBuildFailure(error: unknown, debug = debugEnabled()): void
     return;
   }
   if (error instanceof BundleFailed || error instanceof ClientBundleFailed) {
-    const what = error instanceof BundleFailed ? "the client bundle" : "the client entries of client/";
-    console.error(`\n  ${c.red(g.err)} ${what} failed to build`);
+    const what = error instanceof BundleFailed ? "the client bundle failed to build" : error.title;
+    console.error(`\n  ${c.red(g.err)} ${what}`);
     for (const detail of error.details) console.error(`    ${detail}`);
     console.error(`  ${c.dim(`${g.dot} public/assets still holds the last build that worked`)}\n`);
     return;
   }
   const message = error instanceof Error ? error.message : String(error);
   console.error(`\n  ${c.red(g.err)} ${message}`);
+  // the code a script matches, and where it is explained
+  const code = errorCodeOf(error);
+  if (code) console.error(`    ${c.dim(`${code} ${g.dot} docs/${errorAnchor(code)}`)}`);
   for (const cause of causeChain(error)) console.error(`    ${c.dim(`caused by ${g.dot}`)} ${cause}`);
   // an fs error carries the path it failed on
   const path = (error as { path?: unknown }).path;
@@ -2034,8 +2937,9 @@ export async function withBuildLock<T>(
   }
 }
 
-export function buildAssets(dev = false): Promise<BuildResult> {
-  return withBuildLock(() => buildAssetsUnlocked(dev));
+// `envRead`: env.ts as the caller read it a moment ago, for this very build
+export function buildAssets(dev = false, envRead?: AppEnv): Promise<BuildResult> {
+  return withBuildLock(() => buildAssetsUnlocked(dev, envRead));
 }
 
 const HASHED_NAME = /-[0-9a-z]{8}\.[0-9a-z.]+$/;
@@ -2050,10 +2954,10 @@ const assetFiles = (): string[] => {
 // A build that is refused halfway takes back what it had written and the last
 // one that worked had not: no record names those files, so no later build
 // would sweep them and every deployment would carry them
-async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
+async function buildAssetsUnlocked(dev: boolean, envRead?: AppEnv): Promise<BuildResult> {
   // read before the bundle, swept after it succeeds: swept first, one parse
   // error took the last good build with it
-  const previous = readBuildInventory();
+  const previous = recordedFiles();
   const wrote: string[] = [];
   const running: Promise<unknown>[] = [];
   // stopped halfway - ctrl-c, a container taken down - no catch runs, and what
@@ -2061,7 +2965,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // that was not there before is this build's
   const there = new Set(assetFiles());
   const stopped = () => {
-    const recorded = new Set(readBuildInventory() ?? []);
+    const recorded = new Set(recordedFiles() ?? []);
     const ours = (name: string) => !there.has(name) && HASHED_NAME.test(name) && !recorded.has(name.replace(/\.(br|gz)$/, ""));
     // the bundler writes from threads of its own, which end with the process
     // and not before: looked at again until a look finds nothing new
@@ -2081,46 +2985,78 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   process.on("exit", stopped);
   const signals = exitOnSignals();
   try {
-    return await buildAssetsInto(dev, previous, wrote, running);
+    return await buildAssetsInto(dev, previous, wrote, running, envRead);
   } catch (error) {
     // what was still writing beside the step that failed writes no more
     await Promise.allSettled(running);
     // from the disk: past its last step a build has written its own record
-    const recorded = new Set([...FIXED_OUTPUT, ...(readBuildInventory() ?? [])]);
+    const recorded = new Set([...FIXED_OUTPUT, ...(recordedFiles() ?? [])]);
     for (const name of wrote) if (!recorded.has(name)) rmSync(`${outDir}/${name}`, { force: true });
     throw error;
   } finally {
     process.off("exit", stopped);
     signals();
+    // the answers of the config files, for the next rebuild of borgo dev
+    saveKept();
   }
 }
 
-async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: string[], running: Promise<unknown>[]): Promise<BuildResult> {
+async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: string[], running: Promise<unknown>[], envRead?: AppEnv): Promise<BuildResult> {
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
-  const { hasIslands, pwa, theme } = await generateManifest(dev, imagesRead);
+  const mistakesRead = ahead(appSourceRefusals(process.cwd(), (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`)));
+  const packageContentRead = ahead(readPackageContentFolders());
+  const clientConfig = await readClientConfig();
+  // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)
+  const compiler = existsSync("react-compiler.json") ? await (await import("./react-compiler")).openReactCompiler({ dev, warn: (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`) }) : null;
+  const { still, hasIslands, hydratedPages, pwa, theme, slots, runtimeImages, remoteImages, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
+  // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
+  // without the switch has no such entry and no such file: its bundles are what they were
+  let boundaries: BoundaryPlan | null = null;
+  const drawnAlone = [...serverPages, ...[...new Set(overs.map((one) => one.file))].map((file) => ({ file, layouts: [], roots: [`pages/${file}`] }))];
+  if (islandScopeBuild()) {
+    boundaries = await planBoundaries(process.cwd(), genDir, drawnAlone, { theme: themeClient, images: { runtime: runtimeImages, remote: remoteImages }, dev, islands: hasIslands || adapterIslands.length > 0, ordered: navigationBuild(dev), runtime: navigationBuild(dev) && (hydratedPages || hasIslands), places: serverPages.filter((page) => overs.some((one) => page.layouts.includes(one.layout))).map((page) => page.file) });
+    for (const warning of boundaries.classified.warnings) console.warn(`  ${c.terracotta(g.change)} ${warning}`);
+    // the islands' entry, now that it is known whether a page has boundaries: an island among their server children
+    // may be shown after the entry ran (boundaries.ts, ISLANDS_DOOR)
+    await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry(hasIslands && boundaries.entries.size > 0));
+  }
+  else forgetBoundaries(genDir);
+  // a hook or a handler that no browser is sent: said beside the build, never in its way
+  const notRun = ahead(notInBrowser(process.cwd(), still.drawn, () => [...still.sent, ...listClientEntries().map((one) => one.file)], islandScopeBuild()));
+  running.push(notRun);
+  forgetNavigation(genDir);
+  let navigation: NavigationPlan | null = null;
+  if (navigationBuild(dev)) navigation = await planNavigation(process.cwd(), drawnAlone, boundaries!.classified.server);
   const lastNames = readAssetNames();
   // sass starts a process and loads itself: beside the fonts, the images and
   // the content, which ask nothing of it
   const css = ahead(
     (async () => {
       const wroteCss = await compileCss(dev);
-      const name = await emittedStylesheet(dev, lastNames["style.css"], outDir, wroteCss);
+      const name = await emittedStylesheet(dev, previous?.includes(lastNames["style.css"] ?? "") ? undefined : lastNames["style.css"], outDir, wroteCss);
       if (wroteCss && name) wrote.push(name);
       return name;
     })(),
   );
   running.push(css);
+  // a question nobody waits for is a yes to everybody (permission-calls.ts)
+  const mistakes = await mistakesRead;
+  if (mistakes.length) throw new Error(mistakes.join("\n"));
   // read and measured before the bundle, written after it: a refused font fails the build early
   const fontDeclarations = await fontsRead;
   const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
   // content.ts's folders first: the images beside its Markdown are made with those of images/
-  const contentConfig = await contentRead;
+  // content.ts's folders and those of the packages' collections, as one
+  const contentConfig = withPackageCollections(await contentRead, await packageContentRead);
   const imagePlan = await planImages(process.cwd(), undefined, undefined, await imagesRead, contentImages(contentConfig));
   // before the bundle too: a broken link or a refused frontmatter fails the build early
-  const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
+  const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir, undefined, undefined, contentConfig) : [];
   wrote.push(...contentFiles);
+  // packages.ts: under borgo dev, the panels its packages add to the overlay
+  const listed = (await packagesOfBuild()).list;
+  await buildDevPanels(listed ?? [], dev);
   const stylesheet = await css;
 
   // the app's client env rides into the bundle as one explicit define; a
@@ -2128,7 +3064,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // to be frozen into every asset. server variables are the boot check's
   // fresh in dev: the memo hashes env.ts alone, and a rebuild triggered by a
   // file env.ts imports would otherwise keep serving the old schema
-  const appEnv = await appEnvMetas(process.cwd(), { fresh: dev });
+  const appEnv = envRead ?? (await appEnvMetas(process.cwd(), { fresh: dev }));
   const envBroken = clientEnvRefusal(appEnv.metas);
   if (envBroken) throw new Error(envBroken);
   // the client bundle replaces env.ts wholesale with a schema-less shim -
@@ -2145,8 +3081,17 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     appEnv.envExports.length > 0
       ? { path: join(process.cwd(), APP_ENV_FILE), contents: envClientShim(appEnv) }
       : null;
-  const define = {
+  let mutations = dev || importsMutations();
+  const bridge = dev ? "" : sourceBridge();
+  const define: Record<string, string> = {
     ...buildDefine(dev),
+    ...slotsDefine(slots),
+    ...tenantsDefine(existsSync(TENANTS_FILE)),
+    ...mutationsDefine(mutations),
+    ...usesDefine(dev),
+    ...imageRemoteDefine(dev || remoteImages),
+    ...navigationDefine(navigationBuild(dev), overs.length > 0),
+    ...bridgeDefine(bridge),
     ...clientEnvDefine(appEnv.metas),
     // theme.ts for the browser (settingsOf), in the pages' bundle and in client/'s
     ...(theme ? { "globalThis.__BORGO_THEME__": JSON.stringify({ default: theme.default, themes: theme.themes, axes: theme.axes }) } : {}),
@@ -2159,14 +3104,13 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // the pages' bundle and the entries' both import it from there - one
   // module in the browser. Only where there are entries to share it with
   const clientEntries = listClientEntries();
-  const clientConfig = await readClientConfig();
   const kept = new Set([...FIXED_OUTPUT, ...(previous ?? [])]);
   // a file this build wrote and the last one that worked did not: taken back when the build is refused
   const takeBack = (paths: Iterable<string>) => {
     for (const path of paths) if (!kept.has(basename(path))) rmSync(path, { force: true });
   };
   const shared: SharedBuild | null =
-    clientEntries.length && clientConfig?.shared?.length
+    (clientEntries.length || adapterIslands.length) && clientConfig?.shared?.length
       ? await buildSharedModules(
           clientConfig.shared,
           { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps, plugins: (clientConfig.plugins ?? []) as import("bun").BunPlugin[], envSwap, previous },
@@ -2174,20 +3118,57 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
         )
       : null;
   if (shared) wrote.push(...shared.outputs.map((o) => basename(o.path)));
+  // the islands of other frameworks, before the pages' bundle: what it holds
+  // of them is the name of their loader (adapter-build.ts)
+  let adapterBuild: AdapterBuild | null = null;
+  if (adapterIslands.length) {
+    adapterBuild = await buildAdapterIslands(
+      adapterIslands,
+      clientConfig!.adapters!,
+      { genDir, dev, outDir, define, configDefine: clientConfig!.define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous, shared },
+      formatBuildLog,
+    );
+    wrote.push(...adapterBuild.outputs.map((o) => basename(o.path)));
+    await writeIfChanged(`${genDir}/adapters.gen.ts`, adaptersSource(adapterIslands.map((island) => island.name), adapterBuild.loader));
+  } else forgetAdapters(genDir);
   // client.config.ts's `islands: true`: its plugins compile what the islands
   // import too, narrowed so that none of them is ever shown a page
   const forIslands = clientConfig?.islands ? islandPlugins((clientConfig.plugins ?? []) as import("bun").BunPlugin[]) : [];
-  const result = await Bun.build({
+  // BORGO_ENGINE=2, an app with "use client" boundaries: their entries are built WITH the pages' bundle, so that
+  // there is one React in /assets/ - a page with an island and a boundary loads it once, and so does a visitor who
+  // goes from a hydrated page to a server page. The bundler then keeps what the two kinds of page share (React)
+  // in a file apart from what only the hydrated pages use, and a hydrated page asks for one file more than it
+  // does in a build without boundaries, of the same bytes in all. Only in an app that has a hydrated page or an
+  // island beside its server pages: one of server pages alone has no second React to save, and would be given
+  // the pages' loader for nothing. Not under dev (fast refresh is the pages' own), and not where
+  // client.config.ts gives the pages' bundle plugins or shared files of its own: there the entries stay a bundle
+  // apart, as below. A build with no boundary has no such entry, and is what it was
+  const joined = boundariesJoinPages({ dev, entries: boundaries?.entries.size ?? 0, islands: hasIslands, hydratedPages, shared: !!shared, islandPlugins: forIslands.length > 0 });
+  // packages.ts's bundler plugins: loaders for client modules, held away from
+  // every page - the app's and the packages' - by the same narrowing
+  const packagePlugins = bundlerPlugins((await packagesOfBuild()).list ?? []);
+  const forPackages = islandPlugins(packagePlugins);
+  // for the entries of client/ too: unwrapped, a package's plugin was shown
+  // what those import of borgo itself
+  const entriesConfig = packagePlugins.length ? { ...(clientConfig ?? {}), plugins: [...(clientConfig?.plugins ?? []), ...forPackages] } : clientConfig;
+  // what a page is told of while it is bundled, said once if it is bundled twice
+  const saidOfPages = new Set<string>();
+  const serverWords = dev ? null : new ServerWords(genDir);
+  const bundlePages = async () => dropEmptyScripts(await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,
       ...(hasIslands ? [`${genDir}/islands-client.tsx`] : []),
+      // (dev: by a name that stays, as the entry's. It holds a module of borgo's, and a library's file that is another one
+      // after an edit of an island is a page load: dev-graph.ts, libraryEra)
+      ...(hasIslands && dev ? [`${genDir}/islands-react.tsx`] : []),
+      ...(joined ? boundaries!.entries.values() : []),
       // its own entry, loaded by the shell as a module script BEFORE the
       // client: shared chunks holding refresh-transformed modules evaluate
       // before the client entry's own body, so a prelude inside that body is
       // too late - measured as "$RefreshSig$ is not defined" thrown by the
       // islands chunk. module scripts run in document order, which is the one
       // ordering the chunk graph cannot reshuffle
-      ...(dev ? [`${genDir}/refresh.ts`] : []),
+      ...(dev ? [`${genDir}/refresh.ts`, `${genDir}/${FRAMES_ENTRY}`, `${genDir}/${VENDOR_ENTRY}`] : []),
     ],
     outdir: outDir,
     splitting: true,
@@ -2195,24 +3176,73 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // and refuses reactFastRefresh in a build that is not development's
     development: dev,
     minify: !dev,
-    // the chunk graph, for the modulepreload links of a document
-    metafile: !dev,
+    // the chunk graph, for the modulepreload links of a document - and, under
+    // borgo dev, for what an edit is told to replace (dev-graph.ts)
+    metafile: true,
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [...(shared ? [shared.plugin] : []), ...forIslands, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap, saidOfPages, serverWords, compiler), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. A test pins what it emits
     reactFastRefresh: dev,
     // production source maps, on request: written, and then taken out of
     // what is served (below). "external" writes the map and no comment
     // pointing at it, so nothing in a served file names one
-    ...(sourceMaps ? { sourcemap: "external" as const } : {}),
+    // dev: a map for each file too, and for the same reason no comment
+    // naming it - the served JavaScript is byte for byte what it was. The
+    // error overlay reads it to say which line of the app's own source a
+    // failure in the browser came from (dev-errors.ts); it is moved out of
+    // what is served below, as production's are
+    ...(sourceMaps || dev ? { sourcemap: "external" as const } : {}),
     // bun's own throw is an AggregateError whose message is a bare trace
     throw: false,
-  });
+  }));
+  let result = await bundlePages();
+  // the graph has the last word on what the runtime is asked to hold for
+  // borgo-framework/mutation - a file the look at the sources left out, a
+  // package's own page, or a name in a comment - and on what a page may keep
+  // from the browser. One bundle more where either was not as it was taken to be
+  while (serverWords) {
+    let more: boolean;
+    if (result.success) {
+      const has = bundlesMutations(result.metafile, mutations);
+      const uses = learnUses(define, result.metafile);
+      more = serverWords.learn(result.metafile as Graph | undefined) || has !== mutations || uses;
+      Object.assign(define, mutationsDefine((mutations = has)));
+    } else more = serverWords.failed(result.logs);
+    if (!more) break;
+    takeBack(result.outputs.map((o) => o.path));
+    result = await bundlePages();
+  }
+  if (dev) {
+    const withVendors = async (vendors: ReturnType<typeof readVendors>) => {
+      await writeIfChanged(`${genDir}/${VENDOR_ENTRY}`, vendorSource(vendors));
+      takeBack(result.outputs.map((o) => o.path));
+      result = await bundlePages();
+    };
+    // a file that holds a module of the app and a library's: once more, with
+    // the library given files of its own
+    const asked = result.success ? vendorsAsked(result.metafile as DevMeta, genDir) : null;
+    const before = readVendors(genDir);
+    const list = asked ?? before;
+    if (asked) await withVendors(asked);
+    // a listed package that no longer goes in a bundle - what it imports was
+    // removed with the app's use of it, or its whole is not for a browser: no
+    // fault of the app's, which is built without. Where it
+    // fails all the same, the fault is the app's and the list is as good as it was
+    if (!result.success && list.length) {
+      await withVendors([]);
+      if (result.success) writeVendors(genDir, [], list);
+      else await writeIfChanged(`${genDir}/${VENDOR_ENTRY}`, vendorSource(before));
+    } else if (asked) writeVendors(genDir, asked);
+  }
+  for (const [page, by] of serverWords?.told() ?? []) {
+    console.warn(`  ${c.terracotta(g.change)} ${appRelative(page, appRoots()) ?? page}: its tags are in the browser's bundle, since ${by} imports them ${g.dot} take them from a file of their own, or the names are anybody's to read`);
+  }
   if (!result.success) {
-    if (shared) takeBack(shared.outputs.map((o) => o.path));
+    // a bundle refused for what is in it (ts-routes.ts) is on the disk already
+    takeBack([...result.outputs, ...(shared?.outputs ?? [])].map((o) => o.path));
     throw new BundleFailed(result.logs);
   }
   // a page or an island took a part of a shared package the config does not name
@@ -2228,7 +3258,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   let clientBuild: ClientBuild | null;
   try {
     clientBuild = await buildClientEntries(
-      { dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous, entries: clientEntries, config: clientConfig, shared },
+      { dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous, entries: clientEntries, config: entriesConfig, shared },
       formatBuildLog,
     );
   } catch (error) {
@@ -2237,7 +3267,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   }
   // the shared files are the entries' from here: moved with their maps,
   // recorded, pinned, precached and swept as the entries' own files are
-  if (clientBuild && shared) clientBuild.outputs.push(...shared.outputs);
+  if (shared) (clientBuild ?? adapterBuild)!.outputs.push(...shared.outputs);
   if (shared?.twice.length) {
     console.warn(
       `  ${c.terracotta(g.change)} ${shared.twice.join(", ")} ${shared.twice.length === 1 ? "is" : "are"} in a shared file and in another bundle too: two copies in the browser ${g.dot} ` +
@@ -2248,7 +3278,12 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // the build before, which would be maps of other chunks under names that
   // look current
   if (!dev) keepSourceMaps(result.outputs, join(process.cwd(), "dist", "sourcemaps"), sourceMaps);
+  // dev's go to .borgo/, never left in public/assets: a production build
+  // made later sweeps only what it wrote, and `borgo start` would serve the
+  // app's source to whoever asked for chunk.js.map
+  else keepSourceMaps(result.outputs, join(process.cwd(), DEV_SOURCEMAPS), true);
   if (clientBuild && sourceMaps) moveClientMaps(clientBuild.outputs, join(process.cwd(), "dist", "sourcemaps"));
+  if (adapterBuild && sourceMaps) moveClientMaps(adapterBuild.outputs, join(process.cwd(), "dist", "sourcemaps"));
   if (clientBuild) await warnEvaluatingEntries(clientBuild);
   // dev only, where the fast-refresh transform ran: see fixRefreshRedeclare
   if (dev) {
@@ -2259,12 +3294,74 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       if (removed > 0) await Bun.write(output.path, code);
     }
   }
-  const renamed = await renameUnsafeChunks(result.outputs.map((o) => o.path));
+  const returning = dev ? await namesOfThisBuild(result.outputs) : null;
+  const renamed = await renameUnsafeChunks(result.outputs.map((o) => o.path), returning?.renames);
+  if (returning) {
+    for (const [from, to] of returning.renames) {
+      const map = join(process.cwd(), DEV_SOURCEMAPS, `${from}.map`);
+      if (existsSync(map)) renameSync(map, join(process.cwd(), DEV_SOURCEMAPS, `${to}.map`));
+    }
+  }
   const outPath = (p: string) => renamed.get(p) ?? p;
   const assets = result.outputs.map((o) => ({ path: outPath(o.path), kind: o.kind, size: o.size }));
 
   const named = (p: string) => p.replaceAll("\\", "/").split("/").pop()!;
-  const clientOutputs = clientBuild?.outputs ?? [];
+  // BORGO_ENGINE=2: the entries of the server pages' "use client" boundaries. Built above with the pages' bundle
+  // (joined), or here as a bundle of their own, with a React of its own
+  let boundaryOutputs: ClientBuild["outputs"] = [];
+  if (joined) {
+    try {
+      writeBoundaryIndex(genDir, indexBoundaries(boundaries!, result.metafile, (name) => named(outPath(result.outputs.find((o) => named(o.path) === name)?.path ?? name))));
+    } catch (error) {
+      takeBack([...result.outputs.map((o) => outPath(o.path)), ...(clientBuild?.outputs ?? []).map((o) => o.path)]);
+      throw error;
+    }
+  } else if (boundaries?.entries.size) {
+    const bundleBoundaries = async () => dropEmptyScripts(await Bun.build({
+      entrypoints: [...boundaries.entries.values()],
+      outdir: outDir,
+      splitting: true,
+      // (dev: React's development build, as the pages' own bundle has there; named by content all the same - the
+      // render process reads the names from the index when it starts, which it does after every build)
+      development: dev,
+      minify: !dev,
+      metafile: true,
+      naming: { entry: "[name]-[hash].[ext]", chunk: "b-[hash].[ext]" },
+      define,
+      // packages.ts's bundler plugins, as the pages' bundle has them above: a "use client" module that imports what
+      // a package's plugin loads builds the same whether its entry is joined to the pages' bundle or apart, as here
+      // (client.config.ts's own plugins are the islands' and stay with them: where they exist the entries are apart)
+      plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...forPackages, appTranspile(define, dev, envSwap, undefined, null, compiler), imageImportPlugin(imagePlan?.images ?? null)],
+      ...boundarySourceMaps(dev, sourceMaps),
+      throw: false,
+    }));
+    let bundle = await bundleBoundaries();
+    if (bundle.success && learnUses(define, bundle.metafile)) {
+      takeBack(bundle.outputs.map((o) => o.path));
+      bundle = await bundleBoundaries();
+    }
+    const undo = () => takeBack([...result.outputs.map((o) => outPath(o.path)), ...bundle.outputs.map((o) => o.path), ...(clientBuild?.outputs ?? []).map((o) => o.path)]);
+    if (!bundle.success) {
+      undo();
+      throw new BundleFailed(bundle.logs);
+    }
+    // its names need no making safe: an entry is b-<letters, digits, dashes>, a chunk b-<hash>. A map is never
+    // left where it is served: beside the pages' maps, when maps were asked for and under borgo dev
+    boundaryOutputs = keepBoundaryMaps(bundle.outputs, join(process.cwd(), dev ? DEV_SOURCEMAPS : join("dist", "sourcemaps"))).map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
+    try {
+      writeBoundaryIndex(genDir, indexBoundaries(boundaries, bundle.metafile));
+    } catch (error) {
+      undo();
+      throw error;
+    }
+  }
+  // both kinds of bundle are made: what became of every function that was asked for
+  const compilerSaid = compiler ? await import("./react-compiler") : null;
+  for (const line of compilerSaid?.compilerWarnings(compiler!) ?? []) console.warn(`  ${c.terracotta(g.change)} ${line}`);
+  // (what reads an answer is for whoever navigates, so neither a page nor the worker's precache asks for it)
+  const overReader = navigation && overs.length ? await navigationOvers(genDir, outDir, overs) : null;
+  const reader = navigation ? await navigationClient(outDir, Object.values(clientBuild?.index ?? {}).some((entry) => entry.stays), overReader && named(overReader.path), !!adapterBuild) : null;
+  const clientOutputs = [...(clientBuild?.outputs ?? []), ...(adapterBuild?.outputs ?? []), ...boundaryOutputs, ...[reader, overReader].flatMap((one) => (one ? [{ path: one.path, kind: one.kind, hash: one.hash, size: one.size }] : []))];
   const emitted = [...assets, ...clientOutputs].map((a) => named(a.path));
   // the chunk graph names what the bundler wrote, renameUnsafeChunks moved some
   const renamedNames = new Map(result.outputs.map((o) => [named(o.path), named(outPath(o.path))]));
@@ -2273,6 +3370,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   for (const { name, bytes } of pwa?.files ?? []) imageFiles.push(name), await Bun.write(`${outDir}/${name}`, bytes);
   writeBuiltPublic(MANIFEST_PATH, pwa?.manifest ?? null);
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
+  // (the templates of a navigation are in no list a browser is given - the worker's precache above all: their names are
+  // what keeps a guarded page's words from who has not been drawn it)
   const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
   wrote.push(...written);
   // the client entries' names were final when they were reported (renamed in buildClientEntries)
@@ -2293,13 +3392,14 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   sweepBuildOutput(outDir, null, written, packed);
 
   if (!dev) {
-    const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path)]
+    const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path).filter((path) => path !== reader?.path && path !== overReader?.path)]
       .filter((path) => path.endsWith(".js"))
       .map((path) => "/assets/" + named(path));
     // the emitted name: cache.addAll rejects as a whole on one missing url, and
     // a worker that never installs never replaces the one holding the previous deploy
     if (stylesheet) files.push(`/assets/${stylesheet}`);
     for (const name of fontFiles) files.push(`/assets/${name}`);
+    for (const { path } of adapterBuild?.outputs ?? []) if (path.endsWith(".css")) files.push(`/assets/${named(path)}`);
     files.sort();
     const stamp = await precacheStamp(outDir, files);
     await Bun.write(`${outDir}/precache.json`, JSON.stringify({ stamp, assets: files }));
@@ -2311,8 +3411,11 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   }
 
   const staying = new Set([...FIXED_OUTPUT, ...written]);
+  // the build that is being served and the one before it (generations.ts)
+  const generations = dev ? {} : generationsToKeep((line) => console.error(`  ${c.yellow("!")} ${line}`));
   if (!dev) await precompressAssets(outDir, packed, new Set(previous?.filter((name) => !staying.has(name))));
 
+  adapterBuild?.commit();
   // after precompression: .br and .gz go out under the same url and the same
   // directive, so they are vouched for the same way; unwritten siblings are not
   // stat'able and stay unpinnable. A failure before this write leaves the old
@@ -2329,9 +3432,30 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     dev ? null : modulePreloads(shared ? { outputs: graphWithShared(result.metafile, shared) } : result.metafile, (name) => renamedNames.get(name) ?? name),
     clientBuild?.index ?? null,
     clientEnvFingerprint(appEnv.metas),
+    bridge,
+    generations,
   );
+  for (const name of Object.values(generations).flat()) staying.add(name);
   sweepBuildOutput(outDir, previous, staying, staying);
+  if (navigation) {
+    const index = readBoundaryIndex(genDir);
+    const components = Object.values(index).flatMap((page) => [page.entry, ...page.preload]);
+    writeModules(genDir, process.cwd(), createRequire(join(process.cwd(), "package.json"))("react"), navigation.compiled);
+    writeNavigation(genDir, {
+      build: navigationBuildId(Object.keys(navigation.templates), [...components, named(reader!.path), ...(adapterBuild ? [adapterBuild.loader] : []), ...Object.values(clientBuild?.index ?? {}).flatMap((entry) => (entry.stays ? [entry.js, ...entry.css] : []))]),
+      client: named(reader!.path),
+      ...(overs.length ? { overs: Object.fromEntries(overs.map((one) => [overKey(one.layout, one.slot, one.target), one.file])) } : {}),
+      ...(hydratedPages && names["client.js"] ? { pages: names["client.js"] } : {}),
+      ...(hasIslands && names["islands-client.js"] ? { islands: names["islands-client.js"] } : {}),
+      ...(index[""] ? { runtime: index[""].entry } : {}),
+      routes: navigation.routes,
+      templates: navigation.templates,
+    });
+  }
   await Bun.write(buildModePath, buildModeFor(dev));
+  await Bun.write(islandScopePath, islandScopeBuild() ? "1\n" : "0\n");
+  // what borgo start follows; a build of borgo dev is no start's
+  writeRecord(dev ? null : engineWords());
 
   // before the mark comes off, so a refused build is rebuilt by the next boot, not served
   const faults = assetChannelFaults(bundleSources(outDir), publicAssetUrls("public"), bundledAssetNames(assets));
@@ -2348,7 +3472,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
 
   // the injected marker tells the fast-refresh channel which chunk belongs to which page
   const chunkMap: Record<string, string> = {};
+  let graph: DevGraph | undefined;
   if (dev) {
+    returning!.save();
     for (const output of result.outputs) {
       const path = outPath(output.path);
       if (!path.endsWith(".js")) continue;
@@ -2357,14 +3483,54 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
         chunkMap[m[1]] = "/assets/" + path.replaceAll("\\", "/").split("/").pop();
       }
     }
+    graph = devGraph(chunkMap, {
+      framed: !mixedFrames(result.metafile as DevMeta).length,
+      entry: [libraryEra(genDir, sessionOfDev(), libraryHomes(result.metafile as DevMeta, (file) => renamedNames.get(file) ?? file)), JSON.stringify(define), ...ROUTE_SHAPING.map((path) => (existsSync(path) ? readFileSync(path, "utf8") : "")), ...entryFiles(result.metafile as DevMeta).flatMap((path) => [path, readFileSync(path, "utf8")])],
+      css: stylesheet,
+    });
   }
+  const stillAsked = await notRun;
+  warnNotRun(stillAsked, islandScopeBuild());
   return {
     assets,
     chunkMap,
+    ...(stillAsked.length ? { notRun: stillAsked } : {}),
+    ...(graph ? { graph } : {}),
     names,
     fonts: fontFiles,
     preloaded: fontPlan?.built.preload.map((p) => p.file) ?? [],
     clientAssets: clientOutputs.map((o) => ({ path: o.path, kind: o.kind, size: o.size })),
+    ...(compilerSaid ? { reactCompiler: compilerSaid.compilerReport(compiler!) } : {}),
+  };
+}
+
+// what the build reads into the table of the routes, in no bundle by itself
+const ROUTE_SHAPING = ["i18n.ts", "sites.ts", "redirects.ts", "theme.ts", "client.config.ts", "packages.ts"];
+const CHUNKS_OF_DEV = `${genDir}/dev-chunks.json`;
+const hashOf = (...parts: string[]) => new Bun.CryptoHasher("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
+
+function devGraph(chunks: Record<string, string>, of: { framed: boolean; entry: string[]; css: string | null }): DevGraph {
+  let before: { id: string; chunks: Record<string, string> } = { id: "", chunks: {} };
+  try {
+    const read = JSON.parse(readFileSync(CHUNKS_OF_DEV, "utf8")) as Partial<typeof before>;
+    if (typeof read.id === "string" && read.chunks && typeof read.chunks === "object") before = { id: read.id, chunks: read.chunks };
+  } catch {}
+  const id = crypto.randomUUID().slice(0, 13);
+  writeFileSync(CHUNKS_OF_DEV, JSON.stringify({ id, chunks }));
+  const read = (name: string) => {
+    try {
+      return readFileSync(`${outDir}/${name}`, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  return {
+    id,
+    since: before.id,
+    frames: of.framed ? `/assets/${basename(FRAMES_ENTRY, ".ts")}.js?h=${hashOf(read(`${basename(FRAMES_ENTRY, ".ts")}.js`))}` : "",
+    moved: Object.keys(chunks).filter((page) => chunks[page] !== before.chunks[page]),
+    entry: hashOf(...of.entry),
+    css: of.css ? hashOf(read(of.css)) : "",
   };
 }
 
@@ -2402,7 +3568,10 @@ async function warnEvaluatingEntries(build: ClientBuild): Promise<void> {
 // took the division path, the backtick in the regex body opened a phantom
 // template, and the mask went blind for the rest of the chunk - both repair
 // passes with it (measured: a shipped chunk the browser refused to parse)
-const REGEX_PRECEDERS = new Set([..."(,=:[!&|?{};+-*%<>^~"]);
+// a } is asked of the brace it closes: after an object's a / divides, after a
+// block's a regex begins
+const REGEX_PRECEDERS = new Set([..."(,=:[!&|?{;+-*%<>^~"]);
+const OBJECT_AFTER = new Set([..."(,=[!&|?+-*/%<^~"]);
 const REGEX_KEYWORDS = new Set([
   "return", "typeof", "instanceof", "in", "of", "new", "void", "delete",
   "case", "do", "else", "yield", "await", "throw",
@@ -2418,6 +3587,10 @@ export function codeMask(js: string): string {
   // `)` is a regex exactly when the paren it closed was one of those heads
   const parens: boolean[] = [];
   let lastParenControl = false;
+  // braces, true for those of an object; a value after a : is one inside of an
+  // object, and a block after a case's
+  const braces: boolean[] = [];
+  let lastBraceObject = false;
   // the last sign closed a ++ or --: a / after it divides - a regex literal
   // cannot be incremented - and reading it as one blinded the mask for the
   // rest of the module (found by hunt 3)
@@ -2425,11 +3598,16 @@ export function codeMask(js: string): string {
   const blank = (from: number, to: number) => {
     for (let k = from; k < Math.min(to, js.length); k++) if (out[k] !== "\n") out[k] = " ";
   };
+  const spread = (at: number) => {
+    while (at > 0 && /\s/.test(js[at - 1]!)) at--;
+    return js.slice(at - 3, at) === "...";
+  };
   const regexCanFollow = () =>
     lastSig === "" ||
     REGEX_PRECEDERS.has(lastSig) ||
     REGEX_KEYWORDS.has(lastWord) ||
-    (lastSig === ")" && lastParenControl);
+    (lastSig === ")" && lastParenControl) ||
+    (lastSig === "}" && !lastBraceObject);
 
   // one position in code context: a literal is consumed and blanked whole,
   // anything else advances; returns the next index
@@ -2483,7 +3661,9 @@ export function codeMask(js: string): string {
     if (WORD_CHAR.test(c)) {
       let j = i + 1;
       while (j < js.length && WORD_CHAR.test(js[j])) j++;
-      lastWord = js.slice(i, j);
+      // x.return, x.of: the name of a member, which a / divides - and not
+      // ...await, which spreads
+      lastWord = lastSig === "." && !spread(i) ? "" : js.slice(i, j);
       lastSig = js[j - 1];
       return j;
     }
@@ -2495,6 +3675,8 @@ export function codeMask(js: string): string {
       afterIncDec = (c === "+" || c === "-") && run % 2 === 0;
       if (c === "(") parens.push(CONTROL_HEADS.has(lastWord));
       else if (c === ")") lastParenControl = parens.pop() ?? false;
+      else if (c === "{") braces.push(OBJECT_AFTER.has(lastSig) || (lastWord !== "do" && lastWord !== "else" && REGEX_KEYWORDS.has(lastWord)) || (lastSig === ":" && (braces.at(-1) ?? false)));
+      else if (c === "}") lastBraceObject = braces.pop() ?? false;
       lastSig = c;
       lastWord = "";
     }
@@ -2674,6 +3856,11 @@ export function hocRegistrations(js: string, moduleId: string): string {
 // are found on the mask and applied to the original at the same indices,
 // back to front so the indices hold
 export function fixRefreshRedeclare(js: string): { code: string; removed: number } {
+  // the mask holds nothing the text does not, and it is most of the time a
+  // dev rebuild takes past the bundle: react-dom's file alone is a megabyte
+  // read one character at a time. A chunk with neither shape in its text has
+  // neither in its mask
+  if (!/^var ([A-Za-z_$][\w$]*) = \1;/m.test(js) && !/\$Refresh(?:Sig|Reg)\$\d/.test(js)) return { code: js, removed: 0 };
   let removed = 0;
   let code = js;
   let mask = codeMask(js);
@@ -2736,10 +3923,180 @@ function appRoots(): string[] {
   }
 }
 
-const SERVER_EXPORTS = ["loader", "action", "actions", "prerender", "prerenderPaths", "card", "csp"];
+// what a file of pages/ keeps for the server: taken out of the browser's
+// bundle with whatever only it imports. guard since 2.0
+export const SERVER_EXPORTS = ["loader", "action", "actions", "guard", "prerender", "prerenderPaths", "card", "csp"];
+// ...and what it says to the front's cache and to the render service, which
+// read it from the page on the server: names of data, of queries and of
+// languages are nobody's business in public/assets. Kept where the page
+// renders one of them, which is then a value of its own
+export const SERVER_WORDS = ["tags", "revalidate", "languages", "cacheQuery", "messages"];
 const PURE = "/* @__PURE__ */ ";
 const FIELD_KINDS = Object.keys(field).join("|");
 const exportScanner = new Bun.Transpiler({ loader: "js" });
+// a file of pages/ as it is written, for the names it exports
+const exportScannerTsx = new Bun.Transpiler({ loader: "tsx" });
+
+// The page without the words it says to the server. One the page itself reads
+// stays as it was written: taken out, the name would be of nothing. Whether
+// it is read is asked of the transpiler, which replaces a name only where it
+// is bound to nothing - a prop called tags is another tags. left: what is
+// written in a form that cannot be taken out, `export const { tags } = make()`
+// or as a list changed after it was made, which reads it too.
+// words: those that may go
+export function withoutServerWords(js: string, words: readonly string[] = SERVER_WORDS): { js: string; left: string[] } {
+  const said = (code: string) => exportScanner.scan(code).exports.filter((name) => words.includes(name));
+  const without = (names: string[]) =>
+    names.length ? new Bun.Transpiler({ loader: "js", exports: { eliminate: names }, trimUnusedImports: true, treeShaking: true }).transformSync(js) : js;
+  const names = said(js);
+  if (!names.length) return { js, left: [] };
+  const free = (name: string) => `globalThis.__borgo_unbound_${name}`;
+  const probe = new Bun.Transpiler({ loader: "js", define: Object.fromEntries(names.map((name) => [name, free(name)])) }).transformSync(without(names));
+  const taken = names.filter((name) => !probe.includes(free(name)));
+  const out = without(taken);
+  const mask = codeMask(out);
+  const changed = (name: string) => new RegExp(`(?<![\\w$.])${name}(?:\\.(?:push|unshift|splice|length ?=)|(?:\\[[^\\]]*\\])? ?=(?![=>]))`).test(mask.replace(new RegExp(`\\b(?:const|let|var) ${name}\\b`, "g"), ""));
+  return { js: out, left: said(out).filter((name) => taken.includes(name) || changed(name)) };
+}
+
+// Which names of a module another one takes, from its text as the transpiler
+// writes it: null for all of them, or where that cannot be told. statements:
+// how many times it asks for it, by the graph - an import() is one, and is no
+// statement found here
+export function namesTaken(js: string, from: string, statements: number): Set<string> | null {
+  const names = new Set<string>();
+  let found = 0;
+  for (const [, clause, at] of js.matchAll(/^(?:import|export)\b([^;"'`]*?)\s*(?:\bfrom\s*)?("(?:[^"\\\n]|\\.)*")/gm)) {
+    if (at !== JSON.stringify(from)) continue;
+    found++;
+    if (clause!.includes("*")) return null;
+    for (const one of (clause!.match(/\{([^}]*)\}/)?.[1] ?? "").split(",")) names.add(one.trim().split(/\s+as\s+/)[0]!);
+  }
+  return found < statements ? null : names;
+}
+
+type Graph = { inputs: Record<string, { imports: { path: string; kind: string; original?: string; entryPoint?: string }[] }>; outputs: Record<string, { inputs: Record<string, unknown> }> };
+
+// (2.0) Which of SERVER_WORDS leave a page. One is taken out where the runtime
+// alone asks for the page; a page is a module like another, though, and what a
+// component, another page or a file beside it takes from it stays as it was:
+// `languages` for a switcher. Only the bundler knows who asks, so the pages are
+// bundled as if nobody did, and once more where its graph says otherwise.
+// A file of pages/ that is no page keeps everything
+class ServerWords {
+  private readonly pages = new Set<string>();
+  // each page as it is before they are taken out
+  private readonly source = new Map<string, string>();
+  // by page: the words others take, and who takes its tags
+  private keep = new Map<string, Set<string>>();
+  private readonly tagged = new Map<string, string>();
+  // after a bundle that failed for a name that was not there: nothing goes, to have the graph
+  private nothing = false;
+  // it failed so once already: what this class says of the graph is not what the bundler does with it, and all is kept
+  private wrong = false;
+
+  constructor(genDir: string) {
+    const manifest = resolve(genDir, "client-routes.gen.ts");
+    for (const { path } of new Bun.Transpiler({ loader: "ts" }).scanImports(readFileSync(manifest, "utf8"))) {
+      try {
+        this.pages.add(realPath(Bun.resolveSync(path, dirname(manifest))));
+      } catch {
+        // the bundler says it better
+      }
+    }
+  }
+
+  of(path: string, js: string): { js: string; left: string[] } {
+    const page = realPath(path);
+    if (!this.pages.has(page)) return { js, left: [] };
+    this.source.set(page, js);
+    return this.nothing ? { js, left: [] } : this.without(page, js);
+  }
+  private without(page: string, js: string) {
+    return withoutServerWords(js, SERVER_WORDS.filter((word) => !this.keep.get(page)?.has(word)));
+  }
+
+  // whether the bundle that failed is to be made again, whole
+  failed(logs: readonly unknown[]): boolean {
+    if (this.nothing || !this.source.size || !logs.some((log) => String((log as Error)?.message).startsWith("No matching export"))) return false;
+    this.wrong = this.keep.size > 0;
+    return (this.nothing = true);
+  }
+
+  // whether the bundle is to be made again, for what its graph says
+  learn(graph: Graph | undefined): boolean {
+    if (!graph || this.wrong) return false;
+    const had = this.nothing;
+    this.nothing = false;
+    // who asks for a page with such a word, and the runtime's list of pages is not one
+    const asks: Array<{ page: string; by: string; from: string; statements: number }> = [];
+    const manifest = "client-routes.gen.ts";
+    const worded = new Set([...this.source].filter(([, js]) => withoutServerWords(js).js !== js).map(([page]) => page));
+    if (!worded.size) return had;
+    const real = new Map<string, string>();
+    const file = (path: string) => real.get(path) ?? (real.set(path, realPath(resolve(path))), real.get(path)!);
+    for (const [by, { imports }] of Object.entries(graph.inputs)) {
+      if (basename(by) === manifest) continue;
+      const statements = new Map<string, number>();
+      for (const one of imports) statements.set(one.original ?? "", (statements.get(one.original ?? "") ?? 0) + 1);
+      for (const one of imports) {
+        const page = file(one.entryPoint ?? one.path);
+        if (worded.has(page)) asks.push({ page, by, from: one.original ?? "", statements: statements.get(one.original ?? "")! });
+      }
+    }
+    const text = (by: string): string => {
+      const page = this.source.get(file(by));
+      if (page !== undefined) return this.without(file(by), page).js;
+      const loader = /\.([cm]?[jt]sx?)$/.exec(by)?.[1]?.replace(/^[cm]/, "");
+      return new Bun.Transpiler({ loader: (loader ?? "tsx") as "tsx", trimUnusedImports: true }).transformSync(readFileSync(resolve(by), "utf8"));
+    };
+    let grew = had;
+    // a page that keeps a word it is lent by another has that one keep it too
+    for (let again = true; again; ) {
+      again = false;
+      for (const { page, by, from, statements } of asks) {
+        let names: Set<string> | null = null;
+        try {
+          names = namesTaken(text(by), from, statements);
+        } catch {
+          // a file only a plugin can read
+        }
+        // an import that went with a word: the page asks for nothing any more
+        if (names === null && this.source.has(file(by)) && !text(by).includes(JSON.stringify(from))) continue;
+        const kept = this.keep.get(page) ?? new Set<string>();
+        for (const word of withoutServerWordsOf(this.source.get(page)!)) {
+          if (kept.has(word) || (names && !names.has(word))) continue;
+          kept.add(word);
+          if (word === "tags") this.tagged.set(page, by);
+          again = grew = true;
+        }
+        this.keep.set(page, kept);
+      }
+    }
+    return grew;
+  }
+
+  // the pages whose tags the browser is sent since another file takes them
+  told(): Array<[page: string, by: string]> {
+    return [...this.tagged];
+  }
+}
+const withoutServerWordsOf = (js: string) => exportScanner.scan(js).exports.filter((name) => SERVER_WORDS.includes(name));
+
+// the words a page has by `export * from`, which no reading of the page shows
+function wordsByStar(js: string, path: string, seen = new Set<string>()): string[] {
+  return [...js.matchAll(/^export \* from "((?:[^"\\\n]|\\.)*)"/gm)].flatMap(([, from]) => {
+    try {
+      const file = Bun.resolveSync(from!, dirname(path));
+      if (seen.has(file)) return [];
+      seen.add(file);
+      const next = exportScannerTsx.transformSync(readFileSync(file, "utf8"));
+      return [...withoutServerWordsOf(next), ...wordsByStar(next, file, seen)];
+    } catch {
+      return [];
+    }
+  });
+}
 
 // What the transpiler could not take out of a page. refused: a server export
 // still there, which `export const { loader } = make()` leaves whole. left: a
@@ -2799,8 +4156,17 @@ function appTranspile(
   define: Record<string, string>,
   dev: boolean,
   envSwap: { path: string; contents: string } | null = null,
+  said: Set<string> = new Set(),
+  // the pages' own bundle, in production: what else a page says stays on the server
+  serverWords: ServerWords | null = null,
+  // of an app with a react-compiler.json
+  compiler: import("./react-compiler").ReactCompiler | null = null,
 ): import("bun").BunPlugin {
   const roots = appRoots();
+  const warn = (line: string) => {
+    if (!said.has(line)) console.warn(line);
+    said.add(line);
+  };
   const pageTranspiler = new Bun.Transpiler({
     loader: "tsx",
     exports: { eliminate: SERVER_EXPORTS },
@@ -2831,14 +4197,27 @@ function appTranspile(
         if (envSwap && /[\\/]env\.ts$/.test(args.path) && sameFile(args.path, envSwap.path)) {
           return { contents: envSwap.contents, loader: "ts" };
         }
-        const rel = appRelative(args.path, roots);
-        if (rel === null || rel.startsWith(".borgo/")) return undefined;
+        // a page a package mounts is a page wherever it is on the disk: its
+        // loader, action and guard leave the browser's bundle as the app's do
+        const mountedKey = packagePageKey(args.path);
+        const rel = mountedKey !== null ? `pages/${mountedKey}` : appRelative(args.path, roots);
+        if (rel?.startsWith(".borgo/")) return undefined;
+        // a package's component, which the app names by its path: compiled, and nothing else of borgo's done to it
+        const outside = async () => {
+          const code = compiler?.names(args.path) ? await compiler.run(args.path, await Bun.file(args.path).text(), args.path) : null;
+          return code === null ? undefined : { contents: code, loader: args.path.endsWith("x") ? ("jsx" as const) : ("js" as const) };
+        };
+        if (rel === null) return outside();
         const isPage = rel.startsWith("pages/");
         // a directory of that name inside the app, and not the words anywhere
         // in the path: pages/docs/node_modules.tsx is a page like the others
-        if (!isPage && rel.split("/").includes("node_modules")) return undefined;
-        if (!isPage && !dev) return undefined;
-        const source = await Bun.file(args.path).text();
+        if (!isPage && rel.split("/").includes("node_modules")) return outside();
+        if (!isPage && !dev && !compiler) return undefined;
+        const written = await Bun.file(args.path).text();
+        // on the source, before anything is lowered. A module nothing was asked of goes on as it always did
+        const compiled = compiler ? await compiler.run(args.path, written, rel) : null;
+        if (!isPage && !dev) return compiled === null ? undefined : { contents: compiled, loader: rel.endsWith("x") ? "jsx" : "js" };
+        const source = compiled ?? written;
         const transpiler = isPage ? pageTranspiler : rel.endsWith(".tsx") ? plainTranspiler : tsTranspiler;
         let js = transpiler.transformSync(source);
         if (isPage) {
@@ -2849,8 +4228,16 @@ function appTranspile(
               `${rel} exports ${refused.join(", ")} in a form the build cannot take out of the browser's bundle - write each as its own export: export const ${refused[0]} = ..., or export async function ${refused[0]}()`,
             );
           }
+          if (serverWords) {
+            const own = serverWords.of(args.path, js);
+            const words = [...new Set([...own.left, ...(own.js.includes("export * from") ? wordsByStar(own.js, args.path) : [])])];
+            js = own.js;
+            if (words.length) {
+              warn(`  ${c.terracotta(g.change)} ${rel}: ${words.join(", ")} ${words.length === 1 ? "is" : "are"} exported in a form the build cannot take out of the browser's bundle ${g.dot} write each as its own export, whole, and change nothing in it after: export const ${words[0]} = ...`);
+            }
+          }
           if (left.length && !dev) {
-            console.warn(
+            warn(
               `  ${c.terracotta(g.change)} ${rel}: ${left.join(", ")} ${left.length === 1 ? "is" : "are"} used by the server's half alone, and ${left.length === 1 ? "its value is" : "their values are"} made by a call at the top of the file ${g.dot} ` +
                 `the call and what it imports go to the browser: make it inside the loader, or in a function it calls`,
             );

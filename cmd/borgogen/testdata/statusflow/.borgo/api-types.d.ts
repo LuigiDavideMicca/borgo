@@ -10,17 +10,17 @@ export interface Thing {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "GET /api/both": { response: Refusal };
+    "GET /api/both": { response: Refusal; errors: { 404: Refusal } };
     "GET /api/buffered": { response: unknown };
-    "GET /api/closure": { response: unknown };
+    "GET /api/closure": { response: unknown; errors: { 409: unknown } };
     "GET /api/early": { response: unknown };
-    "GET /api/encoder": { response: unknown };
+    "GET /api/encoder": { response: Thing };
     "GET /api/headeronly": { response: unknown };
-    "POST /api/login": { response: unknown };
+    "POST /api/login": { response: unknown; errors: { 429: unknown; 500: undefined } };
     "POST /api/logout": { response: unknown };
-    "GET /api/nested": { response: unknown };
-    "GET /api/onlyrefusal": { response: Refusal };
-    "GET /api/refused": { response: unknown };
+    "GET /api/nested": { response: unknown; errors: { 403: Thing } };
+    "GET /api/onlyrefusal": { response: Refusal; errors: { 404: Refusal } };
+    "GET /api/refused": { response: unknown; errors: { 403: unknown; 500: undefined } };
     "POST /api/register": { response: unknown };
     "GET /api/send": { response: unknown };
     "GET /api/softened": { response: Refusal | Thing };
@@ -29,7 +29,7 @@ declare module "borgo-framework" {
     "GET /api/sso/callback": { response: unknown };
     "POST /api/sso/logout": { response: unknown };
     "GET /api/sso/start": { response: unknown };
-    "GET /api/typed": { response: Thing };
+    "GET /api/typed": { response: Thing; errors: { 404: Refusal; 409: Refusal } };
     "GET /api/unknownstatus": { response: Refusal | Thing };
   }
 }

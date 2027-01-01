@@ -95,6 +95,13 @@ func (p *renderPool) RoundTrip(req *http.Request) (*http.Response, error) {
 		if out.Host == "" {
 			out.Host = p.name
 		}
+		if len(tried) > 1 && req.GetBody != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			out.Body = body
+		}
 		b.active.Add(1)
 		res, err := p.next.RoundTrip(out)
 		if err != nil {
@@ -104,8 +111,9 @@ func (p *renderPool) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			b.restUntil.Store(p.now().Add(renderBackendRest).UnixNano())
 			// nothing of the request was sent, but a transport closes the
-			// body it could not send: only a request without one goes on
-			if len(tried) == len(p.backends) || (req.Body != nil && req.Body != http.NoBody) || req.Context().Err() != nil {
+			// body it could not send: only a request without one goes on, or one
+			// that can be read again
+			if len(tried) == len(p.backends) || hasBody(req) && req.GetBody == nil || req.Context().Err() != nil {
 				return nil, err
 			}
 			continue

@@ -16,24 +16,24 @@ import (
 	"testing"
 	"time"
 
-	addrapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/addressable/api"
-	bytesapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/bytes/api"
-	closureapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/closurehandle/api"
-	deeph3 "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deeppush/h3"
-	deeph4 "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deeppush/h4"
-	embedapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/embed/api"
-	ifaceapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/ifacetext/api"
-	inboundapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/inbound/api"
-	nestedapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/nested/api"
-	overrideapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/overrideunion/api"
-	recursiveapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/recursive/api"
-	requestapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/request/api"
-	signupapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/signup/api"
-	streamedapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/streamed/api"
-	stringoptapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/stringopt/api"
-	textapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/textmarshal/api"
-	topicapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/topic/api"
-	wireapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/wire/api"
+	addrapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/addressable/api"
+	bytesapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/bytes/api"
+	closureapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/closurehandle/api"
+	deeph3 "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deeppush/h3"
+	deeph4 "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deeppush/h4"
+	embedapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/embed/api"
+	ifaceapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/ifacetext/api"
+	inboundapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/inbound/api"
+	nestedapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/nested/api"
+	overrideapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/overrideunion/api"
+	recursiveapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/recursive/api"
+	requestapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/request/api"
+	signupapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/signup/api"
+	streamedapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/streamed/api"
+	stringoptapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/stringopt/api"
+	textapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/textmarshal/api"
+	topicapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/topic/api"
+	wireapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/wire/api"
 )
 
 // wants asserts every want is present in the generated file, whole - each of
@@ -300,13 +300,13 @@ func TestGenerateFixture(t *testing.T) {
 		`"GET /api/widgets": { response: WidgetList };`,
 		// a request body is read, not written, and nothing about reading is
 		// required: see TestInboundFieldsMatchEncodingJSON
-		`"POST /api/widgets": { response: Widget; request: WidgetCreate$Request };`,
+		`"POST /api/widgets": { response: Widget; request: WidgetCreate$Request; errors: { 400: undefined } };`,
 		"export interface WidgetCreate$Request {\n  name?: string | null;\n}",
 		`"DELETE /api/widgets/{id}": { response: Deleted };`,
-		`"GET /api/widgets/{id}": { response: Widget };`,
-		`"PUT /api/widgets/{id}": { response: Widget; request: WidgetCreate$Request };`,
+		`"GET /api/widgets/{id}": { response: Widget; errors: { 404: ErrResp; 502: ErrResp | Widget } };`,
+		`"PUT /api/widgets/{id}": { response: Widget; request: WidgetCreate$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };`,
 		`"GET /api/manual": { response: string };`,
-		`"GET /api/secret": { response: Deleted };`,
+		`"GET /api/secret": { response: Deleted; errors: { 401: { error: string } } };`,
 		"created: string;",
 		// a nil slice or map is "null" on the wire, whatever the key spells
 		"tags?: Array<string> | null;",
@@ -333,7 +333,7 @@ func TestGenerateFixture(t *testing.T) {
 	if strings.Contains(types, "Secret") || strings.Contains(types, "hidden") {
 		t.Errorf("unexported or json:\"-\" fields leaked:\n%s", types)
 	}
-	if strings.Contains(types, "ErrResp") {
+	if regexp.MustCompile(`response: [^;}]*ErrResp`).MatchString(types) {
 		t.Errorf("error-status payloads must stay out of the response union; the ts client throws on non-2xx:\n%s", types)
 	}
 	if strings.Contains(types, "Draft") || strings.Contains(types, "Scratch") {
@@ -419,6 +419,13 @@ func TestGenerateErrors(t *testing.T) {
 		{"pattern without method", "nospace", `want "METHOD /path"`},
 		{"cross-site on a route that is no POST", "crosssiteget", "a POST's"},
 		{"cross-site on a route that refuses without a session", "crosssiteauthed", "is lent no session"},
+		// M6: an attribute of //borgo:route that cannot be read stops the run,
+		// with the directive's file and line, and says how it is written
+		{"limit with a duration go does not read", "badlimit", `api.go:15:1: //borgo:route "POST /api/x": limit=5/minute: "minute" is not a positive duration`},
+		{"an attribute nobody knows", "badattr", `api.go:15:1: //borgo:route "POST /api/x": unknown attribute "limt=5/1m"; a route takes cross-site, limit=N/duration`},
+		{"by= that is not a key function", "badlimitby", `by=notAKey: want the name of a func(*http.Request) string`},
+		{"store= that is not a LimitStore", "badlimitstore", `store=notAStore: want the name of a variable declared in this package that is a borgo.LimitStore`},
+		{"by= without a limit", "byalone", `this route declares no limit=`},
 		{"directive on method", "method", "package-level"},
 		{"directive on generic function", "genericfn", "type parameters"},
 		{"missing api dir", "none", "no api/ directory"},
@@ -438,6 +445,7 @@ func TestGenerateErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			err := run(filepath.Join("testdata", c.dir))
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("want error containing %q, got %v", c.want, err)
@@ -484,6 +492,7 @@ func TestExportsAreGenerated(t *testing.T) {
 		`borgo.Export("Membership", func(borgoCtx borgoctx.Context, borgoArgs []borgojson.RawMessage) (any, error) {`,
 		`return nil, borgo.ExportArity("Membership", 2, len(borgoArgs))`,
 		"var borgoA0 int64",
+		`borgo.ExportDecode("Membership", 0, borgoArgs[0], &borgoA0); borgoErr != nil {`,
 		"return Membership(borgoCtx, borgoA0, borgoA1)",
 		"return nil, Forget(borgoCtx, borgoA0)",
 		"var borgoA0 time.Time",
@@ -637,7 +646,7 @@ func TestMountingAvoidsAPackageLevelBorgo(t *testing.T) {
 	}
 	gen := read(t, filepath.Join(root, "api", "borgo.gen.go"))
 	for _, want := range []string{
-		`import borgoPkg "github.com/LuigiDavideMicca/borgo"`,
+		`import borgoPkg "github.com/LuigiDavideMicca/borgo/v2"`,
 		`borgoPkg.Handle("GET /api/ping", Ping)`,
 	} {
 		if !strings.Contains(gen, want) {
@@ -1451,7 +1460,7 @@ func TestClosureAndConvertedHandlersAreTyped(t *testing.T) {
 		"export interface Wrapped {\n  b: string;\n}",
 		`"GET /api/inline": { response: Inline };`,
 		`"GET /api/wrapped": { response: Wrapped };`,
-		`"GET /api/authedinline": { response: Wrapped };`,
+		`"GET /api/authedinline": { response: Wrapped; errors: { 401: { error: string } } };`,
 		// a handler decided at runtime has no body to read, which is the one
 		// case that stays unknown - and says so
 		`"GET /api/opaque": { response: unknown };`,
@@ -1459,6 +1468,43 @@ func TestClosureAndConvertedHandlersAreTyped(t *testing.T) {
 	if !strings.Contains(out, "handle.go:35") || !strings.Contains(out, "stay unknown") {
 		t.Errorf("want a warning pointing at the unresolvable registration, got:\n%s", out)
 	}
+}
+
+// A route whose handler is what a wrapper returned is served and untyped, and
+// a directive above a variable mounts nothing: each says which it is, and what
+// a person writes to have the types - which is then typed
+func TestAWrappedHandlerIsToldWhatToWrite(t *testing.T) {
+	var types string
+	out := captureStderr(t, func() { types = generateFresh(t, "wrappedhandle") })
+	wants(t, types,
+		`"POST /api/limited": { response: unknown };`,
+		`"POST /api/limited-typed": { response: Sent; errors: { 429: { error: string } } };`,
+		`"POST /api/guarded-typed": { response: Sent; errors: { 403: `,
+	)
+	if strings.Contains(types, "/api/ignored") {
+		t.Errorf("a directive above a variable mounted a route:\n%s", types)
+	}
+	said := func(line int, wanted ...string) {
+		t.Helper()
+		at := "wrapped.go:" + strconv.Itoa(line) + ":"
+		for _, one := range strings.Split(out, "\n") {
+			if !strings.HasPrefix(one, "borgogen: warning: ") || !strings.Contains(one, at) {
+				continue
+			}
+			for _, want := range wanted {
+				if !strings.Contains(one, want) {
+					t.Errorf("line %d: want %q in:\n%s", line, want, one)
+				}
+			}
+			return
+		}
+		t.Errorf("no warning for line %d in:\n%s", line, out)
+	}
+	said(36, "the variable Ignored", "not mounted", "func Ignored(w http.ResponseWriter, r *http.Request)", `borgo.Handle("POST /api/ignored", Ignored)`)
+	said(40, "the variable IgnoredToo", `borgo.Handle("POST /api/ignored-too", IgnoredToo)`)
+	said(47, "stay unknown", "//borgo:route POST /api/limited on the handler's own func", "limit=5/10m")
+	said(48, "//borgo:route POST /api/hook cross-site on the handler's own func")
+	said(49, "stay unknown", "//borgo:route METHOD /path on the handler's own func")
 }
 
 // A push further from api than the walk goes is worse than a plain omission:
@@ -1478,7 +1524,7 @@ func TestSignupFormIsTheRouteRequestType(t *testing.T) {
 	wants(t, types,
 		"export interface SignupBody$Request {\n  username?: string | null;\n  password?: string | null;\n  email?: string | null;\n  name?: string | null;\n}",
 		`"POST /api/register": { response: User; request: SignupBody$Request };`,
-		`"POST /api/invite": { response: User; request: Credentials$Request };`,
+		`"POST /api/invite": { response: User; request: Credentials$Request; errors: { 401: { error: string } } };`,
 		// explicit type arguments are an IndexListExpr, not an IndexExpr:
 		// the generator read them as no call of borgo's at all (found by
 		// the verifier of this step)
@@ -1552,14 +1598,14 @@ func TestPushEachIsTypedLikePush(t *testing.T) {
 func TestMultipartFormIsTheRouteRequestType(t *testing.T) {
 	wants(t, generateFresh(t, "multipart"),
 		"export interface AttachmentForm$Request {\n  note?: string | null;\n  count?: number | null;\n  file?: globalThis.Blob | null;\n  cover?: globalThis.Blob | null;\n  extras?: Array<globalThis.Blob> | null;\n}",
-		`"POST /api/attachments": { response: Attachment; request: AttachmentForm$Request; multipart: true };`,
-		`"POST /api/big": { response: Attachment; request: AttachmentForm$Request; multipart: true };`,
-		`"POST /api/rename": { response: Attachment; request: Rename$Request };`,
+		`"POST /api/attachments": { response: Attachment; request: AttachmentForm$Request; multipart: true; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 500: { error: string } } };`,
+		`"POST /api/big": { response: Attachment; request: AttachmentForm$Request; multipart: true; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 500: { error: string } } };`,
+		`"POST /api/rename": { response: Attachment; request: Rename$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };`,
 		// borgo.File is a Blob going in, and in a response the plain struct
 		// encoding/json writes; an app's own type named File is not borgo's
 		"export interface File {\n  Name: string;\n  ContentType: string;\n  Size: number;\n}",
 		"export interface Echo {\n  upload: File;\n}",
-		`"POST /api/files": { response: ApiFile; request: File$Request };`,
+		`"POST /api/files": { response: ApiFile; request: File$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };`,
 		`"GET /api/echo": { response: Echo };`,
 	)
 }
@@ -1568,7 +1614,7 @@ func TestMultipartFormIsTheRouteRequestType(t *testing.T) {
 func TestASkippedFileFieldKeepsAJSONRoute(t *testing.T) {
 	wants(t, generateFresh(t, "fileskipped"),
 		"export interface Profile$Request {\n  name?: string | null;\n}",
-		`"POST /api/profile": { response: string; request: Profile$Request };`,
+		`"POST /api/profile": { response: string; request: Profile$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };`,
 	)
 }
 
@@ -1610,12 +1656,12 @@ func TestRequestTypesFollowTheUnmarshalRules(t *testing.T) {
 		"export interface Create {\n  slug: string;\n  stamp: Stamp;\n  note: string;\n}",
 		"export interface Create$Request {\n  slug?: Slug$Request | null;\n  stamp?: unknown | null;\n  note?: string | null;\n}",
 		"export interface Slug$Request {\n  raw?: string | null;\n}",
-		`"POST /api/things": { response: Create; request: Create$Request };`,
+		`"POST /api/things": { response: Create; request: Create$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };`,
 		// and a type that converts nothing itself still reads differently from
 		// how it is written, because reading is lenient about every field
 		"export interface Plain {\n  name: string;\n}",
 		"export interface Plain$Request {\n  name?: string | null;\n}",
-		`"POST /api/plain": { response: Plain; request: Plain$Request };`,
+		`"POST /api/plain": { response: Plain; request: Plain$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };`,
 	)
 	typechecks(t, types)
 }
@@ -1675,7 +1721,7 @@ func TestResponsesBeyondTheHopCapWarn(t *testing.T) {
 // BindValid decodes as Bind does: the form it reads is the route's request
 func TestBindValidIsARequestTypeLikeBind(t *testing.T) {
 	types := generate(t, "bindvalid")
-	wants(t, types, `"POST /api/orders": { response: Placed; request: Order$Request };`)
+	wants(t, types, `"POST /api/orders": { response: Placed; request: Order$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 422: { error: string; fields: Record<string, string> } } };`)
 	typechecks(t, types)
 }
 
@@ -1694,7 +1740,7 @@ func TestAuthRoutesAreTypedFromThePrincipalTheSourceShows(t *testing.T) {
 		`"POST /api/mapped/login": { response: Me; request: Credentials$Request };`,
 		// Signup answers the same principal, and its request is the app's form
 		`"POST /api/mapped/signup": { response: Me; request: Form$Request };`,
-		`"POST /api/mapped/wrapped": { response: Me; request: Credentials$Request };`,
+		`"POST /api/mapped/wrapped": { response: Me; request: Credentials$Request; errors: { 401: { error: string } } };`,
 		// two returns, two shapes, in the order the source returns them; the
 		// closure's own return is not among them
 		`"POST /api/either/login": { response: Staff | Me; request: Credentials$Request };`,
@@ -1727,9 +1773,9 @@ func TestAuthRoutesAreTypedFromThePrincipalTheSourceShows(t *testing.T) {
 func TestBorgoErrorIsNeverPartOfARoutesType(t *testing.T) {
 	types := generate(t, "errhelper")
 	wants(t, types,
-		`"GET /api/things/{id}": { response: Thing };`,
-		`"GET /api/typed/{id}": { response: Thing };`,
-		`"DELETE /api/things/{id}": { response: unknown };`,
+		`"GET /api/things/{id}": { response: Thing; errors: { 404: Refusal } };`,
+		`"GET /api/typed/{id}": { response: Thing; errors: { 404: Refusal } };`,
+		`"DELETE /api/things/{id}": { response: unknown; errors: { 409: Refusal } };`,
 	)
 	typechecks(t, types)
 }
@@ -1834,7 +1880,7 @@ func TestInboundFieldsMatchEncodingJSON(t *testing.T) {
 		"export interface Inner$Request {\n  a?: number | null;\n}",
 		// and a type with no fields for that leniency to apply to is one shape
 		// both ways, so it keeps one declaration
-		`"POST /api/tags": { response: Array<string> | null; request: Array<string> | null };`,
+		`"POST /api/tags": { response: Array<string> | null; request: Array<string> | null; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };`,
 		// the case dirDiffers over-approximates: already optional, already
 		// nullable, and it still gets a second declaration of the same text
 		"export interface Loose {\n  ptr?: string | null;\n}",
@@ -2012,5 +2058,63 @@ func TestNumericStringIsNotJSONNumber(t *testing.T) {
 	}
 	if wider == 0 {
 		t.Error("`${number}` is now exactly json.Number: emit it, and retire the pin in TestWhereTheRequestTypeCannotBeExact")
+	}
+}
+
+// borgo.WriteJSON was removed in 2.0. The compiler would say "undefined", which
+// names no fix: borgogen, which runs first in borgo build and borgo dev, says
+// what to write, for every call in the app and not only those in api/
+func TestRemovedWriteJSONIsNamedWithItsFix(t *testing.T) {
+	err := run(filepath.Join("testdata", "writejson"))
+	if err == nil {
+		t.Fatal("an app that calls borgo.WriteJSON generated")
+	}
+	for _, want := range []string{
+		"api/a.go:11",
+		"lib/b.go:11",
+		"borgo.WriteJSON was removed in 2.0",
+		"borgo.JSON(w, status, v)",
+		"b.JSON(w, status, v)",
+		"borgo.Error",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q:\n%v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "b.go:19") {
+		t.Errorf("a WriteJSON that is not borgo's was refused:\n%v", err)
+	}
+}
+
+// an app that uses sessions says so in its generated mounting, so that a
+// production boot without SESSION_SECRET is refused (2.0); one that has no
+// session anywhere in api/ says nothing, and boots without a key as before
+func TestSessionUseIsDeclaredInTheMounting(t *testing.T) {
+	for _, c := range []struct {
+		dir, want string
+	}{
+		{"authroutes", `borgo.UsesSessions("api/auth.go:33: borgo.Auth")`},
+		{"sessiononly", `borgo.UsesSessions("api/login.go:11: borgo.SetSession")`},
+		{"sessionmodule", `borgo.UsesSessions("api/sso.go:6: borgo/oidc")`},
+		{"middleware", ""},
+		{"app", `borgo.UsesSessions("api/widgets.go:112: borgo.Authed")`},
+		{"borgoname", ""},
+	} {
+		t.Run(c.dir, func(t *testing.T) {
+			root := filepath.Join("testdata", c.dir)
+			if err := run(root); err != nil {
+				t.Fatal(err)
+			}
+			gen := read(t, filepath.Join(root, "api", "borgo.gen.go"))
+			if c.want == "" {
+				if strings.Contains(gen, "UsesSessions") {
+					t.Errorf("an app with no session use declares one\n%s", gen)
+				}
+				return
+			}
+			if !strings.Contains(gen, c.want) {
+				t.Errorf("borgo.gen.go missing %q\n%s", c.want, gen)
+			}
+		})
 	}
 }

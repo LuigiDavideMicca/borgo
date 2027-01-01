@@ -227,6 +227,7 @@ func withStatedCountry(r *http.Request) *http.Request {
 // BORGO_GEOIP_DB; a handler a loader calls reads the country of the page
 // request it belongs to.
 func Country(r *http.Request) string {
+	noteRead(r.Context(), "country")
 	if m, ok := r.Context().Value(countryKey{}).(*countryMemo); ok {
 		return m.get()
 	}

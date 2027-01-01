@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Prometheus text exposition on the go front, enabled with BORGO_METRICS=1:
@@ -41,6 +43,8 @@ type series struct {
 type answered struct {
 	route  string
 	status int
+	// "1.1" or "2" when the front serves TLS, "" otherwise: see metrics.proto
+	proto string
 }
 
 type metrics struct {
@@ -51,6 +55,10 @@ type metrics struct {
 	order     []string // routes in first-seen order, for a stable exposition
 	// BORGO_VITALS: the visitors' web vitals, written after the gauges; nil when off
 	vitals *vitalsBook
+	// the front answers https itself, so a request is HTTP/1.1 or HTTP/2:
+	// borgo_http_requests_total says which. Behind a proxy every request is
+	// HTTP/1.1 and the series stay the ones 1.x wrote, label for label
+	proto bool
 }
 
 func newMetrics(start time.Time) *metrics {
@@ -72,12 +80,20 @@ func metricsEnabled() (bool, error) {
 }
 
 func (m *metrics) observe(route string, status int, seconds float64) {
+	m.observeProto(route, status, seconds, "")
+}
+
+// observeProto is observe with the protocol the request came over
+func (m *metrics) observeProto(route string, status int, seconds float64, proto string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, known := m.durations[route]; !known && len(m.durations) >= maxMetricRoutes {
 		route = "other"
 	}
-	m.requests[answered{route, status}]++
+	if !m.proto {
+		proto = ""
+	}
+	m.requests[answered{route, status, proto}]++
 	s := m.durations[route]
 	if s == nil {
 		s = &series{}
@@ -104,10 +120,17 @@ func (m *metrics) render(now time.Time) string {
 	b.WriteString("# HELP borgo_http_requests_total requests handled by the front server\n")
 	b.WriteString("# TYPE borgo_http_requests_total counter\n")
 	keys := slices.SortedFunc(maps.Keys(m.requests), func(a, b answered) int {
-		return cmp.Or(strings.Compare(a.route, b.route), cmp.Compare(a.status, b.status))
+		return cmp.Or(strings.Compare(a.route, b.route), cmp.Compare(a.status, b.status), strings.Compare(a.proto, b.proto))
 	})
 	for _, k := range keys {
-		fmt.Fprintf(&b, "borgo_http_requests_total{route=\"%s\",status=\"%d\"} %d\n", escapeLabel(k.route), k.status, m.requests[k])
+		more := ""
+		if k.proto != "" {
+			more = `,proto="` + k.proto + `"`
+		}
+		if isTypeScript(k.route) {
+			more += `,runtime="ts"`
+		}
+		fmt.Fprintf(&b, "borgo_http_requests_total{route=\"%s\",status=\"%d\"%s} %d\n", escapeLabel(k.route), k.status, more, m.requests[k])
 	}
 	b.WriteString("# HELP borgo_http_request_duration_seconds request duration by route pattern\n")
 	b.WriteString("# TYPE borgo_http_request_duration_seconds histogram\n")
@@ -140,8 +163,13 @@ type routeLabel struct {
 	kind string
 	// what a mirror did with it: hit, stale, miss, bypass, error; "" elsewhere
 	mirror string
-	// the site of sites.ts it was for; "" without one
+	// the site of sites.ts it was for, or the tenant's id: no app has both.
+	// "" without one
 	site string
+	// a handler took the connection: hijack.go
+	hijacked bool
+	// site is a tenant's id
+	ofTenant bool
 }
 
 type routeLabelKey struct{}
@@ -178,19 +206,25 @@ func setRouteLabel(r *http.Request, pattern string) {
 // the first of WriteHeader, Write or Flush like the security wrapper
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	// in one word with the three flags: every request makes one of these
+	status int32
+	timed  bool
+	// the connection was taken (hijack.go); hijacked when by a handler,
+	// which is recorded as a 101
+	taken, hijacked bool
 	// what the body weighed, for the access log
 	bytes int64
 	// BORGO_SERVER_TIMING: written on the first final status, nil when off
 	timing *requestTiming
-	timed  bool
+	// whose the answer is, in an app with tenants
+	tenant *tenant.T
 }
 
 func (s *statusWriter) commit(code int) {
 	// not an interim answer, which the real one follows - 103 and then 200 -
 	// but for 101, after which there is none
 	if s.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
-		s.status = code
+		s.status = int32(code)
 	}
 	// on the headers the response goes out with: after every layer inside
 	// has written its own, before the first byte. Not on an interim answer
@@ -244,6 +278,9 @@ func (s *statusWriter) Flush() { s.FlushError() }
 
 // FlushError is what http.ResponseController asks for: whether it went out
 func (s *statusWriter) FlushError() error {
+	if s.taken {
+		return http.ErrHijacked
+	}
 	s.commit(http.StatusOK)
 	return http.NewResponseController(s.ResponseWriter).Flush()
 }
@@ -289,17 +326,18 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 // finishRequest writes down a request that ended: the dev line, the counters,
 // the access log and the span
 func finishRequest(m *metrics, dev bool, watch observation, r *http.Request, sw *statusWriter, label *routeLabel, trace *traceContext, started time.Time) {
-	status := sw.status
+	status := int(sw.status)
 	if status == 0 {
 		// a handler that returned without writing: net/http sends 200
 		status = http.StatusOK
 	}
+	label.hijacked = sw.hijacked
 	elapsed := time.Since(started)
 	if dev && !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/favicon.ico" {
 		log.Printf("%-4s %-24s %d %s", r.Method, r.URL.Path, status, elapsed.Round(100*time.Microsecond))
 	}
 	if m != nil && label.pattern != "" {
-		m.observe(label.pattern, status, elapsed.Seconds())
+		m.observeProto(label.pattern, status, elapsed.Seconds(), protoLabel(r))
 	}
 	if watch.accessLog {
 		accessRecord(r, label, watch.names, status, sw.bytes, elapsed, watch.country.enabled())
@@ -391,6 +429,7 @@ func metricsHandlerLimited(m *metrics, trusted []*net.IPNet, guesses *attemptLim
 		w.Header().Set("Cache-Control", "no-store")
 		fmt.Fprint(w, m.render(time.Now()))
 		fmt.Fprint(w, renderGauges())
+		fmt.Fprint(w, renderPackageReady())
 		if m.vitals != nil {
 			fmt.Fprint(w, m.vitals.render())
 		}

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 const pathSecret = "tok3nS3cret"
@@ -124,7 +123,7 @@ func TestATokenInAPathNeverReachesTheAccessLog(t *testing.T) {
 		}
 		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), key{}, 1)))
 	})
-	front := newFrontHandler(api, frontOptions{access: true, apiPatterns: patterns, trusted: trustAll}, u, testInternalKey, time.Second)
+	front := newFrontHandler(api, frontOptions{access: true, apiPatterns: patterns, trusted: trustAll}, u, testInternalKey, testRenderWait)
 
 	requests := []struct {
 		method, target, want string
@@ -185,7 +184,7 @@ func TestAPathIsNotLoggedWhileThePageTableIsUnread(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{access: true, trusted: trustAll}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{access: true, trusted: trustAll}, u, testInternalKey, testRenderWait)
 	w := httptest.NewRecorder()
 	front.ServeHTTP(w, httptest.NewRequest("GET", "/invite/"+pathSecret, nil))
 	if w.Code != 200 {

@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck": "bun scripts/typecheck.ts",
     "check:docs": "bun scripts/check-doc-links.ts",
-    "test": "BORGO_HOST=127.0.0.1 bun test packages/borgo/test packages/create-borgo/test e2e",
+    "test": "BORGO_HOST=127.0.0.1 bun test --timeout 60000 packages/borgo/test packages/create-borgo/test e2e",
     "test:go": "go test ./...",
     "e2e": "playwright test",
     "bench": "bun bench/run.ts"
@@ -19,7 +19,11 @@
     "@happy-dom/global-registrator": "^21.0.4",
     "@playwright/test": "^1.66.1",
     "@types/bun": "^1.5.0",
+    "parse5": "^8.1.1",
     "sharp": "^0.35.6",
     "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "parse5": "^8.1.1"
   }
 }

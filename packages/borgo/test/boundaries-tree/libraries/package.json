@@ -1,0 +1,9 @@
+{
+  "name": "borgo-boundaries-tree-libraries",
+  "private": true,
+  "type": "module",
+  "description": "Real libraries for the pages of e2e/boundaries-tree.e2e.ts that need one. Not a workspace member, and installed WITHOUT its peers (bun install --omit=peer): react is the workspace's, so the page runs one copy of it. The spec skips these pages where this folder is not installed, and fails them there when CI is set (ci.yml installs it).",
+  "dependencies": {
+    "@radix-ui/react-slot": "1.5.5"
+  }
+}

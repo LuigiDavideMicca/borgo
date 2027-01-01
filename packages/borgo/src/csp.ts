@@ -94,11 +94,57 @@ export function cspSourceRefusal(directive: CspDirective, source: string, loopba
   }
 }
 
-// one declaration, on its own: what defineCsp and the boot both ask
-export function checkCsp(value: unknown, at = "defineCsp", { dev = true }: { dev?: boolean } = {}): Csp {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+// A declaration read once, as data: each directive and each source taken
+// from its own property descriptor into a frozen copy. A csp was once read
+// three times - held to a package's record, checked, merged into the header -
+// and a getter that counted its readers answered 'none' twice and a wildcard
+// the third time. So a directive or a source that is computed when read is
+// refused, and whatever else answers by turns (a proxy) is asked once: every
+// check and every use after this is of the copy. A value that is no object
+// of directives is handed back as it is, for the caller to refuse by name
+export function cspCopy(value: unknown, at: string): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const computed = (what: string) => new Error(`${at}: ${what} is computed when it is read (a getter) - a csp is written as plain data, so that what is checked is what is served`);
+  const out: Record<string, unknown> = {};
+  for (const [directive, d] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
+    if (!d.enumerable) continue;
+    if (!("value" in d)) throw computed(directive);
+    let sources: unknown = d.value;
+    if (Array.isArray(sources)) {
+      const list: unknown[] = [];
+      const length = sources.length;
+      for (let i = 0; i < length; i++) {
+        const one = Object.getOwnPropertyDescriptor(sources, i);
+        if (one && !("value" in one)) throw computed(`a source of ${directive}`);
+        list.push(one?.value);
+      }
+      sources = Object.freeze(list);
+    }
+    Object.defineProperty(out, directive, { value: sources, enumerable: true });
+  }
+  return Object.freeze(out);
+}
+
+// the csp a module exports - a page's, a layout's - read once for everyone
+// who asks: the copy a package's record is held to is the copy that is
+// checked, merged and served
+const exported = new WeakMap<object, { value: unknown }>();
+export function cspOf(carrier: unknown, at: string): unknown {
+  if (!carrier || (typeof carrier !== "object" && typeof carrier !== "function")) return undefined;
+  const held = exported.get(carrier);
+  if (held) return held.value;
+  const value = cspCopy((carrier as { csp?: unknown }).csp, at);
+  exported.set(carrier, { value });
+  return value;
+}
+
+// one declaration, on its own: what defineCsp and the boot both ask. What it
+// returns is the frozen copy it checked, not the object it was handed
+export function checkCsp(given: unknown, at = "defineCsp", { dev = true }: { dev?: boolean } = {}): Csp {
+  if (!given || typeof given !== "object" || Array.isArray(given)) {
     throw new Error(`${at}: pass an object of directives, { "frame-src": ["https://app.cal.com"] }`);
   }
+  const value = cspCopy(given, at) as Record<string, unknown>;
   for (const [directive, sources] of Object.entries(value)) {
     if (!(CSP_DIRECTIVES as readonly string[]).includes(directive)) {
       const lower = directive.toLowerCase();
@@ -211,7 +257,6 @@ export function withCsp(policy: string, csp: Csp): string {
   return parts.map((p) => [p.name, ...p.sources].join(" ")).join("; ");
 }
 
-type CspCarrier = { csp?: unknown };
 
 // A route's additions, checked: its layouts' and its own, merged. Asked once
 // per route at boot, so a mistake refuses the boot naming the file, and kept
@@ -224,10 +269,10 @@ export function routeCsp(
   const held = routeCspMemo.get(route);
   if (held) return held;
   const list = route.layouts.map((layout) => {
-    const value = (layout as CspCarrier | undefined)?.csp;
+    const value = cspOf(layout, `the _layout.tsx above pages/${route.file}: csp`);
     return value === undefined ? undefined : checkCsp(value, `the _layout.tsx above pages/${route.file}: csp`, { dev });
   });
-  const own = (route.module as CspCarrier).csp;
+  const own = cspOf(route.module, `pages/${route.file}: csp`);
   list.push(own === undefined ? undefined : checkCsp(own, `pages/${route.file}: csp`, { dev }));
   const csp = mergeCsp(list);
   const found = { csp, key: cspKey(csp) };

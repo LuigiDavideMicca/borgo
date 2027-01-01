@@ -6,19 +6,20 @@
     "dev": "borgo dev",
     "build": "borgo build",
     "start": "borgo start",
+    "reload": "borgo reload",
     "export": "borgo export",
     "doctor": "borgo doctor",
     "typecheck": "go tool borgogen && tsc --noEmit"
   },
   "dependencies": {
     "borgo-framework": "{{version}}",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

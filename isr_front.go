@@ -10,10 +10,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // The page cache's two conversations with the render service: the policy
@@ -27,7 +31,7 @@ import (
 //
 // Read the way the health probe reads: one fetch in flight at a time, shared
 // by whoever asks meanwhile, outside the lock, and a failure remembered for
-// a second - the verifier measured five page requests against a hung render
+// up to a second - the verifier measured five page requests against a hung render
 // service queuing behind five thirty-second fetches, one at a time, because
 // each took the mutex and fetched for itself.
 type policySource struct {
@@ -44,15 +48,22 @@ type policySource struct {
 	current  atomic.Pointer[routeTable]
 	inflight chan struct{}
 	failedAt time.Time
+	// how long that failure is remembered
+	retryAfter time.Duration
 	// said once per outage, not once per page request
 	failedOnce bool
 	fetch      func() (boot string, entries []policyEntry, redirects []redirectRule, err error)
 	// the hosts and trailing slash of the same answer, read by the fetch
 	// that read the rest; nil for a source that has none
 	fetchSite func() siteRules
-	now       func() time.Time
+	// told a table that took another's place, and what the other said
+	onTable func(was, is []policyEntry)
+	now     func() time.Time
 }
 
+// The longest a failure is remembered. It is for as long as the fetch took: a
+// hung render service costs a wait each time, a refused connection costs
+// nothing, and what refuses it is a render service about to answer.
 const policyRetryAfter = time.Second
 
 // table returns the entries, loading them if nobody has; false while the
@@ -70,17 +81,13 @@ func (p *policySource) routes() (*routeTable, bool) {
 	if t := p.current.Load(); t != nil {
 		return t, true
 	}
-	now := p.now
-	if now == nil {
-		now = time.Now
-	}
 	p.mu.Lock()
 	if p.loaded {
 		t := p.compiled()
 		p.mu.Unlock()
 		return t, true
 	}
-	if !p.failedAt.IsZero() && now().Sub(p.failedAt) < policyRetryAfter {
+	if !p.failedAt.IsZero() && p.clock().Sub(p.failedAt) < p.retryAfter {
 		p.mu.Unlock()
 		return nil, false
 	}
@@ -98,9 +105,14 @@ func (p *policySource) routes() (*routeTable, bool) {
 	done := make(chan struct{})
 	p.inflight = done
 	p.mu.Unlock()
+	return p.read(done)
+}
 
+// read fetches the table and swaps it in; done is inflight, closed at its end
+func (p *policySource) read(done chan struct{}) (*routeTable, bool) {
 	// a fetch that panics is a fetch that failed: left to unwind, inflight
 	// was never closed and every request waiting on it waited for good
+	began := time.Now()
 	boot, entries, redirects, err := func() (boot string, entries []policyEntry, redirects []redirectRule, err error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -113,7 +125,12 @@ func (p *policySource) routes() (*routeTable, bool) {
 	p.mu.Lock()
 	p.inflight = nil
 	if err != nil {
-		p.failedAt = now()
+		if p.loaded { // read again for the bridge, and the one there is stays
+			p.mu.Unlock()
+			close(done)
+			return nil, false
+		}
+		p.failedAt, p.retryAfter = p.clock(), min(time.Since(began), policyRetryAfter)
 		if !p.failedOnce {
 			p.failedOnce = true
 			log.Printf("borgo: page policies not read from the render service (%v): pages served fresh until it answers", err)
@@ -122,6 +139,7 @@ func (p *policySource) routes() (*routeTable, bool) {
 		close(done)
 		return nil, false
 	}
+	was, another := p.entries, p.boot != "" && p.boot != boot
 	p.boot, p.entries, p.redirects, p.loaded, p.failedAt, p.failedOnce = boot, entries, redirects, true, time.Time{}, false
 	if p.fetchSite != nil {
 		p.site = p.fetchSite()
@@ -129,11 +147,21 @@ func (p *policySource) routes() (*routeTable, bool) {
 	// patterns are split here, once per table, not once per request
 	t := compileRoutes(boot, entries)
 	t.redirects = compileRedirectTable(redirects)
-	t.hosts, t.trailingSlash, t.sites = p.site.hosts, p.site.trailingSlash, p.site.sites
+	t.hosts, t.trailingSlash, t.sites, t.navigation = p.site.hosts, p.site.trailingSlash, p.site.sites, p.site.navigation
 	p.current.Store(t)
 	p.mu.Unlock()
 	close(done)
+	if another && p.onTable != nil {
+		p.onTable(was, entries)
+	}
 	return t, true
+}
+
+func (p *policySource) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
 }
 
 // compiled is the loaded table's compiled form, made on the spot for a
@@ -144,7 +172,7 @@ func (p *policySource) compiled() *routeTable {
 	if t == nil {
 		t = compileRoutes(p.boot, p.entries)
 		t.redirects = compileRedirectTable(p.redirects)
-		t.hosts, t.trailingSlash, t.sites = p.site.hosts, p.site.trailingSlash, p.site.sites
+		t.hosts, t.trailingSlash, t.sites, t.navigation = p.site.hosts, p.site.trailingSlash, p.site.sites, p.site.navigation
 		p.current.Store(t)
 	}
 	return t
@@ -168,12 +196,24 @@ type pageRoute struct {
 // resolve reads the table once and matches the path once. The front asks
 // three things of a page request - does a route own it, what is it counted
 // as, may it be cached - and all three are this one answer.
+//
+// The path is r.URL.Path's, decoded: it is not decoded again.
 func (p *policySource) resolve(pathname string) pageRoute {
+	return p.resolvePath(pathname, true)
+}
+
+// resolveWritten is resolve for a path as it was written, percent-encoding
+// and all: the one a browser reports its web vitals under
+func (p *policySource) resolveWritten(pathname string) pageRoute {
+	return p.resolvePath(pathname, false)
+}
+
+func (p *policySource) resolvePath(pathname string, plain bool) pageRoute {
 	t, ok := p.routes()
 	if !ok {
 		return pageRoute{}
 	}
-	i, ok := t.match(pathname)
+	i, ok := t.matchPath(pathname, plain)
 	if !ok {
 		return pageRoute{loaded: true, notFound: t.notFound}
 	}
@@ -196,7 +236,11 @@ func (p *policySource) lookupPattern(pathname string) (*isrPolicy, string, bool)
 
 // sawBoot is told the stamp every proxied response carried; a different
 // one than the table was read under invalidates the table, not the cache -
-// the same build's copies are still that build's
+// the same build's copies are still that build's. Forgotten at once, and not
+// kept until the new one is in, as the watch of bridge.go keeps it: from here
+// on the renders are the new boot's, and one stored by the old table has a
+// lifetime, an edge header and tags the new build may have taken from it. A
+// page asked meanwhile waits for the reading, or is served fresh
 func (p *policySource) sawBoot(stamp string) {
 	if stamp == "" {
 		return
@@ -212,6 +256,133 @@ func (p *policySource) sawBoot(stamp string) {
 		p.current.Store(nil)
 	}
 	p.mu.Unlock()
+}
+
+// noLongerShared is the pages whose copies were everybody's and are not in the
+// new table: they have a guard now, are not kept any more, or are gone. Each
+// as Revalidate takes it, a pattern with a parameter as what is before it
+func noLongerShared(was, is []policyEntry) (paths []string) {
+	shared := map[string]bool{}
+	for _, e := range is {
+		shared[e.pattern] = e.policy != nil && !e.policy.guarded
+	}
+	for _, e := range was {
+		if e.policy == nil || e.policy.guarded || e.policy.notFound || shared[e.pattern] {
+			continue
+		}
+		path, _, param := strings.Cut(e.pattern, ":")
+		if param {
+			path += "*"
+		}
+		if path = revalidatePath(path); !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// newTable is told that the render service was started again, on a build
+// that may say something else of its pages. What it refused to have kept is
+// asked again; and the copies of a page that has a guard now, or is kept no
+// more, are gone from here, from a mirror and from the cdn.
+func (i *isr) newTable(was, is []policyEntry) {
+	i.mu.Lock()
+	clear(i.refused)
+	i.mu.Unlock()
+	paths := noLongerShared(was, is)
+	for _, path := range paths {
+		i.invalidatePath(path)
+	}
+	for _, path := range everybodysPurges(paths) {
+		i.purgeInTurn(path)
+	}
+}
+
+// everybodysPurges is what the pages of these paths are purged by: each path,
+// and once the tag of every tenant ("") where a page may be a tenant's, as
+// RevalidateIn has it
+func everybodysPurges(paths []string) []string {
+	if len(paths) > 0 && tenant.On() {
+		return append(slices.Clone(paths), "")
+	}
+	return paths
+}
+
+func purgeOfTable(path string) {
+	if path == "" {
+		emitPurge(purgeKindTag, everyTenantTag)
+	} else {
+		purgePath(path)
+	}
+}
+
+// tablePurgeEvery: a path is purged for a new table at most once in this long.
+// In a rolling deploy two builds answer in turn behind one address, and each
+// answer of the other one is a new table
+const tablePurgeEvery = 10 * time.Second
+
+type tablePurge struct {
+	at time.Time
+	// said again since: purged once more when its time has passed, so what was
+	// given out under any table before the last is gone in the end
+	again bool
+}
+
+func (i *isr) purgeInTurn(path string) {
+	i.mu.Lock()
+	now := i.now()
+	for of, p := range i.tablePurges {
+		if !p.again && now.Sub(p.at) >= tablePurgeEvery {
+			delete(i.tablePurges, of)
+		}
+	}
+	p := i.tablePurges[path]
+	if p != nil {
+		if !p.again {
+			p.again = true
+			after := i.purgeAfter
+			if after == nil {
+				after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+			}
+			after(tablePurgeEvery-now.Sub(p.at), func() {
+				i.mu.Lock()
+				p.at, p.again = i.now(), false
+				i.mu.Unlock()
+				purgeOfTable(path)
+			})
+		}
+		i.mu.Unlock()
+		return
+	}
+	if i.tablePurges == nil {
+		i.tablePurges = map[string]*tablePurge{}
+	}
+	i.tablePurges[path] = &tablePurge{at: now}
+	i.mu.Unlock()
+	purgeOfTable(path)
+}
+
+// look asks the render service which boot of it answers, with no page to
+// tell: a front that answers all it is asked from what it keeps would not
+// hear of another build, and go on by the table of the one before
+func (c *renderClient) look() {
+	req, err := http.NewRequest(http.MethodGet, c.renderer.String()+"/healthz", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set(internalKeyHeader, c.key)
+	res, err := c.table.Do(req)
+	if err != nil {
+		return
+	}
+	res.Body.Close()
+	c.onBoot(res.Header.Get(bootHeader))
+}
+
+// keepsPages: whether the table that is loaded names a page that is kept
+func (p *policySource) keepsPages() bool {
+	t := p.current.Load()
+	return t != nil && slices.ContainsFunc(t.entries, func(e policyEntry) bool { return e.policy != nil })
 }
 
 // renderClient talks to the render service outside the proxy: the policy
@@ -235,6 +406,10 @@ type renderClient struct {
 	languages liveLanguageRules
 	// theme.ts's words, read with them (theme.go)
 	themes atomic.Pointer[themeRules]
+	// whether the build that answers can talk to this one (bridge.go)
+	bridge *bridgeCheck
+	// the build it renders, for as long as it renders; nil in a test
+	served *servedBuild
 }
 
 const policyFetchWait = 2 * time.Second
@@ -286,10 +461,13 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 	if err != nil {
 		return "", nil, nil, err
 	}
+	if tableKeeps(raw) {
+		purges.start()
+	}
 	redirects, err := parseRedirectTable(raw)
 	if err == nil {
 		c.mu.Lock()
-		c.site = siteRules{trailingSlash: parseTrailingSlash(raw), sites: tableSites(raw)}
+		c.site = siteRules{trailingSlash: parseTrailingSlash(raw), sites: tableSites(raw), navigation: parseNavigation(raw)}
 		c.site.hosts = parseHostsAt(raw, c.site.sites.defaultOrigin())
 		// a site's own names are its own, as in the site file
 		if c.site.hosts != nil {
@@ -298,6 +476,9 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		c.mu.Unlock()
 		c.languages.store(raw)
 		c.themes.Store(parseThemeRules(raw))
+		if c.bridge != nil {
+			c.bridge.heard(raw)
+		}
 	}
 	return boot, entries, redirects, err
 }
@@ -308,6 +489,8 @@ type siteRules struct {
 	trailingSlash bool
 	// sites.ts's names and origins, from the site file alone; nil without one
 	sites *siteTable
+	// whether its pages answer navigations by data, from the table alone
+	navigation bool
 }
 
 // lastSite is what the policies fetch just read beside the table
@@ -329,6 +512,7 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 		return 0, nil, "", errRendersBusy
 	}
 	defer c.gate.leave()
+	defer c.served.rendering()()
 	target := *c.renderer
 	target.Path = anon.URL.Path
 	target.RawPath = anon.URL.RawPath
@@ -342,10 +526,21 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	}
 	req.Host = anon.Host
 	c.forward(anon, req.Header)
+	// held for as long as this render, whose api calls name it
+	named, answered := openTenant(anon)
+	defer answered()
+	stateTenant(named.Context(), req.Header)
+	if t := tenant.From(anon.Context()); t != nil {
+		if u, err := url.Parse(t.Origin); err == nil {
+			req.Host = u.Host
+			req.Header.Set("X-Forwarded-Host", u.Host)
+			req.Header.Set("X-Forwarded-Proto", u.Scheme)
+		}
+	}
 	// sites.ts: the copy is the site's, for every name it answers under, so
 	// it is rendered under the site's origin and never under the name that
 	// happened to ask first
-	if origin := siteOriginOf(anon.Header.Get(siteHeader)); origin != "" {
+	if origin := c.served.originOf(anon.Header.Get(siteHeader)); origin != "" {
 		if u, err := url.Parse(origin); err == nil {
 			req.Host = u.Host
 			req.Header.Set("X-Forwarded-Host", u.Host)
@@ -359,6 +554,13 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	req.Header.Del("X-Forwarded-For")
 	req.Header.Set(internalKeyHeader, c.key)
 	req.Header.Set(sharedRenderHeader, "1")
+	statePurged(req.Header)
+	// about nobody, in an app whose pages may ask: the render service answers
+	// every question of it with a no
+	req.Header.Del(pageHeader)
+	if permissions.Load() != nil {
+		req.Header.Set(pageHeader, "-")
+	}
 	res, err := c.client.Do(req)
 	if err != nil {
 		return 0, nil, "", err

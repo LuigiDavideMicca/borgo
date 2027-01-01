@@ -1,6 +1,9 @@
-import type { Csp } from "./csp";
+import { cspOf, type Csp } from "./csp";
+import type { GivenPermissions } from "./permission-types";
+import { isUndecided } from "./undecided";
 import type { Theme } from "./theme";
 import type { Site } from "./sites";
+import type { TenantFact } from "./tenants";
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
 import type { Translate } from "./messages";
@@ -29,6 +32,16 @@ export interface Locals {
   [key: string]: unknown;
 }
 
+// what the guards of a route handed down (2.0): each `export const guard` of
+// a layout above the page, and the page's own, may return an object, and
+// every guard under it, every loader of the route and its actions read the
+// sum as `guarded`. Typed like Session:
+//
+//   declare module "borgo-framework" { interface GuardData { user: User } }
+export interface GuardData {
+  [key: string]: unknown;
+}
+
 type Segments<R extends string> = R extends `${infer A}/${infer B}` ? A | Segments<B> : R;
 type ParamName<S extends string> = S extends `[[...${infer N}]]` ? N : S extends `[...${infer N}]` ? N : S extends `[${infer N}]` ? N : never;
 
@@ -49,6 +62,8 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   apiUrl: string;
   session: Session | null;
   locals: Locals;
+  // what the guards of the route handed down, {} when none did (2.0)
+  guarded: GuardData;
   // Asks once per request. The loaders of a route - every layout's and the
   // page's - run side by side and cannot hand each other anything, and they
   // often need the same thing: the workspace the frame shows is the one the
@@ -72,7 +87,9 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   // in an app with sites.ts: the site the request is for, decided by the go
   // front from its Host - its id, its origin and its data
   site?: Site;
-};
+} & TenantFact &
+  // can, canEach and denied, for this request (2.0)
+  GivenPermissions;
 export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
   params: ParamsOf<P>;
@@ -80,6 +97,8 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   apiUrl: string;
   session: Session | null;
   locals: Locals;
+  // what the guards of the route handed down before the action ran (2.0)
+  guarded: GuardData;
   lang?: string;
   t: Translate;
   country: string;
@@ -87,7 +106,24 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   action?: string;
   // in an app with sites.ts: the site the request is for
   site?: Site;
-};
+} & TenantFact &
+  GivenPermissions;
+
+// A guard (2.0): `export const guard` on a _layout.tsx, for every page under
+// it, or on a page. The guards of a route run before anything of the route
+// is loaded - outermost layout first, the page's last, one after the other -
+// on a document, on a client navigation's props, on a prefetch and before a
+// form action. It is told what a loader is told, and `guarded`: what the
+// guards above it handed down.
+//
+// It returns a Response to answer in the route's place - redirect("/login"),
+// a 403 - and then no loader and no action of the route runs; nothing, to
+// let the request through; or an object, which is let through and added to
+// `guarded` for whoever is under it.
+export type GuardContext<P extends string | RouteParamValues = Record<string, string>> = LoaderContext<P>;
+export type Guard<P extends string | RouteParamValues = Record<string, string>> = (
+  ctx: GuardContext<P>,
+) => Response | Partial<GuardData> | void | null | undefined | Promise<Response | Partial<GuardData> | void | null | undefined>;
 
 // a page's named actions: a post to the page's address with "?/name" runs the
 // one of that name, a post without one runs "default"
@@ -175,7 +211,7 @@ export type HeadContext = {
   // and an og:url are written under; left out when none of them names one.
   // Never the Host of a request, which is whatever the client wrote
   origin?: string;
-};
+} & TenantFact;
 
 export type HydrateMode = boolean | "visible";
 
@@ -193,6 +229,8 @@ export type PrerenderParams = Record<string, string | number | Array<string | nu
 
 export type PageModule = {
   default: ComponentType<any>;
+  // runs before the page's loader and its actions, after the guards of the layouts above (2.0)
+  guard?: Guard<any>;
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
   action?: (ctx: ActionContext<any>) => Promise<Response | Record<string, unknown>>;
   // named actions, beside or in place of action: a post to "?/name" runs actions[name]
@@ -245,6 +283,8 @@ export type PageModule = {
 // children; a page never sees it.
 export type LayoutModule = {
   default: ComponentType<any>;
+  // runs before any loader or action of a page under the layout (2.0)
+  guard?: Guard<any>;
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
   // sources the documents of every page under it add to the policy
   csp?: Csp;
@@ -258,9 +298,31 @@ export type LayoutModule = {
 // the props of a layout whose loader is L:
 //
 //   export default function Frame({ children, rooms }: LayoutProps<typeof loader>)
-export type LayoutProps<L extends (...args: any[]) => unknown = () => {}> = {
+//
+// and, for a layout with slots (2.0), their names: each is a prop beside children
+//
+//   export default function Frame({ children, activity }: LayoutProps<typeof loader, "activity">)
+export type LayoutProps<L extends (...args: any[]) => unknown = () => {}, S extends string = never> = {
   children: ReactNode;
-} & Exclude<Awaited<ReturnType<L>>, Response>;
+} & { [K in S]: ReactNode } & Exclude<Awaited<ReturnType<L>>, Response>;
+
+// A slot page (2.0): a file of a folder (@name)/ beside a _layout.tsx. The
+// layout is given it as the prop `name`, beside children: the file at the
+// page's own place under the layout, else the slot's default.tsx - chosen
+// for each route at build. It is part of the page it is shown with, not a
+// route: no address, no head, no action, no guard, nothing kept on its own.
+//
+// loader returns the props of the slot's component, and is started with the
+// route's other loaders, after its guards. One that throws is the slot's
+// failure and nobody else's: ErrorBoundary is shown in its place, or a
+// plain notice. Loading is the fallback of the <Suspense> the slot is
+// rendered in, for a slot page that suspends while it renders.
+export type SlotModule = {
+  default: ComponentType<any>;
+  loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown>>;
+  ErrorBoundary?: ComponentType<{ error: unknown; reset: () => void }>;
+  Loading?: ComponentType<{}>;
+};
 
 // ---------------------------------------------------------------------------
 // A page that throws while rendering in the browser took the whole tree with
@@ -270,47 +332,9 @@ export type LayoutProps<L extends (...args: any[]) => unknown = () => {}> = {
 // and useId agrees - that catches it, shows the page's ErrorBoundary export
 // or a plain notice, and leaves the layouts standing.
 
-type BoundaryProps = {
-  fallback?: ComponentType<{ error: unknown; reset: () => void }>;
-  // changes with each navigation: a page that failed is tried again when
-  // somebody goes somewhere, not kept failed for the life of the tab
-  resetOn: unknown;
-  report?: (error: unknown, info: unknown) => void;
-  children?: ReactNode;
-};
-
-export function makeRouteBoundary(
-  Component: new (props: BoundaryProps) => any,
-  createElement: (type: any, props?: any, ...children: any[]) => any,
-): ComponentType<BoundaryProps> {
-  return class RouteBoundary extends (Component as any) {
-    state: { error: unknown; failed: boolean } = { error: null, failed: false };
-    static getDerivedStateFromError(error: unknown) {
-      return { error, failed: true };
-    }
-    componentDidCatch(error: unknown, info: unknown) {
-      (this as any).props.report?.(error, info);
-    }
-    componentDidUpdate(previous: BoundaryProps) {
-      if (this.state.failed && previous.resetOn !== (this as any).props.resetOn) {
-        (this as any).setState({ error: null, failed: false });
-      }
-    }
-    render() {
-      const props = (this as any).props as BoundaryProps;
-      if (!this.state.failed) return props.children ?? null;
-      const reset = () => (this as any).setState({ error: null, failed: false });
-      if (props.fallback) return createElement(props.fallback, { error: this.state.error, reset });
-      return createElement(
-        "main",
-        { role: "alert", "data-borgo-error": "" },
-        createElement("h1", null, "This page stopped working"),
-        createElement("p", null, "Something on it failed while it was being shown. What you had typed elsewhere is untouched."),
-        createElement("button", { type: "button", onClick: () => location.reload() }, "Reload the page"),
-      );
-    }
-  } as unknown as ComponentType<BoundaryProps>;
-}
+// (in a module of its own, route-boundary.ts: the entry of a server page holds this boundary too, and is not to be
+// handed the rest of this file in a chunk it shares with the hydrated pages)
+export { makeRouteBoundary } from "./route-boundary";
 
 // Where the layouts' data rides: inside the page's props, under a key no
 // loader returns by accident. Everything that carries props already carries
@@ -327,7 +351,47 @@ export function makeRouteBoundary(
 // who could choose one of its keys would be choosing the props of every layout.
 export const LAYOUT_DATA = "borgo:layouts";
 
-export function splitLayoutData(props: Record<string, unknown>): {
+// Where the slots' data rides (2.0), by the same reasoning: one entry per
+// layout of the route, each the props of its slots by name. Only the slots
+// with a loader have an entry; one whose loader failed has { [SLOT_ERROR]:
+// true } in place of props. Absent when no slot of the route has a loader.
+export const SLOT_DATA = "borgo:slots";
+export const SLOT_ERROR = "borgo:slot-error";
+
+export type SlotData = Array<Record<string, Record<string, unknown>>>;
+
+const plainObject = (one: unknown): one is Record<string, unknown> => one !== null && typeof one === "object" && !Array.isArray(one);
+
+declare global {
+  // (2.0) false in the browser's bundle of an app none of whose layouts has a
+  // slot: the build substitutes it (build.ts, slotsDefine), every branch that
+  // asks it folds, and the slots and the intercepted navigations are no code
+  // its pages download. Written out where it is asked: held in a const it is
+  // not folded. Where nothing substitutes it - the server, a test, a bundle
+  // made by hand - it is undefined, and the code is all there
+  var __BORGO_SLOTS__: boolean | undefined;
+  // the same for an app that imports borgo-framework/mutation (build.ts, mutationsDefine)
+  var __BORGO_MUTATIONS__: boolean | undefined;
+  // false where no source asks for a subscription's `resume` or calls resubscribe() (client-uses.ts, usesDefine)
+  var __BORGO_RESUME__: boolean | undefined;
+  // false where no <Image> is given art or focus (client-uses.ts, usesDefine)
+  var __BORGO_IMAGE_ART__: boolean | undefined;
+  // false where images.ts lists no other site (build.ts, imageRemoteDefine)
+  var __BORGO_IMAGE_REMOTE__: boolean | undefined;
+  // true in the browser's bundle of a production build (build.ts, buildDefine), where a message the server or the build
+  // says whole is its first words, and a branch for the server is not there
+  var __BORGO_BROWSER__: boolean | undefined;
+  // true in the bundle of an app built with BORGO_NAVIGATION (navigation-build.ts, navigationDefine), and asked for as
+  // `=== true`: everywhere else, where nothing substitutes it too, the code is not there
+  var __BORGO_NAVIGATION__: boolean | undefined;
+  // ...and in one that has a page shown over a page by data; in the files of that router, the name of its own (navigation-over.ts)
+  var __BORGO_OVERS__: string | boolean | undefined;
+}
+
+// The layouts' part alone: all there is to take apart in an app without
+// slots, and what the browser's bundle of such an app holds - the slots' part
+// below is then no code any of its pages downloads.
+export function splitFrames(props: Record<string, unknown>): {
   page: Record<string, unknown>;
   layouts: Array<Record<string, unknown> | null>;
   bare: boolean;
@@ -339,6 +403,218 @@ export function splitLayoutData(props: Record<string, unknown>): {
   return { page, layouts: layouts as Array<Record<string, unknown> | null>, bare: false };
 }
 
+export function splitLayoutData(props: Record<string, unknown>): ReturnType<typeof splitFrames> & { slots: SlotData } {
+  if (!Object.hasOwn(props, SLOT_DATA)) return { ...splitFrames(props), slots: [] };
+  const { [SLOT_DATA]: held, ...framed } = props;
+  const slots = (Array.isArray(held) ? held.map((one) => (plainObject(one) ? one : {})) : []) as SlotData;
+  return { ...splitFrames(framed), slots };
+}
+
+// What a layout is given beside children and its own data: each of its slots
+// as an element, under the slot's name. One function for the server and the
+// browser, so the two trees have one shape. A slot is rendered inside a
+// boundary and a <Suspense> of its own: what it throws, and what it waits
+// for, stay its own.
+export function slotProps(
+  deps: {
+    createElement: (type: any, props?: any, ...children: any[]) => any;
+    // makeRouteBoundary's; null where react's Component was not handed over
+    Boundary: ComponentType<any> | null;
+    Suspense: unknown;
+  },
+  route: { slots?: Array<Record<string, SlotModule>> },
+  index: number,
+  data: SlotData,
+  resetOn: unknown,
+  report?: (error: unknown, info: unknown) => void,
+  // an intercepted page, shown in one slot in place of the slot's own page
+  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown>; framed?: (element: any) => any } | null,
+): Record<string, unknown> {
+  const modules = route.slots?.[index];
+  if (!modules) return {};
+  const { createElement, Boundary, Suspense } = deps;
+  const out: Record<string, unknown> = {};
+  for (const [name, slotPage] of Object.entries(modules)) {
+    const covered = over && over.layout === index && over.slot === name;
+    const module = covered ? over.module : slotPage;
+    const own = covered ? over.props : data[index]?.[name];
+    const fallback = module.ErrorBoundary ?? slotNotice(createElement);
+    let element =
+      own && own[SLOT_ERROR] === true
+        ? createElement(fallback, { error: new Error(`the slot ${slotFolder(name)} could not be loaded`), reset: reloadPage })
+        : createElement(module.default, own ?? null);
+    if (Suspense) element = createElement(Suspense, { fallback: module.Loading ? createElement(module.Loading) : null }, element);
+    if (Boundary) element = createElement(Boundary, { fallback, resetOn, report }, element);
+    // the data of a page shown over another is of its own address
+    if (globalThis.__BORGO_MUTATIONS__ !== false && covered && over.framed) element = over.framed(element);
+    out[name] = element;
+  }
+  return out;
+}
+
+// An interceptor (2.0): a slot page shown in the slot `slot` of the layout at
+// `layout` of the chain, over the page on screen, when a client navigation
+// from under that layout asks for the page of the file `target`. A full load
+// of that address is the page itself.
+export type Intercept = { layout: number; slot: string; target: string; module: SlotModule };
+
+// The interceptor a navigation from `origin` to `target` is shown in, or null:
+// one of the layouts above the page being left, for that page, in the same
+// language. The browser asks this before it fetches and the render service
+// asks it again of the request, from its own table: neither takes the other's word
+export function interceptFor(
+  origin: { intercepts?: Intercept[]; fixed?: Record<string, string> } | null | undefined,
+  target: { file: string; fixed?: Record<string, string> },
+): Intercept | null {
+  if (!origin?.intercepts) return null;
+  if ((origin.fixed?.lang ?? null) !== (target.fixed?.lang ?? null)) return null;
+  return origin.intercepts.find((one) => one.target === target.file) ?? null;
+}
+
+// The page a navigation leaves, as the address `at` says it: what an
+// interceptor under one of its layouts is behind. `told` is given what its
+// guards hand down
+export type LeftPage = { route: Route; params: RouteParamValues; at: string; told: (handed: GuardData) => void };
+
+// The route an intercepted request loads. It is a request for the target's
+// address, and one that runs code of the folder the interceptor is in, so
+// nothing that could have refused either page is skipped, and each page is
+// asked as its own document asks it:
+//
+// - the page being left first (`left`, passLeft), by a request of its own: its
+//   address and its params, every guard and every loader above it and its own,
+//   with a `once` and a `guarded` that hold nothing of the target's. A rule
+//   there may read the address in any of these ways, or by what a guard above
+//   it made of it, and what it is told of another page is not what it judges;
+// - then the target: every layout is a gate, its guard and then its loader. A
+//   layout's loader that answers with a Response answers for every page under
+//   it (docs/pages-and-routing.md, "A layout with data"), and that holds here;
+//   what it returns otherwise is shown nowhere and is dropped;
+// - then the page's guard, and the page's loader: it gives the props, or -
+//   when the interceptor has a loader of its own - is a gate before that one,
+//   which is code of both places: it is handed what the guards of both handed
+//   down, the target's over the other's.
+//
+// A layout above both pages is asked twice, as it is by two documents. The
+// gates of the target run one after the other, as guards do: a layout's loader
+// is not started beside the others here, because a loader under a gate that
+// refuses must not have run
+export function interceptedRoute(target: Route, hit: Intercept, origin?: { route: Route; params: RouteParamValues; at: string }): Route {
+  const gated = (layout: LayoutModule): LayoutModule => {
+    const { loader: _, guard: __, ...rest } = layout;
+    const gate = gateOf(layout, target.file);
+    return (gate ? { ...rest, guard: gate } : rest) as LayoutModule;
+  };
+  let below = {} as GuardData;
+  const own = hit.module.loader as ((ctx: LoaderContext<RouteParamValues>) => unknown) | undefined;
+  const page = own ? gateOf(target.module, target.file) : target.module.guard;
+  const loader = own && ((ctx: LoaderContext<RouteParamValues>) => own(withOwn(ctx, { guarded: Object.freeze({ ...below, ...ctx.guarded }) as GuardData })));
+  return {
+    ...target,
+    module: { ...target.module, guard: page as PageModule["guard"], ...(loader ? { loader: loader as PageModule["loader"] } : {}) },
+    layouts: target.layouts.map(gated),
+    slots: undefined,
+    intercepts: undefined,
+    ...(origin ? { left: { ...origin, told: (handed) => void (below = handed) } } : {}),
+  };
+}
+
+// Whether the page being left lets this visitor in. `ctx` is of a request for
+// its address. Its guards and then its loaders, as loadRoute runs them and told
+// what they are told there, but a loader after the other: none has run past one
+// that refused. What they return is dropped. Its slots are not asked: one that
+// fails or refuses is a corner of a page
+export async function passLeft(left: LeftPage, ctx: LoaderContext<RouteParamValues>): Promise<boolean> {
+  const passed = await passGuards(left.route, ctx);
+  if (passed instanceof Response) return refusal(passed);
+  left.told(passed.guarded);
+  for (const loader of [...left.route.layouts.map((layout) => layout.loader), left.route.module.loader]) {
+    const loaded = await loader?.(contextFor(passed));
+    if (loaded instanceof Response) return refusal(loaded);
+    unread(loaded);
+  }
+  return true;
+}
+
+const refusal = (said: Response): false => {
+  void said.body?.cancel().catch(() => {});
+  return false;
+};
+
+// a promise among data nobody is shown is what a page streams: nobody waits for it, nor for its failure. At any depth a
+// page would have it at, and not through a table of a hundred thousand rows: value by value, never the list of them first,
+// which for a file's bytes stops the process for seconds. No getter is run
+export const unread = (data: unknown, depth = 0, seen = { left: 10_000 }): void => {
+  if (data instanceof Promise) return void data.catch(() => {});
+  if (typeof data !== "object" || data === null || depth > 8 || ArrayBuffer.isView(data)) return;
+  const own = (key: string | number) => unread(Object.getOwnPropertyDescriptor(data, key)?.value, depth + 1, seen);
+  if (Array.isArray(data)) for (let i = 0; i < data.length && --seen.left >= 0; i++) own(i);
+  else
+    for (const key in data) {
+      if (--seen.left < 0) return;
+      own(key);
+    }
+};
+
+const withOwn = <T extends object>(ctx: T, change: Partial<T>): T =>
+  Object.defineProperties(copyOf(ctx), Object.getOwnPropertyDescriptors(change)) as T;
+
+// The contexts whose fields are all plain values: what the server makes for a
+// visitor's own request (plainContext), and the copies of one. Never one an app
+// or a test wrote, nor that of a shared copy, whose fields say when they are read
+const plain = /* @__PURE__ */ new WeakSet<object>();
+export const plainContext = <T extends object>(ctx: T): T => (plain.add(ctx), ctx);
+
+// Copied by descriptor, not spread: a spread reads every getter, and reading
+// country on a shared render is what warns. Where there is none a spread is the
+// same copy, and this runs twice for every page there is
+const copyOf = <T extends object>(ctx: T): T => (plain.has(ctx) ? plainContext({ ...ctx }) : (Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as T));
+
+// A module's guard and loader as one guard: the guard, then the loader told
+// what the guard handed down; a Response from either is the answer, and what
+// the loader returns is dropped. Undefined for a module with neither
+function gateOf(
+  module: { guard?: unknown; loader?: (ctx: any) => unknown },
+  file: string,
+): Guard<RouteParamValues> | undefined {
+  const { guard, loader } = module;
+  if ((guard === undefined || guard === null) && !loader) return undefined;
+  return async (ctx) => {
+    // (an app's guard has it before it is copied, and may give it a getter)
+    plain.delete(ctx);
+    let said: unknown;
+    if (guard !== undefined && guard !== null) {
+      if (typeof guard !== "function") throw new Error(`the guard export of pages/${file}, or of a layout above it, must be a function [BORGO_E4008]`);
+      said = await (guard as Guard<RouteParamValues>)(ctx);
+      // a Response answers; anything that is no object is the mistake passGuards names
+      if (said instanceof Response || (said !== undefined && said !== null && (typeof said !== "object" || Array.isArray(said)))) return said as Response;
+    }
+    if (loader) {
+      const handed = Object.freeze({ ...(ctx.guarded ?? {}), ...((said as object | null | undefined) ?? {}) }) as GuardData;
+      const loaded = await loader(contextFor(withOwn(ctx, { guarded: handed }) as LoaderContext<RouteParamValues>));
+      if (loaded instanceof Response) return loaded;
+      unread(loaded);
+    }
+    return said as GuardData | undefined;
+  };
+}
+
+const reloadPage = () => {
+  if (typeof location !== "undefined") location.reload();
+};
+
+// what a slot shows when it failed and its page has no ErrorBoundary: one
+// component per createElement, so that react sees the same type on every render
+const notices = new WeakMap<object, ComponentType<any>>();
+function slotNotice(createElement: (type: any, props?: any, ...children: any[]) => any): ComponentType<any> {
+  let notice = notices.get(createElement);
+  if (!notice) {
+    notice = () => createElement("div", { role: "alert", "data-borgo-slot-error": "" }, "This part of the page could not be loaded.");
+    notices.set(createElement, notice);
+  }
+  return notice;
+}
+
 type Loaded = Record<string, unknown> | Response;
 
 // What notFound() marks its answer with. The server reads it on the way out
@@ -346,19 +622,18 @@ type Loaded = Record<string, unknown> | Response;
 // never leaves the process.
 export const NOT_FOUND_HEADER = "X-Borgo-Not-Found";
 
-// a page's own answer, without a key of the layouts' name
+// a page's own answer, without a key of the layouts' name or of the slots'
 function ownProps(loaded: Loaded | null | undefined): Loaded {
   if (loaded instanceof Response) return loaded;
-  if (!loaded || !Object.hasOwn(loaded, LAYOUT_DATA)) return loaded ?? {};
-  const { [LAYOUT_DATA]: _, ...own } = loaded;
+  if (!loaded || (!Object.hasOwn(loaded, LAYOUT_DATA) && !Object.hasOwn(loaded, SLOT_DATA))) return loaded ?? {};
+  const { [LAYOUT_DATA]: _, [SLOT_DATA]: __, ...own } = loaded;
   return own;
 }
 
 // each loader its own context: what one does to params is not what the
-// next one reads. Copied by descriptor, not spread: a spread reads every
-// getter, and reading country on a shared render is what warns
+// next one reads
 const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => {
-  const own = Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as LoaderContext<RouteParamValues>;
+  const own = copyOf(ctx);
   own.params = Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
   return own;
 };
@@ -379,6 +654,73 @@ function dropped(running: Promise<unknown> | null) {
   );
 }
 
+// (packages) A layout as a gate alone: what a page a package mounts with its
+// own layout has in place of each layout of the app above its mount. The
+// layout's guard and loader run before the page's, and can answer for it, as
+// they do for the app's own pages under that layout; nothing of the layout
+// is rendered, and what its loader returns is dropped. In the browser, where
+// neither export exists, it is the frame that renders its children
+const passThrough = ({ children }: { children?: unknown }) => children ?? null;
+export function gateLayout(layout: LayoutModule, _file?: string): LayoutModule {
+  // the guard as a guard and the loader as a loader, each where the router
+  // runs the app's own: every guard of the chain, outermost first, before
+  // any loader - an outer layout's loader never starts ahead of an inner guard
+  const gate: { default: typeof passThrough; guard?: unknown; csp?: unknown; loader?: (ctx: LoaderContext<RouteParamValues>) => Promise<Loaded> } = { default: passThrough };
+  // each read once: what is asked about is what is kept
+  const guard: unknown = layout.guard;
+  if (guard !== undefined && guard !== null) gate.guard = guard;
+  // and its policy: what the app's layout says of the documents below it - a
+  // subtree with "frame-src": ["'none'"] - holds for a package mounted there
+  // with its own layouts, as its guard does
+  const csp = cspOf(layout, "a _layout.tsx above a package's mount: csp");
+  if (csp !== undefined) gate.csp = csp;
+  const loader = layout.loader as ((ctx: LoaderContext<RouteParamValues>) => unknown) | undefined;
+  if (loader) {
+    gate.loader = async (ctx) => {
+      const loaded = await loader(ctx);
+      return loaded instanceof Response ? loaded : {};
+    };
+  }
+  return gate as unknown as LayoutModule;
+}
+
+// The guards of a route, in the order they run: each layout's, outermost
+// first, then the page's
+export function routeGuards(route: { module: { guard?: unknown }; layouts: ReadonlyArray<{ guard?: unknown }>; file?: string }): unknown[] {
+  return [...route.layouts.map((layout) => layout.guard), route.module.guard].filter((guard) => guard !== undefined && guard !== null);
+}
+
+const kindOf = (value: unknown) => (Array.isArray(value) ? "an array" : `a ${typeof value}`);
+
+// Runs them, one after the other: the next is not started until the one
+// before has let the request through. The first Response is the answer.
+// Otherwise the context the loaders are to be given: the caller's, with what
+// the guards handed down, which nobody under them can change
+async function passGuards(route: Route, ctx: LoaderContext<RouteParamValues>): Promise<Response | LoaderContext<RouteParamValues>> {
+  // cast, here and below: an app that names its keys in GuardData makes {} no GuardData
+  let handed = Object.freeze({ ...(ctx.guarded ?? {}) }) as GuardData;
+  const withHanded = () => {
+    const own = copyOf(ctx);
+    own.guarded = handed;
+    return own;
+  };
+  for (const guard of routeGuards(route)) {
+    if (typeof guard !== "function") {
+      throw new Error(`the guard export of pages/${route.file}, or of a layout above it, must be a function [BORGO_E4008]`);
+    }
+    const said = await (guard as Guard<RouteParamValues>)(contextFor(withHanded()));
+    if (said instanceof Response) return said;
+    if (said === undefined || said === null) continue;
+    if (typeof said !== "object" || Array.isArray(said)) {
+      throw new Error(
+        `a guard of pages/${route.file} returned ${kindOf(said)}: a guard returns a Response to answer, nothing to let the request through, or an object to hand down`,
+      );
+    }
+    handed = Object.freeze({ ...handed, ...said }) as GuardData;
+  }
+  return withHanded();
+}
+
 // Runs the loaders of a route: its layouts' and its own, started together - a
 // layout level does not add a round trip. They are heard outermost first, and
 // the first that throws or answers with a Response decides without waiting
@@ -392,15 +734,44 @@ function dropped(running: Promise<unknown> | null) {
 // bare is for _500: the frame around the error page may be what failed, and
 // an error page that needs it is no error page. A layout loader that throws
 // or answers there leaves the page rendered without its layouts.
+//
+// (2.0) The guards come before all of it: none of the loaders is started
+// until every guard of the route has let the request through, so what a
+// guard refuses is not asked of the api at all.
 export async function loadRoute(
   route: Route,
-  ctx: LoaderContext<RouteParamValues>,
-  { bare = false }: { bare?: boolean } = {},
+  given: LoaderContext<RouteParamValues>,
+  { bare = false, onSlotError }: { bare?: boolean; onSlotError?: (error: unknown, slot: string) => void } = {},
 ): Promise<Loaded> {
   const page = route.module.loader;
-  if (!route.layouts.some((layout) => layout.loader)) return ownProps(page ? await page(ctx) : {});
+  let passed: Response | LoaderContext<RouteParamValues> | null = null;
+  try {
+    passed = await passGuards(route, given);
+  } catch (error) {
+    if (!bare) throw error;
+  }
+  if (passed === null || passed instanceof Response) {
+    if (!bare) return passed as Response;
+    // the error page under a guard that answered, or failed: drawn without
+    // its layouts, and from no data - its own loader is a loader of the
+    // route, and no loader of a route runs past a guard that refused
+    void passed?.body?.cancel().catch(() => {});
+    return { [LAYOUT_DATA]: false };
+  }
+  const ctx = passed;
+  const slotted = (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
+  if (!slotted && !route.layouts.some((layout) => layout.loader)) return ownProps(page ? await page(ctx) : {});
   const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
   const own = started(() => (page ? page(contextFor(ctx)) : {}));
+  // (2.0) the slots' loaders with them: a slot's answer, or its failure, is its own
+  const asked = slotted
+    ? (route.slots ?? []).map((slots) =>
+        Object.entries(slots)
+          .filter(([, slot]) => slot.loader)
+          .map(([name, slot]) => ({ name, running: started(() => slot.loader!(contextFor(ctx))) })),
+      )
+    : [];
+  const dropSlots = () => asked.forEach((slots) => slots.forEach((slot) => dropped(slot.running)));
   const data: Array<Record<string, unknown> | null> = [];
   for (let i = 0; i < frames.length; i++) {
     let loaded: Loaded | null | undefined = null;
@@ -411,12 +782,14 @@ export async function loadRoute(
       if (!bare) {
         frames.slice(i + 1).forEach(dropped);
         dropped(own);
+        dropSlots();
         throw error;
       }
       failed = true;
     }
     if (failed || loaded instanceof Response) {
       frames.slice(i + 1).forEach(dropped);
+      dropSlots();
       if (!bare) {
         dropped(own);
         return loaded as Response;
@@ -425,17 +798,81 @@ export async function loadRoute(
       const alone = ownProps(await own);
       return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: false };
     }
+    // a slot is a prop of its layout: a key of the layout's data under the same name would be one of the two
+    const taken = frames[i] && loaded ? Object.keys(route.slots?.[i] ?? {}).find((name) => Object.hasOwn(loaded as object, name)) : undefined;
+    if (taken !== undefined) {
+      frames.slice(i + 1).forEach(dropped);
+      dropped(own);
+      dropSlots();
+      throw new Error(`a layout's loader of pages/${route.file} returned "${taken}", which is the name of its slot ${slotFolder(taken)}: rename one of the two [BORGO_E4009]`);
+    }
     data.push(frames[i] ? (loaded ?? {}) : null);
   }
   const alone = ownProps(await own);
-  return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: data };
+  if (alone instanceof Response) {
+    dropSlots();
+    return alone;
+  }
+  if (!slotted) return { ...alone, [LAYOUT_DATA]: data };
+  const slots: SlotData = [];
+  for (const layer of asked) {
+    const held: Record<string, Record<string, unknown>> = {};
+    for (const { name, running } of layer) {
+      try {
+        const loaded: unknown = await running;
+        if (loaded instanceof Response) {
+          void loaded.body?.cancel().catch(() => {});
+          throw new Error(
+            `the loader of the slot ${slotFolder(name)} of pages/${route.file} returned a Response: a slot's loader returns props - what answers for the page is its guard, or its own loader`,
+          );
+        }
+        held[name] = plainObject(loaded) ? loaded : {};
+      } catch (error) {
+        // a question nobody answered is no corner of a page: the whole of it
+        // is asked for again
+        if (isUndecided(error) && !bare) {
+          dropSlots();
+          throw error;
+        }
+        held[name] = { [SLOT_ERROR]: true };
+        onSlotError?.(error, slotFolder(name));
+      }
+    }
+    slots.push(held);
+  }
+  return { ...alone, [LAYOUT_DATA]: data, [SLOT_DATA]: slots };
 }
+
+// A slot that failed to load leaves a document that is a 200 with a broken
+// corner. The request is marked, for whoever is about to keep that document
+// for everybody: the front's page cache, borgo export
+const slotFailures = new WeakMap<Request, string>();
+export const noteSlotFailure = (req: Request, slot: string): void => void slotFailures.set(req, `the slot ${slot} failed to load`);
+export const slotFailureOf = (req: Request): string | null => slotFailures.get(req) ?? null;
+
+// what the guards handed down for a request about to run an action: kept
+// beside the request, for the action's context
+const guardedByRequest = new WeakMap<Request, GuardData>();
+export const rememberGuarded = (req: Request, guarded: GuardData): void => void guardedByRequest.set(req, guarded);
+export const guardedOf = (req: Request): GuardData => guardedByRequest.get(req) ?? ({} as GuardData);
 
 // The layouts' loaders alone, for a request that is about to change
 // something: a form action runs before any loader, and a layout that turns
 // the signed-out away has to turn them away from the action too. Null when
 // every layout lets the request through.
-export async function guardRoute(route: Route, ctx: LoaderContext<RouteParamValues>): Promise<Response | null> {
+//
+// (2.0) And the guards before them, the page's included: an action runs
+// past every guard of its route or not at all. handed is told what they
+// handed down, for the action to read.
+export async function guardRoute(
+  route: Route,
+  given: LoaderContext<RouteParamValues>,
+  handed?: (guarded: GuardData) => void,
+): Promise<Response | null> {
+  const passed = await passGuards(route, given);
+  if (passed instanceof Response) return passed;
+  const ctx = passed;
+  handed?.(ctx.guarded);
   const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
   for (let i = 0; i < frames.length; i++) {
     let loaded: Loaded | null | undefined;
@@ -458,6 +895,14 @@ export type Route = {
   file: string;
   module: PageModule;
   layouts: LayoutModule[];
+  // (2.0) the slot pages of each layout for this route, by slot name: one
+  // entry per layout, absent when no layout of the route has a slot
+  slots?: Array<Record<string, SlotModule>>;
+  // an intercepted request: the page it comes from, which is asked first (passLeft)
+  left?: LeftPage;
+  // (2.0) the interceptors of the layouts above this page: what a client
+  // navigation from it shows in a slot, in place of loading the target
+  intercepts?: Intercept[];
   // a route of pages/[lang]/: its language and the key its address was made from
   i18n?: { lang: string; key: string };
   // params its address fixes rather than reads: the language, a pathnames key's
@@ -476,6 +921,8 @@ export type Route = {
 const UNRESERVED = /[A-Za-z0-9\-._~]/;
 const HEX = /[0-9a-fA-F]/;
 export function canonicalPath(pathname: string): string {
+  // nearly every address is in its one spelling already
+  if (!/%|\/\/|.\/$/s.test(pathname)) return pathname;
   let out = "";
   for (let i = 0; i < pathname.length; i++) {
     const c = pathname[i]!;
@@ -519,9 +966,51 @@ export const bracketsToParams = (path: string): string =>
 
 // pages/index.tsx -> /, pages/about.tsx -> /about, pages/tasks/[id].tsx -> /tasks/:id,
 // pages/docs/[...slug].tsx -> /docs/:slug+, pages/docs/[[...slug]].tsx -> /docs/:slug*
+//
+// (2.0) A folder whose whole name is in parentheses - pages/(marketing)/ - is a
+// route group: it holds pages and may hold a _layout.tsx, and is no segment
+// of their addresses. pages/(marketing)/about.tsx -> /about. Only a folder:
+// pages/(x).tsx is a page at /(x)
 export function filePathToPattern(file: string): string {
-  const cleaned = bracketsToParams(file.replace(/\.tsx$/, "")).replace(/(^|\/)index$/, "");
+  const cleaned = bracketsToParams(withoutGroups(file).replace(/\.tsx$/, "")).replace(/(^|\/)index$/, "");
   return "/" + cleaned.replace(/^\//, "");
+}
+
+// How a slot's folder is spelled under pages/: pages/dashboard/(@team)/. In
+// parentheses, as every folder that is no part of an address, and with an @
+// that says it is a slot and no group. A bare @team would be the spelling of
+// an address - /@luigi, a profile - so a folder that only starts with @ is a
+// folder like any other. The one place that says it: the build, borgo routes,
+// borgo doctor, the dev client and every message ask here - and isRouteGroup
+// below, for which a name that starts with @ is no group's.
+// Whatever stands between "(@" and ")" without a parenthesis of its own is a
+// slot's folder, a name that is no prop too - "(@)", "(@ side)": the build
+// refuses those by name (BORGO_E4005) instead of routing them as something else
+export const SLOT_FOLDER = { before: "(@", after: ")" } as const;
+export const isSlotFolder = (folder: string): boolean =>
+  folder.startsWith(SLOT_FOLDER.before) && folder.endsWith(SLOT_FOLDER.after) && !/[()]/.test(folder.slice(SLOT_FOLDER.before.length, -SLOT_FOLDER.after.length));
+export const slotFolderName = (folder: string): string => folder.slice(SLOT_FOLDER.before.length, folder.length - SLOT_FOLDER.after.length);
+export const slotFolder = (name: string): string => `${SLOT_FOLDER.before}${name}${SLOT_FOLDER.after}`;
+
+// The same folder written without its parentheses, as Next.js writes it:
+// @team. Here that is a segment of an address, and the build reads it as one;
+// it asks this only to say so where the folder holds what a slot alone holds.
+// The name it would have as a prop, or null
+export const unwrappedSlotName = (folder: string): string | null => /^@([A-Za-z_][A-Za-z0-9_]*)$/.exec(folder)?.[1] ?? null;
+
+// a folder name that is a route group: parentheses around a name with none
+// inside, which does not start with @ - that one is a slot
+export const isRouteGroup = (folder: string): boolean => /^\([^()]+\)$/.test(folder) && !isSlotFolder(folder);
+
+// the route groups a page file is in, outermost first
+export const routeGroups = (file: string): string[] => file.split("/").slice(0, -1).filter(isRouteGroup);
+
+// a page file as its address reads it: without the folders that are groups
+export function withoutGroups(file: string): string {
+  if (!file.includes("(")) return file;
+  const folders = file.split("/");
+  const name = folders.pop()!;
+  return [...folders.filter((folder) => !isRouteGroup(folder)), name].join("/");
 }
 
 // what a page receives for its segments: a string for [param], a list for
@@ -595,6 +1084,110 @@ export function matchRoute<R extends { pattern: string; fixed?: Record<string, s
   return null;
 }
 
+// The table read once, for whoever asks it on every request: the render
+// service. Which route answers is matchRoute's to say - the first in the
+// table's order whose pattern the path matches - and this answers the same
+// for every address, without walking the table: the property test in
+// test/router-compiled.test.ts holds the two against each other.
+//
+// A route with no param is found by its address in a map. The others are kept
+// by their number of segments and by their first segment where that is
+// text - /tasks/:id is asked only by an address under /tasks - in the
+// table's order, with the catch-alls that could reach that depth among
+// them; they are tried up to the place of the static route found, since an
+// earlier one that matches is the answer. isr.go's routeTable is the same
+// idea on the Go side.
+//
+// The table is read when this is called: one that changes afterwards wants
+// a new call.
+export function compileRoutes<R extends { pattern: string; fixed?: Record<string, string> }>(
+  routes: readonly R[],
+): ((pathname: string) => { route: R; params: RouteParamValues } | null) & { remembered: () => number } {
+  const shapesOf = routes.map((route) => shapeOf(route.pattern));
+  // the address of each static route -> its place in the table, the first to claim it
+  const statics = new Map<string, number>();
+  // the others: fixed-length ones by their length, and the catch-alls
+  const byLength = new Map<number, number[]>();
+  const rests: number[] = [];
+  shapesOf.forEach((shape, i) => {
+    const pattern = routes[i]!.pattern;
+    // a "%" in a page's name is matched as the scan matches it, not by the map:
+    // the map is asked the decoded address
+    const isStatic = !shape.rest && !pattern.includes("%") && shape.fixed.every((segment) => !segment.startsWith(":"));
+    if (isStatic) {
+      if (!statics.has(pattern)) statics.set(pattern, i);
+    } else if (shape.rest) rests.push(i);
+    else byLength.set(shape.fixed.length, [...(byLength.get(shape.fixed.length) ?? []), i]);
+  });
+  // per number of segments of an address: the routes that could match it, in
+  // the table's order. The number is the visitor's to choose, and the lists
+  // are kept: past the longest page that is not a catch-all's own length
+  // every depth has one list - the catch-alls - and is kept as one depth,
+  // so that what is remembered is bounded by the table, never by the requests
+  const deepest = shapesOf.reduce((most, shape) => Math.max(most, shape.fixed.length), 0) + 1;
+  const byDepth = new Map<number, number[]>();
+  const all = (asked: number) => {
+    const length = Math.min(asked, deepest);
+    let list = byDepth.get(length);
+    if (!list) {
+      list = [...(byLength.get(length) ?? []), ...rests.filter((i) => shapesOf[i]!.fixed.length <= length)].sort((a, b) => a - b);
+      byDepth.set(length, list);
+    }
+    return list;
+  };
+  // the first segments that are text in a route with a param: the only ones
+  // a list is kept for, so that no address makes this grow
+  const firsts = new Set<string>();
+  shapesOf.forEach((shape, i) => {
+    const first = shape.fixed[1];
+    if (first !== undefined && !first.startsWith(":") && !statics.has(routes[i]!.pattern)) firsts.add(first);
+  });
+  // of those, the ones an address with this first segment could match: the
+  // routes that start with it, and the ones that start with a param or are
+  // a catch-all of the root. "" is every other first segment
+  const byFirst = new Map<string, number[]>();
+  const candidatesFor = (asked: number, first: string | undefined) => {
+    // an encoded segment is compared decoded: asked of the whole depth
+    if (first === undefined || first.includes("%")) return all(asked);
+    const length = Math.min(asked, deepest);
+    const known = firsts.has(first) ? first : "";
+    const key = `${length}/${known}`;
+    let list = byFirst.get(key);
+    if (!list) {
+      list = all(length).filter((i) => {
+        const own = shapesOf[i]!.fixed[1];
+        // a text first segment with a "%" in it is matched as the scan does: everywhere
+        return own === undefined || own.startsWith(":") || own.includes("%") || own === known;
+      });
+      byFirst.set(key, list);
+    }
+    return list;
+  };
+  const found = (i: number, params: RouteParamValues) => {
+    const route = routes[i]!;
+    return { route, params: route.fixed ? { ...route.fixed, ...params } : params };
+  };
+  const match = (pathname: string) => {
+    const path = trimTrailingSlashes(pathname) || "/";
+    const segments = path.split("/");
+    let at = statics.get(path);
+    if (at === undefined && path.includes("%")) {
+      // /citt%C3%A0 is /città's address too. A segment that decodes to one
+      // with a slash in it makes a longer address, which the count refuses
+      at = statics.get(segments.map((segment) => (segment.includes("%") ? safeDecode(segment) : segment)).join("/"));
+      if (at !== undefined && shapesOf[at]!.fixed.length !== segments.length) at = undefined;
+    }
+    for (const i of candidatesFor(segments.length, segments[1])) {
+      if (at !== undefined && i > at) break;
+      const params = matchPattern(shapesOf[i]!, segments);
+      if (params) return found(i, params);
+    }
+    return at === undefined ? null : found(at, {});
+  };
+  // how many lists are kept: what a test of the bound above reads
+  return Object.assign(match, { remembered: () => byDepth.size + byFirst.size });
+}
+
 // t() of a page without messages: every key is said as itself, as t() says a
 // key its messages do not have
 const noMessages: Translate = Object.assign((key: string) => key, { raw: () => undefined, rich: (key: string) => key, has: () => false });
@@ -602,8 +1195,8 @@ const noMessages: Translate = Object.assign((key: string) => key, { raw: () => u
 export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Partial<Omit<HeadContext, "layouts">> = {}): Head {
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
-  const { page, layouts } = splitLayoutData(props);
-  const head = typeof module.head === "function" ? module.head(page, { t: noMessages, ...context, layouts }) : module.head;
+  const { page, layouts } = globalThis.__BORGO_SLOTS__ !== false ? splitLayoutData(props) : splitFrames(props);
+  const head = typeof module.head === "function" ? module.head(page, { t: noMessages, ...context, layouts } as HeadContext) : module.head;
   return head ?? {};
 }
 
@@ -687,7 +1280,7 @@ export const shownRelOf = (rel: string | null | undefined): string | null =>
 // index.html's text without its links of these rels
 export function withoutShellLinks(html: string, rels: ReadonlySet<string>): string {
   if (rels.size === 0) return html;
-  return html.replace(/[ \t]*<link\b[^>]*>(?:\r?\n)?/gi, (tag) => {
+  return html.replace(/(?<![ \t])[ \t]*<link\b[^>]*>(?:\r?\n)?/gi, (tag) => {
     const rel = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
     const shown = shownRelOf(rel?.[1] ?? rel?.[2] ?? rel?.[3]);
     return shown && rels.has(shown) ? "" : tag;

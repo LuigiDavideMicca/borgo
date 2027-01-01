@@ -1,9 +1,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createReadStream, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import { extname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { freePort, hydrated, remove } from "./page";
 
 // client/'s entries in a browser: a Vue component written as a render
 // function and one compiled from a single-file component, a Solid one, a
@@ -15,19 +16,9 @@ import { expect, test, type Page } from "@playwright/test";
 const appDir = join(process.cwd(), "e2e", "fixtures", "client-entries");
 const cli = join(process.cwd(), "packages", "borgo", "src", "cli.ts");
 
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const port = (server.address() as AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-
 const stop = (proc: ChildProcess | undefined) => {
   if (!proc?.pid) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true });
   else proc.kill("SIGINT");
 };
 
@@ -67,6 +58,7 @@ test.describe("a production server", () => {
       cwd: appDir,
       shell: process.platform === "win32",
       encoding: "utf8",
+      windowsHide: true,
       timeout: 360_000,
       env: { ...process.env, NO_COLOR: "1" },
     });
@@ -79,6 +71,7 @@ test.describe("a production server", () => {
       cwd: appDir,
       shell: process.platform === "win32",
       stdio: "ignore",
+      windowsHide: true,
       env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort) },
     });
     await ready(base, "the client entries server");
@@ -137,6 +130,7 @@ test.describe("a production server", () => {
   test("beside a page react hydrates, both run", async ({ page }) => {
     const errors = watchErrors(page);
     await page.goto(base + "/hydrated");
+    await hydrated(page.getByTestId("react-button"));
     await page.getByTestId("vanilla-button").click();
     await page.getByTestId("react-button").click();
     await expect(page.getByTestId("react-button")).toHaveText("react 1");
@@ -145,8 +139,53 @@ test.describe("a production server", () => {
     expect(errors).toEqual([]);
   });
 
+  // docs/recipe-web-component.md: defined by an entry, it renders on a
+  // page react hydrates, stays through react's renders and through the page
+  // rendered again in place, and is defined anew by the page load that a
+  // navigation to its page is
+  test("a custom element an entry defines renders, and stays where the docs say it does", async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.goto(base + "/element");
+    const button = page.locator("x-counter").locator("button");
+    await expect(button).toHaveText("clicks 0");
+    // borgo-framework/client ran in the entry's bundle, with no react in it
+    await expect(page.locator("x-counter")).toHaveAttribute("data-token", "held");
+    await button.click();
+    await expect(button).toHaveText("clicks 1");
+
+    // a render of react's
+    await hydrated(page.getByTestId("react-button"));
+    await page.getByTestId("react-button").click();
+    await expect(page.getByTestId("react-button")).toHaveText("react 1");
+    await expect(button).toHaveText("clicks 1");
+
+    // the page rendered again in place: the loader ran, the document stayed
+    const before = await page.getByTestId("at").textContent();
+    await page.getByTestId("again").click();
+    await expect(page.getByTestId("at")).not.toHaveText(before!);
+    await expect(button).toHaveText("clicks 1");
+    await expect(page.getByTestId("react-button")).toHaveText("react 1");
+
+    // away and back: two page loads, and the entry defines the element again
+    await page.evaluate(() => ((window as unknown as { kept: number }).kept = 1));
+    await page.getByRole("link", { name: "plain" }).click();
+    await expect(page.locator("h1")).toHaveText("plain");
+    expect(await page.evaluate(() => (window as unknown as { kept?: number }).kept)).toBeUndefined();
+    expect(await page.evaluate(() => customElements.get("x-counter"))).toBeUndefined();
+    await page.goBack();
+    await expect(button).toHaveText("clicks 0");
+
+    // navigate() from the entry's copy of borgo goes as a link from this page would
+    await page.evaluate(() => ((window as unknown as { kept: number }).kept = 2));
+    await page.evaluate(() => void (document.querySelector("x-counter") as unknown as { go(to: string): void }).go("/plain"));
+    await expect(page.locator("h1")).toHaveText("plain");
+    expect(await page.evaluate(() => (window as unknown as { kept?: number }).kept)).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
   test("a client navigation to or from a page with entries is a page load", async ({ page }) => {
     await page.goto(base + "/plain");
+    await hydrated(page);
     await page.evaluate(() => ((window as unknown as { kept: number }).kept = 1));
     // between two pages without entries the runtime navigates
     await page.getByRole("link", { name: "other" }).click();
@@ -181,6 +220,7 @@ test.describe("borgo export", () => {
       cwd: appDir,
       shell: process.platform === "win32",
       encoding: "utf8",
+      windowsHide: true,
       timeout: 360_000,
       env: { ...process.env, NO_COLOR: "1" },
     });
@@ -205,10 +245,10 @@ test.describe("borgo export", () => {
     await new Promise<void>((resolve) => statik!.listen(port, "127.0.0.1", resolve));
   });
 
-  test.afterAll(() => {
+  test.afterAll(async () => {
     statik?.close();
     // the next run of the production server must not be handed an export build
-    rmSync(site, { recursive: true, force: true });
+    await remove(site);
   });
 
   test("the exported page carries its entries, without a nonce, and they mount", async ({ page }) => {
@@ -242,6 +282,7 @@ test.describe("borgo dev", () => {
       cwd: appDir,
       shell: process.platform === "win32",
       stdio: "ignore",
+      windowsHide: true,
       env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort) },
     });
     await ready(base, "the client entries dev server", 180_000);
@@ -255,12 +296,15 @@ test.describe("borgo dev", () => {
 
   test("an edit to an entry rebuilds it and reloads the page that loads it", async ({ page }) => {
     test.setTimeout(120_000);
+    // (the channel the word of an edit comes by: one made before it is open is lost)
+    const channel = page.waitForResponse((res) => new URL(res.url()).pathname === "/__borgo/dev");
     await page.goto(base + "/");
+    await channel;
     await expect(page.getByTestId("vanilla-button")).toHaveText("vanilla 0");
     // dev maps the entry inline: the browser's tools show client/vanilla.ts
     const src = await page.locator('script[data-borgo-entry="vanilla"]').getAttribute("src");
     expect(await (await page.request.get(base + src!)).text()).toContain("sourceMappingURL=data:");
-    await page.waitForFunction(() => (window as unknown as { __BORGO_DEV__?: number }).__BORGO_DEV__ === 1);
+    await page.waitForFunction(() => Boolean((window as unknown as { __BORGO_DEV__?: number | string }).__BORGO_DEV__));
     writeFileSync(entry, original.replace("`vanilla ${count}`", "`edited ${count}`"));
     await expect(page.getByTestId("vanilla-button")).toHaveText("edited 0", { timeout: 60_000 });
   });

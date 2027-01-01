@@ -7,7 +7,7 @@
 // three render services on 3600 at once). The launchers now resolve the port
 // once: a free one, or the one named - refused when something already answers.
 import { afterEach, describe, expect, test } from "bun:test";
-import { pickRenderPort, portAnswers, resolveRenderPort } from "../src/util";
+import { freePortBeside, pickRenderPort, portAnswers, resolveRenderPort } from "../src/util";
 
 const listeners: Array<{ stop: (force?: boolean) => void }> = [];
 afterEach(() => {
@@ -73,4 +73,11 @@ describe("the render service's port", () => {
     const free = await resolveRenderPort({});
     expect(await portAnswers(free)).toBe(false);
   });
+});
+
+test("a free port is never the one the api or the front is about to take", async () => {
+  const handed = async () => [64735, 64736, 64737];
+  expect(await freePortBeside({ API_PORT: "64735" }, handed)).toBe(64736);
+  expect(await freePortBeside({ PORT: "64736", API_PORT: "64735" }, handed)).toBe(64737);
+  expect(await freePortBeside({}, handed)).toBe(64735);
 });

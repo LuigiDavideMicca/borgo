@@ -2,9 +2,9 @@ module themed
 
 go 1.27.5
 
-tool github.com/LuigiDavideMicca/borgo/cmd/borgogen
+tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen
 
-require github.com/LuigiDavideMicca/borgo v0.0.0
+require github.com/LuigiDavideMicca/borgo/v2 v2.0.0
 
 require (
 	golang.org/x/image v0.49.0 // indirect
@@ -14,4 +14,4 @@ require (
 )
 
 // the spec copies the app to examples/tasks/borgo-*/, three levels under the repo
-replace github.com/LuigiDavideMicca/borgo => ../../..
+replace github.com/LuigiDavideMicca/borgo/v2 => ../../..

@@ -7,6 +7,7 @@ import { renderToString } from "react-dom/server";
 import { configureTheme, registerCsrf, renderedThemeOf } from "../src/internal";
 import { setTheme, useTheme } from "../src/index";
 import { THEME_CHANNEL, defineTheme, hasThemeCookie, storedTheme, themeClientSettings } from "../src/theme";
+import { until } from "./patience";
 
 // Both sites ported to theme.ts wrote the same few lines by hand: read the
 // localStorage entry the old toggle kept, carry it into the cookie, remove
@@ -15,9 +16,21 @@ import { THEME_CHANNEL, defineTheme, hasThemeCookie, storedTheme, themeClientSet
 const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask, BroadcastChannel: globalThis.BroadcastChannel };
 GlobalRegistrator.register({ url: "https://app.test/" });
 Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
-const { hydrateRoot } = await import("react-dom/client");
+const dom = await import("react-dom/client");
+// every root is kept, and taken down with the document it was drawn in: one
+// left mounted is drawn again, in the document of a file after this one, when
+// something the files share changes
+const mounted: Array<{ unmount(): void }> = [];
+const hydrateRoot = ((...args: Parameters<typeof dom.hydrateRoot>) => {
+  const root = dom.hydrateRoot(...args);
+  mounted.push(root);
+  return root;
+}) as typeof dom.hydrateRoot;
 
 afterAll(async () => {
+  await React.act(async () => {
+    for (const root of mounted.splice(0)) root.unmount();
+  });
   registerCsrf(null);
   // what react put off runs in a task of its own, and reads window
   await Bun.sleep(20);
@@ -189,7 +202,7 @@ describe("sync", () => {
 
       await React.act(async () => {
         other.postMessage("dark");
-        await Bun.sleep(20);
+        await until("the choice of the other tab", () => root().getAttribute("data-theme") === "dark");
       });
       expect(root().getAttribute("data-theme")).toBe("dark");
       expect(root().style.colorScheme).toBe("dark");
@@ -207,7 +220,7 @@ describe("sync", () => {
       // and a choice made here reaches the other tab, once
       await React.act(async () => {
         setTheme("light");
-        await Bun.sleep(20);
+        await until("it, in the other tab", () => heard.length > 0);
       });
       expect(heard).toEqual(["light"]);
       expect(renders).toBeGreaterThan(1);

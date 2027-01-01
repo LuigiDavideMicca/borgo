@@ -43,7 +43,7 @@ jobs:
       # rendered, for a link written by hand in a page
       - run: bun run build
       - name: every link into the docs
-        run: bun test scripts
+        run: bun test --timeout 60000 scripts
       - run: bunx tsc --noEmit -p .
       - name: go
         run: |
@@ -81,7 +81,7 @@ jobs:
           docker run -d --name site -p 127.0.0.1:3900:3000 -e BORGO_ORIGIN=https://borgo.luigimicca.com -e BORGO_METRICS=1 -e BORGO_VITALS=1 -e BORGO_METRICS_TOKEN=ci borgo-site:ci
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:3900/readyz > /dev/null && break; sleep 1; done
           curl -fsS http://127.0.0.1:3900/readyz
-          for page in / /docs /docs/getting-started /docs/api-reference /showcase /benchmarks /changelog /privacy /sitemap.xml /robots.txt /releases.xml /llms.txt /llms-full.txt /og.png /og/docs/getting-started.png /favicon.svg /favicon.ico /api/status; do
+          for page in / /docs /docs/getting-started /docs/getting-started.md /docs/api-reference /showcase /benchmarks /changelog /privacy /sitemap.xml /robots.txt /releases.xml /llms.txt /llms-full.txt /og.png /og/docs/getting-started.png /favicon.svg /favicon.ico /api/status; do
             curl -fsS -o /dev/null "http://127.0.0.1:3900$page" || { echo "::error::$page did not answer"; exit 1; }
           done
           curl -fsS http://127.0.0.1:3900/docs/getting-started | grep -q '<h1>Getting started'

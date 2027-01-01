@@ -1,0 +1,7 @@
+{
+  "name": "adapter-islands-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": { "borgo-framework": "workspace:*", "react": "^19.3.1", "react-dom": "^19.3.1" },
+  "devDependencies": { "@babel/core": "^7.29.21", "babel-preset-solid": "^1.9.19", "solid-js": "^1.9.21", "svelte": "^5.63.0", "vue": "^3.5.48" }
+}

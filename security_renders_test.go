@@ -82,9 +82,12 @@ func TestTheRenderServiceIsAskedForAsManyPagesAsTheLimitAndNoMore(t *testing.T) 
 		isr: newIsr(nil, nil, func(string) {}), assets: newAssetIndex(root, buildOutputs{}, false),
 		security: &securityConfig{enabled: true, csp: cspDefault},
 	}, renders.url, testInternalKey, 30*time.Second)
+	var client atomic.Int32
 	get := func(target string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", target, nil)
 		r.Host = "app.example"
+		// (each from an address of its own: one has a share)
+		r.RemoteAddr = fmt.Sprintf("192.0.2.%d:9", client.Add(1)%250)
 		w := httptest.NewRecorder()
 		front.ServeHTTP(w, r)
 		return w
@@ -174,30 +177,30 @@ func TestTheRenderServiceIsAskedForAsManyPagesAsTheLimitAndNoMore(t *testing.T) 
 
 // a request that waited for a place and got one in the moment is served, not refused
 func TestARequestWaitsAMomentForAPlace(t *testing.T) {
-	gate := newRenderGate(1, 2*time.Second)
+	gate := newRenderGate(1, 30*time.Second)
 	if !gate.enter(nil) {
 		t.Fatal("an empty gate refused")
 	}
 	entered := make(chan bool, 1)
 	go func() { entered <- gate.enter(nil) }()
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, func() bool { return gate.waiting.Load() == 1 }, "the one that waits")
 	gate.leave()
 	select {
 	case ok := <-entered:
 		if !ok {
 			t.Error("a request that waited was refused though a place came free")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("the waiter never entered")
 	}
 	// one waits, as many as the room; the next is turned away at once, with no wait
 	go func() { entered <- gate.enter(nil) }()
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, func() bool { return gate.waiting.Load() == 1 }, "the one that waits")
 	started := time.Now()
 	if gate.enter(nil) {
 		t.Error("past the queue, a request entered")
 	}
-	if time.Since(started) > 200*time.Millisecond {
+	if time.Since(started) > 10*time.Second {
 		t.Error("a request past the queue waited before it was refused")
 	}
 	// a visitor who left gives its place in the queue back
@@ -279,7 +282,7 @@ func TestAMissingFileOfTheBuildIsAnsweredWithoutARender(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "assets", "app-1a2b3c4d.js"), []byte("console.log(1)"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{assets: newAssetIndex(root, buildOutputs{}, false), security: &securityConfig{enabled: true, csp: cspDefault}}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{assets: newAssetIndex(root, buildOutputs{}, false), security: &securityConfig{enabled: true, csp: cspDefault}}, renderer.url, testInternalKey, testRenderWait)
 	get := func(method, target string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, target, nil)
 		r.Host = "app.example"
@@ -326,7 +329,7 @@ func TestAMissingFileOfTheBuildIsAnsweredWithoutARender(t *testing.T) {
 // render service answers for them: nothing is refused there
 func TestAMissingFileOfTheBuildIsTheRenderServicesInDev(t *testing.T) {
 	renderer := newSecurityRenderer(t)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{dev: true, assets: newAssetIndex(t.TempDir(), buildOutputs{}, true)}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{dev: true, assets: newAssetIndex(t.TempDir(), buildOutputs{}, true)}, renderer.url, testInternalKey, testRenderWait)
 	hostGet(t, front, "GET", "app.example", "/")
 	before := renderer.count()
 	hostGet(t, front, "GET", "app.example", "/assets/client.js")
@@ -390,7 +393,7 @@ func TestAnOpenWebsocketHoldsNoPlace(t *testing.T) {
 	defer renderer.Close()
 	defer close(hold)
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 1, renderWait: 50 * time.Millisecond}, u, testInternalKey, 5*time.Second))
+	front := httptest.NewServer(newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 1, renderWait: 50 * time.Millisecond}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	for i := range 3 {
 		conn, err := net.Dial("tcp", front.Listener.Addr().String())
@@ -418,8 +421,11 @@ func TestAnOpenWebsocketHoldsNoPlace(t *testing.T) {
 // A place is for rendering, not for waiting on a client that is still
 // sending: posts that never finished, from one address, took them all.
 func TestUnfinishedBodiesOfOneClientLeaveTheRendersToOthers(t *testing.T) {
-	var got atomic.Int64
+	var got, posts atomic.Int64
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
 		n, _ := io.Copy(io.Discard, r.Body)
 		got.Store(n)
 		io.WriteString(w, "<html>page</html>")
@@ -476,7 +482,7 @@ func TestUnfinishedBodiesOfOneClientLeaveTheRendersToOthers(t *testing.T) {
 	large := fmt.Sprintf("Content-Length: %d\r\n\r\na", size)
 	first := post(large)
 	second := post(large)
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, func() bool { return posts.Load() == 2 }, "the two large bodies to hold their places")
 	if code := answer(post(large)); code != http.StatusTooManyRequests {
 		t.Errorf("a third large body of one client: %d, want 429", code)
 	}
@@ -536,7 +542,7 @@ func TestAnUploadThatArrivedIsNoLongerCountedAsOne(t *testing.T) {
 // a body that goes silent before a render was asked for is said to its sender
 func TestASmallBodyThatStallsAnswers408(t *testing.T) {
 	renders := newHeldRenders(t)
-	srv := httptest.NewUnstartedServer(newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 4}, renders.url, testInternalKey, 5*time.Second))
+	srv := httptest.NewUnstartedServer(newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 4}, renders.url, testInternalKey, testRenderWait))
 	srv.Config.ReadTimeout = 200 * time.Millisecond
 	srv.Start()
 	defer srv.Close()

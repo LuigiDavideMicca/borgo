@@ -1,6 +1,6 @@
 package api
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 // event names a template literal or a string cannot hold as written
 func notify(id string) {

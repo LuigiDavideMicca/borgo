@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { basename, dirname, join } from "node:path";
 import { buildAssetIndex, findAsset, serveAsset, serveIndexed } from "../src/compress";
 import { serviceWorker } from "../src/pwa";
@@ -30,6 +31,9 @@ import {
   caseOnlyMismatches,
   collectAssetRefs,
   compileCss,
+  importsTailwind,
+  stylesheetPipeline,
+  tailwindFlagNotice,
   cssSource,
   emittedStylesheet,
   entryOutputNames,
@@ -81,7 +85,20 @@ describe("parseHydrate", () => {
     ["visible double quotes", 'export const hydrate = "visible";', '"visible"'],
     ["visible single quotes", "export const hydrate = 'visible';", '"visible"'],
     ["typed export", "export const hydrate: HydrateMode = false;", "false"],
+    // (a statement begins where the one before it ends: security review, note 54, R4-10e)
+    ["after another statement on its line", "import { x } from './x'; export const hydrate = false;", "false"],
+    ["after a function on its line", "function a() {} export const hydrate = false;", "false"],
+    ["in a jsx text", "export default () => <p>export const hydrate = false</p>;", "true"],
   ];
+  test("an export that is there and cannot be read is told", () => {
+    const told = (source: string) => {
+      let n = 0;
+      expect(parseHydrate(source, () => void n++)).toBe("true");
+      return n;
+    };
+    for (const source of ["export let hydrate = false;", "const hydrate = false;\nexport { hydrate };", "export const a = 1, hydrate = false;", "export const hydrate = !1;"]) expect([source, told(source)]).toEqual([source, 1]);
+    for (const source of ["export default function P() {}", "const s = `\nexport let hydrate = false`;", "// export { hydrate }", "export const hydrated = 1;", "export { a } from './hydrate';"]) expect([source, told(source)]).toEqual([source, 0]);
+  });
   for (const [name, source, want] of cases) {
     test(name, () => {
       expect(parseHydrate(source)).toBe(want);
@@ -705,7 +722,7 @@ describe("generateManifest", () => {
   // lines are literal strings in build.ts: nothing typechecks them, so a wrong
   // specifier here would surface as a broken build in every app rather than as
   // a red test. the registries moved off the root entry at 0.21.
-  test.each([".borgo/client.tsx", ".borgo/islands-client.tsx"])(
+  test.each([".borgo/client.tsx", ".borgo/islands-react.tsx"])(
     "%s takes the registries from borgo-framework/internal, not the root entry",
     async (file) => {
       const entry = await Bun.file(join(dir, file)).text();
@@ -738,6 +755,9 @@ describe("generateManifest", () => {
     expect(entry).toContain('import { mount } from "borgo-framework/runtime";');
     const islandsEntry = await Bun.file(join(dir, ".borgo/islands-client.tsx")).text();
     expect(islandsEntry).toContain('import { mountIslands } from "borgo-framework/runtime";');
+    // what brings React is asked for by it, and never imported
+    expect(islandsEntry).toContain('import("./islands-react")');
+    expect(islandsEntry).not.toMatch(/from "(react|\.)/);
   });
 
   test("dynamic segments sort after static ones", async () => {
@@ -1936,63 +1956,144 @@ describe("compileCss", () => {
     }
   });
 
-  // `create-borgo --tailwind` deletes style.scss and makes style.css the
-  // entry, but only wired --tailwind into dev/build/start - so `borgo export`
-  // (and a bare `borgo build`) ran with BORGO_TAILWIND unset, found no
-  // style.scss, and deleted public/assets/style.css, its .gz and its .br. The
-  // exported pages still linked it, public/assets is gitignored by all three
-  // templates, and the app's only stylesheet was gone for good. Exit 0.
-  test("a tailwind app's stylesheet survives a build that forgot the flag", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "borgo-css-tailwind-"));
+  // 2.0: the stylesheet decides. In 1.x Tailwind was a flag, --tailwind, that
+  // had to be repeated on dev, build, start and export: a command without it
+  // left the last build's stylesheet in place with a warning, or failed on a
+  // clean clone. The app's style.css says what it is in its first import, and
+  // that is what every command reads.
+  const inApp = async (files: Record<string, string>, run: () => Promise<void>) => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-css-decides-"));
     process.chdir(dir);
     const hadFlag = process.env.BORGO_TAILWIND;
     delete process.env.BORGO_TAILWIND;
     try {
-      // exactly what the tailwind scaffold leaves behind: a style.css entry in
-      // the app root, no style.scss anywhere
-      writeFileSync(join(dir, "style.css"), '@import "tailwindcss";\n');
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
       mkdirSync(join(dir, "public/assets"), { recursive: true });
-      for (const f of ["style.css", "style.css.gz", "style.css.br"]) {
-        writeFileSync(join(dir, "public/assets", f), "body{color:red}");
-      }
-
-      await compileCss(false);
-
-      for (const f of ["style.css", "style.css.gz", "style.css.br"]) {
-        expect(existsSync(join(dir, "public/assets", f))).toBe(true);
-      }
-      expect(readFileSync(join(dir, "public/assets/style.css"), "utf8")).toBe("body{color:red}");
+      await run();
     } finally {
       if (hadFlag === undefined) delete process.env.BORGO_TAILWIND;
       else process.env.BORGO_TAILWIND = hadFlag;
       process.chdir(originalCwd);
       rmSync(dir, { recursive: true, force: true });
     }
+  };
+
+  // (packages) Tailwind is the first package: packages.ts lists it, and its
+  // `style` is what compiles the stylesheet
+  const src = (name: string) => JSON.stringify(pathToFileURL(join(import.meta.dir, "..", "src", name)).href);
+  const packagesTs = (list: string) =>
+    `import { definePackage, definePackages } from ${src("index.ts")};\nimport tailwind from ${src("tailwind.ts")};\nexport default definePackages([${list}]);\n`;
+
+  test("a style.css whose first import is tailwindcss is compiled by the tailwind package, with no flag", async () => {
+    await inApp({ "style.css": '@import "tailwindcss";\n', "packages.ts": packagesTs("tailwind()") }, async () => {
+      // nothing is installed in this folder, so the Tailwind path is known to
+      // have been taken by what it asks for - and not by "re-run with --tailwind"
+      await expect(compileCss(false)).rejects.toThrow("@tailwindcss/postcss");
+      await expect(compileCss(false)).rejects.toThrow("package tailwind: style failed on style.css");
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9007");
+      await expect(compileCss(false)).rejects.not.toThrow("--tailwind");
+    });
   });
 
-  // the same forgotten flag on a clone that has never been built. There is no
-  // "last build" to leave the stylesheet as, and public/assets is gitignored by
-  // every template, so what the message described did not exist: the build
-  // exited 0 having produced an app whose every page links a stylesheet that is
-  // not there, and said so in words that read like everything was fine.
-  test("a tailwind app with nothing to keep fails instead of exiting 0 with no stylesheet", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "borgo-css-clean-clone-"));
-    process.chdir(dir);
-    const hadFlag = process.env.BORGO_TAILWIND;
-    delete process.env.BORGO_TAILWIND;
-    try {
-      writeFileSync(join(dir, "style.css"), '@import "tailwindcss";\n');
-      mkdirSync(join(dir, "public/assets"), { recursive: true });
+  test("a Tailwind stylesheet with no tailwind package in packages.ts is refused, with the file to write", async () => {
+    await inApp({ "style.css": '@import "tailwindcss";\n' }, async () => {
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9015");
+      await expect(compileCss(false)).rejects.toThrow('import tailwind from "borgo-framework/tailwind"');
+    });
+    await inApp({ "style.css": '@import "tailwindcss";\n', "packages.ts": packagesTs("") }, async () => {
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9015");
+    });
+  });
 
-      await expect(compileCss(false)).rejects.toThrow("re-run with --tailwind");
-      // and it says so before anything is written, not after
-      expect(existsSync(join(dir, "public/assets/style.css"))).toBe(false);
-    } finally {
-      if (hadFlag === undefined) delete process.env.BORGO_TAILWIND;
-      else process.env.BORGO_TAILWIND = hadFlag;
-      process.chdir(originalCwd);
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test("the stylesheet goes through every package's style, in list order", async () => {
+    const upper = `definePackage({ name: "first", borgo: "*", style: (css, ctx) => css + "/* first " + ctx.file + " " + ctx.dev + " */" })`;
+    const second = `definePackage({ name: "second", borgo: "*", style: async (css) => css + "/* second */" })`;
+    await inApp({ "style.scss": "body{color:red}", "packages.ts": packagesTs(`${upper}, ${second}`) }, async () => {
+      expect(await compileCss(false)).toBe(true);
+      expect(readFileSync("public/assets/style.css", "utf8")).toBe("body{color:red}/* first style.scss false *//* second */");
+    });
+    // a plain style.css is another package's to compile, once one is listed
+    await inApp({ "style.css": "a{b:c}", "packages.ts": packagesTs(second) }, async () => {
+      expect(await compileCss(true)).toBe(true);
+      expect(readFileSync("public/assets/style.css", "utf8")).toBe("a{b:c}/* second */");
+    });
+    await inApp({ "style.css": "a{b:c}", "packages.ts": packagesTs(`definePackage({ name: "bad", borgo: "*", style: () => 1 })`) }, async () => {
+      await expect(compileCss(true)).rejects.toThrow("style returns the stylesheet, as a string");
+    });
+  });
+
+  test("the first import is read past comments, @charset and a layer order", () => {
+    const first = (css: string) => importsTailwind(css);
+    expect(first('@import "tailwindcss";')).toBe(true);
+    expect(first("@import 'tailwindcss';")).toBe(true);
+    expect(first('/* the look */\n@charset "utf-8";\n@layer theme, base, components, utilities;\n@import "tailwindcss" source(none);')).toBe(true);
+    expect(first('@import "tailwindcss/theme.css" layer(theme);\n@import "tailwindcss/utilities.css" layer(utilities);')).toBe(true);
+    expect(first('@import url("tailwindcss");')).toBe(true);
+    expect(first("\ufeff@import 'tailwindcss' prefix(tw);")).toBe(true);
+    // not Tailwind: another import first, a package with a longer name, no import at all
+    expect(first('@import "./fonts.css";\n@import "tailwindcss";')).toBe(false);
+    expect(first('@import "tailwindcss-animate";')).toBe(false);
+    expect(first("body { color: red }")).toBe(false);
+    expect(first('/* @import "tailwindcss"; */ body { color: red }')).toBe(false);
+    expect(first('body::after { content: \'@import "tailwindcss"\' }')).toBe(false);
+    expect(first("")).toBe(false);
+  });
+
+  test("the pipeline is the stylesheet's: sass, tailwind, or none", async () => {
+    await inApp({ "style.scss": "body{color:red}" }, async () => {
+      expect(stylesheetPipeline()).toEqual({ kind: "sass" });
+    });
+    await inApp({ "style.css": '@import "tailwindcss";' }, async () => {
+      expect(stylesheetPipeline()).toEqual({ kind: "tailwind" });
+    });
+    await inApp({}, async () => {
+      expect(stylesheetPipeline()).toEqual({ kind: "none" });
+    });
+    // a plain style.css beside a style.scss: sass, as in 1.x, and said by compileCss
+    await inApp({ "style.scss": "body{color:red}", "style.css": "body{color:blue}" }, async () => {
+      expect(stylesheetPipeline()).toEqual({ kind: "sass" });
+    });
+  });
+
+  // in 1.x the flag chose between them; now nothing can, and guessing would
+  // change the look of an app without a word
+  test("a style.scss beside a Tailwind style.css is refused, naming both", async () => {
+    await inApp({ "style.scss": "body{color:red}", "style.css": '@import "tailwindcss";' }, async () => {
+      const refusal = stylesheetPipeline();
+      expect(refusal.kind).toBe("refused");
+      await expect(compileCss(false)).rejects.toThrow("style.scss");
+      await expect(compileCss(false)).rejects.toThrow("style.css");
+      await expect(compileCss(false)).rejects.toThrow("delete the one");
+      expect(existsSync("public/assets/style.css")).toBe(false);
+    });
+  });
+
+  // with --tailwind, 1.x ran any style.css through Tailwind's postcss plugin.
+  // One that does not begin with the import is no longer Tailwind's, and a
+  // stylesheet that silently stopped being compiled is what this rule ends
+  test("a style.css that does not begin with the tailwindcss import is refused, with the two ways out", async () => {
+    await inApp({ "style.css": '@import "./fonts.css";\n@import "tailwindcss";\n' }, async () => {
+      await expect(compileCss(false)).rejects.toThrow('@import "tailwindcss";');
+      await expect(compileCss(false)).rejects.toThrow("first import");
+      await expect(compileCss(false)).rejects.toThrow("style.scss");
+    });
+  });
+
+  test("BORGO_TAILWIND no longer decides anything", async () => {
+    await inApp({ "style.scss": "body{color:red}" }, async () => {
+      process.env.BORGO_TAILWIND = "1";
+      // 1.x: "--tailwind expects a style.css entry"
+      expect(await compileCss(false)).toBe(true);
+      expect(readFileSync("public/assets/style.css", "utf8")).toContain("color:red");
+    });
+  });
+
+  test("--tailwind is still taken, and says once that it does nothing", () => {
+    expect(tailwindFlagNotice(["bun", "borgo", "build", "--tailwind"])).toContain("--tailwind");
+    expect(tailwindFlagNotice(["bun", "borgo", "build", "--tailwind"])).toContain('@import "tailwindcss"');
+    expect(tailwindFlagNotice(["bun", "borgo", "build", "--tailwind"])).toContain("remove it");
+    expect(tailwindFlagNotice(["bun", "borgo", "build", "--tailwind"])!.split("\n")).toHaveLength(1);
+    expect(tailwindFlagNotice(["bun", "borgo", "build"])).toBeNull();
   });
 
   test("cssSource names the entry the app actually has", () => {
@@ -2163,9 +2264,12 @@ describe("a failed bundle leaves the last good build alone", () => {
     // a page that cannot be bundled: the failure has to come from the bundler,
     // not from a missing directory the manifest step would have caught first
     writeFileSync(join(dir, "pages/index.tsx"), "export default function Home() { return ( }\n");
-    // the app keeps its stylesheet entry: with none, compileCss drops the
-    // emitted style.css as an orphan, which is its job and not what is under test
-    writeFileSync(join(dir, "style.css"), "body{color:red}");
+    // no stylesheet entry in the app root: the style.css of public/assets is
+    // not in the inventory below, so compileCss leaves it as a file that is
+    // not the build's to drop. (Until 2.0 a plain style.css sat here and was
+    // left uncompiled for want of --tailwind; one that imports no tailwindcss
+    // is now refused before the bundler is asked anything, and a style.scss
+    // would be compiled and renamed, which is not what is under test)
 
     for (const [name, body] of Object.entries(PREVIOUS)) {
       writeFileSync(join(dir, "public/assets", name), body);
@@ -3090,6 +3194,13 @@ describe("the unserved reference read off a real tree", () => {
 // Bun.file(new URL("../package.json", import.meta.url)) - are in no emitted
 // file. The reference app emits none of these: 0 asset outputs and 0 unserved
 // urls across 24 bundles and 413 kB, measured.
+test("a string that shows how a url is written is no url, and the code beside it is", () => {
+  const said = 'throw Error(`write { dir: new URL("./pages", import.meta.url) }, not import.meta.dir + "/pages"`);';
+  expect([runtimeUrlRefs(said), metaPathConcats(said)]).toEqual([[], 0]);
+  const both = `${said}\nconst a = \`\${new URL("./a.png", import.meta.url)}\`, b = import.meta.dir + "/b";`;
+  expect([runtimeUrlRefs(both), metaPathConcats(both)]).toEqual([["./a.png"], 1]);
+});
+
 describe("metaPathConcats", () => {
   const cases: Array<[string, string, number]> = [
     ["a url built from it", 'var s=import.meta.dir+"/x.png";', 1],
@@ -3399,6 +3510,23 @@ describe("the build refuses a file referenced beside its own source", () => {
     },
     120_000,
   );
+});
+
+describe("codeMask: what a / after a brace or a member divides", () => {
+  // read as a regex, the rest of the module is blind up to the next / and what is asked of it is not found
+  const asked = 'new URL("./x.png", import.meta.url)';
+  for (const before of [
+    "const o={a:1}/2,q='\"';",
+    "f({a:{b:1}/2,c:'\"'});",
+    "x.return/2;y='/';",
+    "x.of/2+'a/b';",
+    "a=x.in/y+'\"';",
+    "x?.case/2;y='/';",
+    "x.if(a)/2;y='/';",
+  ])
+    test(`divides: ${before}`, () => expect(runtimeUrlRefs(`${before}const a=${asked};`)).toEqual(["./x.png"]));
+  for (const before of ["function f(){}\n/['\"`]/.test(y);", "if(x){}/`/.exec(y);", "do{}while(/`/.test(y));", "switch(x){case 1:{}/`/.test(y)}", "class A{m(){}}\n/`/.exec(y);", "else_={};const g=()=>{}\n/`/.exec(y);", "[...await/`/];", "x={r:/`/};"])
+    test(`begins a regex: ${before}`, () => expect(runtimeUrlRefs(`${before}const a=${asked};`)).toEqual(["./x.png"]));
 });
 
 describe("hunting round 2: codeMask after a close-paren", () => {

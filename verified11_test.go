@@ -183,7 +183,7 @@ func TestVerifierP5HungCheckLeaksAGoroutinePerProbe(t *testing.T) {
 	savedTimeout := readyCheckTimeout
 	readyCheckTimeout = 5 * time.Millisecond
 	hang := make(chan struct{})
-	readiness.checks = []readyCheck{{"database", func(context.Context) error { <-hang; return nil }}}
+	readiness.checks = []readyCheck{{name: "database", check: func(context.Context) error { <-hang; return nil }}}
 	t.Cleanup(func() {
 		close(hang)
 		readiness.checks = saved
@@ -391,7 +391,7 @@ func TestVerifierP3PreviousSecrets(t *testing.T) {
 	cookieFor := func(key string) *http.Request {
 		payload := "eyJleHAiOjk5OTk5OTk5OTksImlhdCI6MSwiZGF0YSI6MX0" // {"exp":9999999999,"iat":1,"data":1}
 		r := httptest.NewRequest("GET", "/", nil)
-		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: payload + "." + sessionSign(payload, key)})
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: payload + "." + sessionSign(payload, "", key)})
 		return r
 	}
 	for _, list := range []string{"", ",", " , ,", old + ",", "," + old, " " + old + " , ", old + ",,", "short," + old, "\t,\n"} {
@@ -419,7 +419,7 @@ func TestVerifierP3PreviousSecrets(t *testing.T) {
 	}
 	value := w.Result().Cookies()[0].Value
 	dot := strings.LastIndexByte(value, '.')
-	if value[dot+1:] != sessionSign(value[:dot], current) {
+	if value[dot+1:] != sessionSign(value[:dot], "", current) {
 		t.Error("a new session is not signed with the current secret")
 	}
 	// RenewSession on a session the old key signed re-signs with the current; on a bad one writes nothing
@@ -549,7 +549,7 @@ func TestVerifierP11(t *testing.T) {
 		if code != 200 {
 			t.Errorf("another user's sign-in beside a blocked OnEvent: %d", code)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Error("a blocked OnEvent stalls the sign-in of another user")
 	}
 	select {

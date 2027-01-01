@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { agentsFile } from "./agents";
 import {
   cpSync,
   existsSync,
@@ -46,7 +47,7 @@ const version = JSON.parse(
 ).version as string;
 
 const TEMPLATES = [
-  { name: "base", hint: "the tour: loaders, actions, realtime, islands (default)" },
+  { name: "base", hint: "the tour: server components, actions, realtime, one live piece (default)" },
   { name: "minimal", hint: "bare bones: one page, one go route" },
   { name: "full", hint: "auth + crud: sessions, csrf, protected pages, typed ws" },
   { name: "site", hint: "a public website: zero-js cached pages, theme, font, images, cards, feed" },
@@ -62,6 +63,7 @@ type LinterName = (typeof LINTERS)[number]["name"];
 
 let name: string | undefined;
 let template: string | undefined;
+let intarsio: boolean | undefined;
 let tailwind: boolean | undefined;
 let git: boolean | undefined;
 let docker: boolean | undefined;
@@ -87,6 +89,8 @@ for (let i = 0; i < args.length; i++) {
   else if (arg === "--linter") linter = value();
   else if (arg.startsWith("--linter=")) linter = arg.slice("--linter=".length);
   else if (arg === "--no-linter") linter = "none";
+  else if (arg === "--intarsio") intarsio = true;
+  else if (arg === "--no-intarsio") intarsio = false;
   else if (arg === "--tailwind") tailwind = true;
   else if (arg === "--no-tailwind") tailwind = false;
   else if (arg === "--git") git = true;
@@ -110,8 +114,10 @@ ${TEMPLATES.map((t) => `    ${t.name.padEnd(8)} ${t.hint}`).join("\n")}
   options
     -t, --template <name>   template to scaffold (default: base)
     --linter <name>         ${LINTERS.map((l) => l.name).join(" | ")} (default: none)
-    --tailwind              wire tailwind v4: deps, style.css, the --tailwind
-                            flag in every script (default: off)
+    --intarsio              draw the pages with intarsio, borgo's own engine:
+                            server components, "use client" (default: on)
+    --tailwind              wire tailwind v4: the deps, and a style.css that
+                            begins with @import "tailwindcss" (default: off)
     --git                   git init plus an initial commit (default: on)
     --docker                keep the Dockerfile and docker-compose.yml (default: on)
     --vscode                write .vscode/extensions.json and settings.json (default: on)
@@ -120,7 +126,7 @@ ${TEMPLATES.map((t) => `    ${t.name.padEnd(8)} ${t.hint}`).join("\n")}
     -y, --yes               take every default, ask nothing
     -h, --help              this text
 
-  every on/off option has a --no- twin: --no-tailwind, --no-git, --no-docker,
+  every on/off option has a --no- twin: --no-intarsio, --no-tailwind, --no-git, --no-docker,
   --no-vscode, --no-linter, --no-install, --no-start.
 
   the linter choice wires "lint" and "format" scripts and writes its config:
@@ -228,6 +234,7 @@ const askYesNo = async (label: string, fallback: boolean): Promise<boolean> => {
 const shouldAsk = interactive && !yes;
 const pending =
   template === undefined ||
+  intarsio === undefined ||
   tailwind === undefined ||
   linter === undefined ||
   git === undefined ||
@@ -265,6 +272,17 @@ if (!isTemplate(template)) {
     `unknown template "${template}" - available: ${TEMPLATES.map((t) => t.name).join(", ")}`,
   );
   process.exit(1);
+}
+
+// asked of new apps only: an app that upgrades keeps the engine it has. Said in
+// package.json either way, so that whoever opens the app sees which one it is
+if (intarsio === undefined) {
+  if (shouldAsk) {
+    console.log(`  ${dim("intarsio is borgo's own engine: server components, less javascript sent. react draws the pages without it")}`);
+    intarsio = await askYesNo("use intarsio", true);
+  } else {
+    intarsio = true;
+  }
 }
 
 if (tailwind === undefined) {
@@ -366,6 +384,34 @@ renameSync(join(target, "gomod"), join(target, "go.mod"));
 // the site's example environment, a dotfile npm would leave out too
 if (existsSync(join(target, "env.example"))) renameSync(join(target, "env.example"), join(target, ".env.example"));
 
+// a template holds its pages written for react-dom/server, and in _intarsio
+// the ones an app drawn by Intarsio has in their place: data asked for in the
+// component that draws it, "use client" where a click has to be answered.
+// What those no longer use goes
+const drawnByIntarsio = join(target, "_intarsio");
+const unusedWithIntarsio: Record<TemplateName, string[]> = {
+  base: ["islands"],
+  minimal: [],
+  full: ["lib/emptied.tsx"],
+  site: ["islands"],
+};
+if (intarsio) {
+  for (const path of unusedWithIntarsio[template]) rmSync(join(target, path), { recursive: true });
+  cpSync(drawnByIntarsio, target, { recursive: true });
+}
+rmSync(drawnByIntarsio, { recursive: true });
+
+// what a readme says of the one and of the other, between comments: the app
+// keeps the half that is true of it
+const readme = join(target, "README.md");
+writeFileSync(
+  readme,
+  readFileSync(readme, "utf8").replace(
+    /<!-- if intarsio -->\r?\n([\s\S]*?)<!-- if react -->\r?\n([\s\S]*?)<!-- end -->\r?\n/g,
+    (_, ours: string, react: string) => (intarsio ? ours : react),
+  ),
+);
+
 const stamp = (dir: string) => {
   for (const entry of readdirSync(dir)) {
     const path = join(dir, entry);
@@ -394,7 +440,12 @@ const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  borgo?: { engine: "intarsio" | "react" };
 };
+pkg.borgo = { engine: intarsio ? "intarsio" : "react" };
+// the header of every page of full says who is signed in, drawn for each
+// visitor: a file has nobody to ask, and the export refuses all of them
+if (intarsio && template === "full") delete pkg.scripts?.export;
 const addDevDeps = (deps: Record<string, string>) => {
   pkg.devDependencies = { ...pkg.devDependencies, ...deps };
 };
@@ -439,11 +490,31 @@ if (template === "full") {
 if (tailwind) {
   rmSync(join(target, "style.scss"));
   renameSync(join(target, "tailwind.css"), join(target, "style.css"));
-  // `export` too: without the flag it looks for the deleted style.scss, and
-  // either leaves the last build's stylesheet with a warning or fails
-  for (const script of ["dev", "build", "start", "export"]) {
-    if (pkg.scripts?.[script]) pkg.scripts[script] += " --tailwind";
+  // nothing is added to the scripts: since borgo 2.0 Tailwind is a package
+  // the app lists in packages.ts, and that line is what compiles style.css
+  writeFileSync(
+    join(target, "packages.ts"),
+    `// The packages of this app, in the order they apply. A package adds only what
+// it declares here, and \`borgo build\` prints it: docs/packages.md
+import { definePackages } from "borgo-framework";
+import tailwind from "borgo-framework/tailwind";
+
+export default definePackages([tailwind()]);
+`,
+  );
+  // what the app accepts of its packages, as `borgo packages accept` writes it:
+  // the build compares this file with what the packages add
+  writeFileSync(join(target, "packages.lock.json"), `{
+  "version": 2,
+  "packages": {
+    "tailwind": {
+      "adds": [
+        "style"
+      ]
+    }
   }
+}
+`);
   addDevDeps({
     tailwindcss: "^4.3.0",
     "@tailwindcss/postcss": "^4.3.0",
@@ -458,6 +529,9 @@ if (!docker) {
     rmSync(join(target, f), { force: true });
   }
 }
+
+// what a coding agent reads first: borgo's conventions, in a block an upgrade can rewrite
+write("AGENTS.md", agentsFile(name));
 
 // the readme must not describe a Dockerfile or stylesheet that is no longer there
 const readmePath = join(target, "README.md");
@@ -598,7 +672,7 @@ const printable = (text: string) => text.replace(/\t/g, " ").replace(FORGEABLE, 
 const runGitWithin = (ms: number, ...argv: string[]): GitRun => {
   let proc;
   try {
-    proc = Bun.spawnSync(["git", "-C", target, ...argv], {
+    proc = Bun.spawnSync(["git", "-C", target, ...argv], { windowsHide: true,
       stdout: "pipe",
       stderr: "pipe",
       timeout: ms,
@@ -761,8 +835,8 @@ const layouts: Record<TemplateName, string> = {
     api/        ${dim("go api routes, mounted via //borgo:route directives")}
     main.go     ${dim("go entrypoint: import api, borgo.Serve()")}
     index.html  ${dim("html shell")} ${dot} ${style} ${dim("global styles")}`,
-  base: `    pages/      ${dim("react pages: loader, form action, hydrate=false, sse")}
-    islands/    ${dim("components that hydrate alone inside zero-js pages")}
+  base: `    pages/      ${dim(intarsio ? "server pages: data in components, form action, sse" : "react pages: loader, form action, hydrate=false, sse")}
+    ${intarsio ? `components/ ${dim('the ones that begin with "use client" answer in the browser')}` : `islands/    ${dim("components that hydrate alone inside zero-js pages")}`}
     api/        ${dim("go api routes, mounted via //borgo:route directives")}
     main.go     ${dim("go entrypoint: import api, borgo.Serve()")}
     index.html  ${dim("html shell")} ${dot} ${style} ${dim("global styles")}`,
@@ -817,6 +891,9 @@ const included = [
   ...(template === "site"
     ? [`${sage(ok)} .env        ${dim("BORGO_ORIGIN=http://localhost:3000 " + dot + " gitignored " + dot + " the server sets its own, see .env.example")}`]
     : []),
+  intarsio
+    ? `${sage(ok)} engine      ${dim("intarsio " + dot + " \"borgo\" in package.json, \"react\" to change it")}`
+    : `${dim(dot)} engine      ${dim("react " + dot + " \"borgo\" in package.json, \"intarsio\" to change it")}`,
   docker
     ? `${sage(ok)} docker      ${dim("Dockerfile " + dot + " docker-compose.yml " + dot + " .dockerignore")}`
     : `${dim(dot)} docker      ${dim("no docker files")}`,
@@ -848,7 +925,7 @@ const GO_MIN = [1, 27, 5] as const;
 const goCheck = (): { ok: true; version: string } | { ok: false; reason: string } => {
   let probe;
   try {
-    probe = Bun.spawnSync(["go", "version"], {
+    probe = Bun.spawnSync(["go", "version"], { windowsHide: true,
       stdout: "pipe",
       stderr: "pipe",
       timeout: GO_TIMEOUT,
@@ -884,7 +961,7 @@ const runStep = (label: string, argv: string[]): boolean => {
   const t0 = performance.now();
   let proc;
   try {
-    proc = Bun.spawnSync(argv, {
+    proc = Bun.spawnSync(argv, { windowsHide: true,
       cwd: target,
       stdout: "inherit",
       stderr: "inherit",
@@ -954,7 +1031,7 @@ console.log(
 // just succeeded is control flow, not a guard
 let dev;
 try {
-  dev = Bun.spawn(["bun", "run", "dev"], {
+  dev = Bun.spawn(["bun", "run", "dev"], { windowsHide: true,
     cwd: target,
     stdout: "inherit",
     stderr: "inherit",

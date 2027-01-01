@@ -269,7 +269,26 @@ describe("the guard is wired into the render path", () => {
     const wired = source.slice(source.indexOf("const renderPage = ("));
     // pageStream: redactLocalPaths over the stream, and over a whole body
     // that carries a needle (document-whole.test.ts holds that they agree)
-    expect(wired).toContain("pageStream(await renderToReadableStream(element, init), pathNeedles");
+    // whichever renderer wrote the stream (renderPageStream: react-dom/server,
+    // or borgo's own in front of it), it leaves through pageStream
+    for (const [renderer, cast] of [["renderPageStream", " as never"], ["renderHydratedStream", ""]]) {
+      expect(wired).toContain(`const draw = () => ${renderer}(element, init, route.file);`);
+      const drawn = cast ? "(await draw()) as never" : "await draw()";
+      expect(wired).toContain(`if (!compares) return pageStream(${drawn}, pathNeedles, rendered(route.file));`);
+    }
+    // (and nothing that writes a stream is called anywhere else on the way)
+    expect(wired.split(/\brender(?:Page|Hydrated)Stream\(/).length - 1).toBe(2);
+    // borgo dev may draw the page a second time (second-drawing.ts): what is sent is still the first, through pageStream
+    expect(wired.split("await compares.page(").length - 1).toBe(2);
+    expect(wired.split(/return pageStream\(\(await compares\.page\([^]*?draw as never,\s*\)\) as never, pathNeedles, rendered\(route\.file\)\);/).length - 1).toBe(2);
+    // react-dom/server is called directly in one place only, for a page with "use client" boundaries: the document,
+    // straight into pageStream, and the parts of it rendered apart, which are text of that document's body;
+    // and in the second drawing of either kind of page, which is sent to nobody
+    const direct = wired.split("renderToReadableStream(").length - 1;
+    expect(direct).toBe(4);
+    expect(wired.split(/react: async \(signal\) => \{/).length - 1).toBe(2);
+    expect(wired).toContain('return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, noClient: true, identifierPrefix: "b" } as typeof init)), pathNeedles, rendered(route.file));');
+    expect(wired).toContain("return reactBoundaries(React, element, made(), records, apart,");
     const pageStream = source.slice(source.indexOf("export function pageStream("));
     expect(pageStream.slice(0, pageStream.indexOf("\n}\n"))).toContain("redactLocalPaths(source, needles, onFound)");
     expect(wired).toContain("pathNeedles");
@@ -284,7 +303,7 @@ describe("the guard is wired into the render path", () => {
   test("the needles are resolved once, not per request", async () => {
     const source = await Bun.file(join(import.meta.dir, "../src/server.ts")).text();
     const resolved = source.indexOf("const pathNeedles = localPathNeedles(process.cwd());");
-    const handler = source.indexOf("async fetch(req)");
+    const handler = source.indexOf("asOneRequest(async (req)");
     expect(resolved).toBeGreaterThan(0);
     expect(handler).toBeGreaterThan(resolved);
   });

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { hydrated } from "./page";
 
 test("hydrate=false pages ship zero javascript", async ({ page }) => {
   await page.goto("/about");
@@ -12,13 +13,18 @@ test("hydrate=visible defers the page chunk until the marker scrolls in", async 
     if (/\/assets\/hydration-\w+\.js/.test(r.url())) chunkRequests.push(r.url());
   });
 
+  // (the entry has run, and has had the time to ask for what it wants at once)
+  const entry = page.waitForResponse(/\/assets\/client-[^/]*\.js/);
   await page.goto("/hydration");
+  await (await entry).finished();
+  await page.waitForLoadState("networkidle");
   await page.waitForTimeout(500);
   expect(chunkRequests.length).toBe(0);
 
   await page.locator("[data-borgo-visible]").scrollIntoViewIfNeeded();
-  await expect.poll(() => chunkRequests.length, { timeout: 5000 }).toBe(1);
+  await expect.poll(() => chunkRequests.length).toBe(1);
 
+  await hydrated(page);
   await page.click("section button");
   await expect(page.locator("section button")).toContainText("clicked 1 time");
 });

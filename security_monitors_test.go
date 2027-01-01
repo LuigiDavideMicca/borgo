@@ -14,7 +14,7 @@ import (
 // compares the address it was sent.
 func TestTheMonitorsAnswerOnTheirExactAddressAlone(t *testing.T) {
 	renderer := newSecurityRenderer(t)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{metrics: newMetrics(time.Now())}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{metrics: newMetrics(time.Now())}, renderer.url, testInternalKey, testRenderWait)
 	ask := func(target string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", target, nil)
 		r.Host = "app.example"
@@ -50,7 +50,7 @@ func TestTheMonitorsAnswerOnTheirExactAddressAlone(t *testing.T) {
 func TestNoOtherSpellingOfMetricsSkipsItsToken(t *testing.T) {
 	t.Setenv("BORGO_METRICS_TOKEN", "a-token-of-thirty-two-characters!!")
 	renderer := newSecurityRenderer(t)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{metrics: newMetrics(time.Now())}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{metrics: newMetrics(time.Now())}, renderer.url, testInternalKey, testRenderWait)
 	for _, target := range []string{"/metrics", "/metrics/", "/metrics%2F", "//metrics", "/x/../metrics"} {
 		r := httptest.NewRequest("GET", target, nil)
 		r.Host = "app.example"

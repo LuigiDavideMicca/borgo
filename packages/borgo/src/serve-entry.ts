@@ -1,5 +1,6 @@
 import { describeParentMismatch, parentGone, readParent } from "./parent-watch";
-import { serve } from "./server";
+import { askedWords } from "./engine-record";
+import { holdEngine } from "./ssr-string/switches";
 import { INTERNAL_KEY_HEADER, decodeChanged, resolveSwitches } from "./util";
 
 // every switch read once, above the try: a value borgo refuses must fail the
@@ -23,12 +24,21 @@ if (import.meta.main) {
   }
 
   try {
+    // read again at each restart: package.json, and the .env files, may say another engine than a moment ago
+    const engine = askedWords(process.argv);
+    if ("mistake" in engine) throw new Error(engine.mistake);
+    holdEngine(engine.words);
+    const { serve } = await import("./server");
     await serve({ dev, switches });
   } catch (error) {
     if (!dev) throw error;
     // a broken build keeps the port: serve the error, the next rebuild reloads
     console.error(error);
-    const { overlayHtml } = await import("./overlay");
+    const { overlayHtml, overlayPanel } = await import("./overlay");
+    const { devAudience, devTools, recordError } = await import("./dev-errors");
+    const { internalKeyRejects } = await import("./util");
+    // kept once, for /__borgo/dev/errors.json: an agent reads a failed build there
+    recordError(error, { kind: "build" });
     // the same address serve() would have bound: in render mode that is the
     // loopback render port, and the public one belongs to the go front
     const port = switches.render ? switches.renderPort : Number(process.env.PORT || 3000);
@@ -38,8 +48,14 @@ if (import.meta.main) {
       Bun.serve({
         port,
         ...(hostname ? { hostname } : {}),
-        fetch(req) {
+        async fetch(req) {
           const url = new URL(req.url);
+          // the port serve() would have kept to the go front keeps to it
+          // here as well: a build that broke opens no door a build that
+          // worked had shut. Every process on the machine reaches a loopback port
+          if (switches.render && internalKeyRejects(req, switches.internalKey)) return new Response("forbidden", { status: 403 });
+          const tool = await devTools(req, url, { panel: overlayPanel, behindFront: switches.render });
+          if (tool) return tool;
           // the css poke: nothing to compile here, and the header sends the
           // orchestrator to restart this process instead
           if (req.method === "POST" && url.pathname.startsWith("/__borgo/dev/")) {
@@ -47,9 +63,16 @@ if (import.meta.main) {
           }
           // every browser waits on the go front's channel: the poke below,
           // and the next boot that builds, tell it, and the overlay reloads
-          return new Response(overlayHtml(error), {
+          // under a policy of its own: the go front's takes no inline script,
+          // and the page would neither copy its text nor see the next build
+          const nonce = crypto.randomUUID().replaceAll("-", "");
+          return new Response(overlayHtml(error, { kind: "build", route: `${req.method} ${url.pathname}${url.search}`, nonce }, undefined, "", devAudience(req, switches.render)), {
             status: 500,
-            headers: { "Content-Type": "text/html; charset=utf-8", "x-borgo-fallback": "1" },
+            headers: {
+              "Content-Type": "text/html; charset=utf-8",
+              "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+              "x-borgo-fallback": "1",
+            },
           });
         },
       });

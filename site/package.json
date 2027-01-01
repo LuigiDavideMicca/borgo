@@ -3,18 +3,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "borgo dev",
-    "build": "borgo build",
+    "dev": "bun scripts/docs-md.ts && borgo dev",
+    "build": "bun scripts/docs-md.ts && borgo build",
     "start": "borgo start",
-    "export": "borgo export",
+    "reload": "borgo reload",
+    "export": "bun scripts/docs-md.ts && borgo export",
     "typecheck": "go tool borgogen && tsc --noEmit",
     "doctor": "borgo doctor"
   },
   "dependencies": {
     "@resvg/resvg-wasm": "^2.6.2",
     "borgo-framework": "^1.7.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "satori": "^0.67.1"
   },
   "devDependencies": {

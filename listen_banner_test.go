@@ -1,10 +1,13 @@
 package borgo
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"net"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -57,8 +60,20 @@ func TestTheBannerNamesTheAddressListenedOn(t *testing.T) {
 			ln.Close()
 		}
 		out := printed(t, func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			go func() {
+				// the line is said before the port answers
+				for i := 0; i < 300 && ctx.Err() == nil; i++ {
+					if conn, err := net.Dial("tcp", net.JoinHostPort(cmp.Or(c.host, "127.0.0.1"), port)); err == nil {
+						conn.Close()
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				time.Sleep(50 * time.Millisecond)
+				cancel()
+			}()
 			if err := ServeContext(ctx); err != nil {
 				t.Error(err)
 			}
@@ -110,5 +125,40 @@ func TestBorgoHostListensOnThatAddressAlone(t *testing.T) {
 			c.Close()
 			t.Errorf("BORGO_HOST=127.0.0.1 answers on %s", ip)
 		}
+	}
+}
+
+// the banner of a front joined to its render service by a directory names
+// the two sockets, where it printed 127.0.0.1:3501 and a name that never
+// resolves - neither of which listened (seen in the two containers)
+func TestTheBannerNamesTheSocketsOfTheLink(t *testing.T) {
+	loopback, _ := url.Parse("http://127.0.0.1:3001")
+	if render, api := bannerCables(nil, "127.0.0.1:3501", loopback); render != "http://127.0.0.1:3001" || api != "127.0.0.1:3501" {
+		t.Errorf("without a link: render %q, api %q", render, api)
+	}
+	l := &frontLink{dir: filepath.FromSlash("/run/borgo")}
+	render, api := bannerCables(l, "127.0.0.1:3501", unixRenderURL(l.socket(linkRenderSocket)))
+	if !strings.HasPrefix(render, l.socket(linkRenderSocket)) || strings.Contains(render, "invalid") {
+		t.Errorf("the render service of a link is shown as %q", render)
+	}
+	if !strings.HasPrefix(api, l.socket(linkAPISocket)) || strings.Contains(api, "3501") {
+		t.Errorf("the api of a link is shown as %q", api)
+	}
+	for _, shown := range []string{render, api} {
+		if !strings.Contains(shown, "a socket, no port") {
+			t.Errorf("%q does not say it is a socket", shown)
+		}
+	}
+}
+
+// a password written in BORGO_RENDER_URL is not printed with the address
+func TestTheBannerPrintsNoPasswordOfTheRenderURL(t *testing.T) {
+	withPassword, _ := url.Parse("http://render:s3cret-of-the-link@10.0.0.7:3001")
+	render, _ := bannerCables(nil, "127.0.0.1:3501", withPassword)
+	if strings.Contains(render, "s3cret-of-the-link") {
+		t.Errorf("the banner prints the password: %q", render)
+	}
+	if !strings.Contains(render, "10.0.0.7:3001") || !strings.Contains(render, "render") {
+		t.Errorf("the banner lost the address or the user: %q", render)
 	}
 }

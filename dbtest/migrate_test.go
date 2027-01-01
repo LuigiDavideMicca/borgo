@@ -11,7 +11,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // The runner, on both backends: what the full template's migrate_test and
@@ -41,6 +41,9 @@ func tables(t *testing.T, b backend, db *sql.DB) string {
 		var n string
 		rows.Scan(&n)
 		names = append(names, n)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	sort.Strings(names)
 	return strings.Join(names, ",")

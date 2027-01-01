@@ -247,6 +247,49 @@ describe("createContentDedup", () => {
     });
   });
 
+  // a save empties the file and then writes it, and linux tells of the two in
+  // one event, which may be read in between: two saves both read empty were
+  // one, and the second was never drawn
+  test("two saves both heard of while the file was empty are two changes", () => {
+    withFile((file, write) => {
+      const dedup = createContentDedup(readFileSync);
+      write("");
+      expect(dedup.isUnchanged(file)).toBe(false);
+      write("one");
+      dedup.taken(file);
+      write("");
+      expect(dedup.isUnchanged(file)).toBe(false);
+      write("two");
+      dedup.taken(file);
+      // the straggler of a write already taken is still none
+      expect(dedup.isUnchanged(file)).toBe(true);
+    });
+  });
+
+  test("a save back to what an event read, and the rebuild did not, is a change", () => {
+    withFile((file, write) => {
+      const dedup = createContentDedup(readFileSync);
+      write("a");
+      expect(dedup.isUnchanged(file)).toBe(false);
+      write("b"); // no event of its own
+      dedup.taken(file);
+      write("a");
+      expect(dedup.isUnchanged(file)).toBe(false);
+    });
+  });
+
+  test("taken() keeps nothing of a file that is gone", () => {
+    withFile((file, write) => {
+      const dedup = createContentDedup(readFileSync);
+      write("a");
+      expect(dedup.isUnchanged(file)).toBe(false);
+      rmSync(file);
+      dedup.taken(file);
+      write("a");
+      expect(dedup.isUnchanged(file)).toBe(false);
+    });
+  });
+
   test("files are tracked independently", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-dedup-"));
     try {
@@ -370,6 +413,33 @@ describe("gitignoredMatcher", () => {
     expect(ignore("pages/tmp/x.tsx")).toBe(false);
     expect(ignore("build/a/cache/x")).toBe(false);
     expect(ignore("srcX/page.tsx")).toBe(false);
+  });
+
+  test("folders by how their name begins are ignored, and a file of such a name is not", () => {
+    const ignore = gitignoredMatcher("borgo-*/\n");
+    expect(ignore("borgo-scratch-x1/pages/index.tsx")).toBe(true);
+    expect(ignore(String.raw`borgo-scratch-x1\style.scss`)).toBe(true);
+    expect(ignore("borgo-notes.ts")).toBe(false);
+    expect(ignore("pages/borgo-x/index.tsx")).toBe(false);
+    expect(ignore("borg/x.ts")).toBe(false);
+    // what is taken back stays watched, and so does what may be
+    for (const back of ["!borgo-kept/", "!/borgo-kept", "!borgo-*/keep.ts", "!*.ts"]) expect(gitignoredMatcher(`borgo-*/\n${back}\n`)("borgo-kept/x.ts")).toBe(false);
+  });
+
+  test("a folder made and filled there asks for no rebuild", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-watch-prefix-"));
+    try {
+      mkdirSync(join(dir, "borgo-x/pages"), { recursive: true });
+      writeFileSync(join(dir, "borgo-x/pages/index.tsx"), "");
+      const asked = (text: string) => {
+        const ignore = gitignoredMatcher(text);
+        return createDirectoryIndex(dir, (file) => (watchIgnores(file, ignore) ? [] : ["app"])).sidesOf("borgo-x", (one) => !watchIgnores(one, ignore));
+      };
+      expect(asked("borgo-*/\n")).toEqual([]);
+      expect(asked("")).toEqual(["app"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("no gitignore, or nothing usable in it, ignores nothing", () => {
@@ -569,6 +639,8 @@ test("env.ts rebuilds the pages and the api", () => {
   expect(rebuildSides("pages/env.ts")).toEqual(["app"]);
   expect(rebuildSides("api/x.go")).toEqual(["api"]);
   expect(rebuildSides("notes.md")).toEqual([]);
+  // where the imports lead
+  expect([rebuildSides("tsconfig.json"), rebuildSides("lib/tsconfig.json")]).toEqual([["app"], []]);
 });
 
 // the template's .gitignore promised the watcher never rebuilt on an upload,
@@ -676,9 +748,9 @@ describe("the runtime images of images.ts are there before the go side starts", 
 
   test("borgo dev writes them first", () => {
     const dev = readFileSync(join(import.meta.dir, "../src/dev.ts"), "utf8");
-    const wrote = dev.indexOf(".writeRuntimeImages()");
+    const wrote = dev.indexOf(".writeRuntimeImages(");
     expect(wrote).toBeGreaterThan(0);
-    expect(wrote).toBeLessThan(dev.indexOf("if (await startGo()) await startFront();"));
+    expect(wrote).toBeLessThan(dev.indexOf("if (await startGo()) {"));
   });
 });
 

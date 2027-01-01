@@ -2,19 +2,22 @@
   "name": "bench-borgo",
   "private": true,
   "type": "module",
+  "borgo": {
+    "engine": "intarsio"
+  },
   "scripts": {
     "build": "borgo build",
     "start": "borgo start"
   },
   "dependencies": {
     "borgo-framework": "file:../../../packages/borgo",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.2",
-    "@types/react": "^19.3.3",
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

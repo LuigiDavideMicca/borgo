@@ -1,0 +1,5 @@
+{
+  "name": "tenants",
+  "private": true,
+  "type": "module"
+}

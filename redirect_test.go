@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 var testRedirects = []map[string]any{
@@ -51,7 +50,7 @@ func redirectRenderer(t *testing.T, renders *int32) *url.URL {
 func TestTheFrontAnswersTheRedirectTableBeforeAnyRender(t *testing.T) {
 	var renders int32
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "api") })
-	front := newFrontHandler(api, frontOptions{trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, time.Second)
+	front := newFrontHandler(api, frontOptions{trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, testRenderWait)
 	// the table is read by the first request that could be a page
 	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/blog/x", nil))
 	atomic.StoreInt32(&renders, 0)
@@ -122,7 +121,7 @@ func TestTheFrontAnswersTheRedirectTableBeforeAnyRender(t *testing.T) {
 // render the target's props at the old address.
 func TestARedirectReachesAClientNavigationAsData(t *testing.T) {
 	var renders int32
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, testRenderWait)
 
 	w := httptest.NewRecorder()
 	front.ServeHTTP(w, httptest.NewRequest("GET", "/posts/hello?x=1&__borgo=props&__borgo_i18n=v2", nil))
@@ -155,7 +154,7 @@ func TestARedirectReachesAClientNavigationAsData(t *testing.T) {
 func TestTheAccessLogNamesTheRedirect(t *testing.T) {
 	buf := captured(t)
 	var renders int32
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{access: true, trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{access: true, trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, testRenderWait)
 	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/posts/"+pathSecret, nil))
 	var rec map[string]any
 	for _, r := range records(t, buf) {

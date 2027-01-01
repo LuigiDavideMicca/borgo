@@ -54,7 +54,7 @@ func crossSiteFront(t *testing.T, app *appMiddleware, m *metrics, maxBody int64)
 	HandleCrossSite("POST /api"+base+"/{x}", says("acs"))
 	mux, _, _ := mountRoutes()
 	u, _ := url.Parse("http://127.0.0.1:1")
-	return newFrontHandler(Middleware(mux), frontOptions{csrf: true, app: app, metrics: m, maxBody: maxBody}, u, testInternalKey, time.Second)
+	return newFrontHandler(Middleware(mux), frontOptions{csrf: true, app: app, metrics: m, maxBody: maxBody}, u, testInternalKey, testRenderWait)
 }
 
 // the victim's browser as it sends a form a page of another site posted,

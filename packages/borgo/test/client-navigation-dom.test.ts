@@ -10,7 +10,16 @@ GlobalRegistrator.register({ url: "https://app.test/a" });
 Object.assign(globalThis, native);
 const React = await import("react");
 const { flushSync } = await import("react-dom");
-const { hydrateRoot } = await import("react-dom/client");
+const dom = await import("react-dom/client");
+// every root is kept, and taken down with the document it was drawn in: one
+// left mounted is drawn again, in the document of a file after this one, when
+// something the files share changes
+const mounted: Array<{ unmount(): void }> = [];
+const hydrateRoot = ((...args: Parameters<typeof dom.hydrateRoot>) => {
+  const root = dom.hydrateRoot(...args);
+  mounted.push(root);
+  return root;
+}) as typeof dom.hydrateRoot;
 const { mount } = await import("../src/runtime");
 const { navigate, revalidate } = await import("../src/index");
 const h = React.createElement;
@@ -84,7 +93,8 @@ beforeAll(async () => {
     replace: (to: string) => void went.push(`replace ${to}`),
     reload: () => void went.push("reload"),
   });
-  (globalThis as { scrollTo: unknown }).scrollTo = (x: number, y: number) => void scrolled.push(`${x},${y} on ${shown()}`);
+  // (at once, whatever the page says of its scrolling)
+  (globalThis as { scrollTo: unknown }).scrollTo = ({ left, top, behavior }: ScrollToOptions) => void scrolled.push(`${Number(left)},${Number(top)}${behavior === "instant" ? "" : " slowly"} on ${shown()}`);
   Element.prototype.scrollIntoView = function (this: Element) {
     scrolled.push(`#${this.id} on ${shown()}`);
   };
@@ -107,6 +117,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  for (const root of mounted.splice(0)) root.unmount();
   delete (globalThis as { __BORGO_ROUTE__?: string }).__BORGO_ROUTE__;
   // what react put off runs in a task of its own, and reads window
   await Bun.sleep(20);

@@ -1,7 +1,6 @@
 package borgo
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,12 +11,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 // the registry and the drain flag are process state: each test starts clean
 func cleanReadiness(t *testing.T) {
 	t.Helper()
+	openRegistries(t)
 	reset := func() {
 		readiness.mu.Lock()
 		readiness.checks, readiness.failing = nil, nil
@@ -140,40 +141,41 @@ func TestReadyRefusesAnUnnamedOrRepeatedCheck(t *testing.T) {
 // for the delay: the balancer needs that long to stop sending.
 func TestDrainTurnsReadyzBeforeTheListenersClose(t *testing.T) {
 	cleanReadiness(t)
-	stop := make(chan error, 1)
-	done := make(chan error, 1)
-	started := time.Now()
-	go func() { captureLog(t, func() { done <- drain(150*time.Millisecond, stop) }) }()
-	deadline := time.Now().Add(time.Second)
-	for !draining.Load() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if code, body, _ := askReady(t, nil); code != 503 || body["status"] != "draining" {
-		t.Fatalf("during the delay: %d %v", code, body)
-	}
-	select {
-	case <-done:
-		t.Fatalf("drain returned after %s, before its delay", time.Since(started))
-	case <-time.After(60 * time.Millisecond):
-	}
-	if err := <-done; err != nil || time.Since(started) < 140*time.Millisecond {
-		t.Fatalf("drain: %v after %s", err, time.Since(started))
-	}
+	// on a clock that moves only when everybody waits for it: the delay is
+	// neither over before the questions nor longer than it says
+	synctest.Test(t, func(t *testing.T) {
+		stop := make(chan error, 1)
+		done := make(chan error, 1)
+		started := time.Now()
+		go func() { captureLog(t, func() { done <- drain(150*time.Millisecond, stop) }) }()
+		synctest.Wait()
+		if code, body, _ := askReady(t, nil); code != 503 || body["status"] != "draining" {
+			t.Fatalf("during the delay: %d %v", code, body)
+		}
+		select {
+		case <-done:
+			t.Fatalf("drain returned after %s, before its delay", time.Since(started))
+		case <-time.After(60 * time.Millisecond):
+		}
+		if err := <-done; err != nil || time.Since(started) != 150*time.Millisecond {
+			t.Fatalf("drain: %v after %s", err, time.Since(started))
+		}
 
-	// a listener that died is not waited for
-	draining.Store(false)
-	stop <- errors.New("accept: closed")
-	started = time.Now()
-	var err error
-	captureLog(t, func() { err = drain(5*time.Second, stop) })
-	if err == nil || time.Since(started) > time.Second {
-		t.Fatalf("a dead listener: %v after %s", err, time.Since(started))
-	}
-	// no delay, which is the default: the flag is set and nothing waits
-	draining.Store(false)
-	if err := drain(0, stop); err != nil || !draining.Load() {
-		t.Fatalf("without a delay: %v, draining %v", err, draining.Load())
-	}
+		// a listener that died is not waited for
+		draining.Store(false)
+		stop <- errors.New("accept: closed")
+		started = time.Now()
+		var err error
+		captureLog(t, func() { err = drain(5*time.Second, stop) })
+		if err == nil || time.Since(started) != 0 {
+			t.Fatalf("a dead listener: %v after %s", err, time.Since(started))
+		}
+		// no delay, which is the default: the flag is set and nothing waits
+		draining.Store(false)
+		if err := drain(0, stop); err != nil || !draining.Load() {
+			t.Fatalf("without a delay: %v, draining %v", err, draining.Load())
+		}
+	})
 }
 
 // captureLog runs f and returns what it wrote through the standard logger.
@@ -184,7 +186,9 @@ func captureLog(t *testing.T, f func()) string {
 	t.Helper()
 	captureLogMu.Lock()
 	defer captureLogMu.Unlock()
-	var buf bytes.Buffer
+	// read under the lock it is written under: a goroutine of the server -
+	// the one that logs a handler's panic - may still be writing when f returns
+	var buf syncBuffer
 	before := log.Writer()
 	log.SetOutput(&buf)
 	defer log.SetOutput(before)

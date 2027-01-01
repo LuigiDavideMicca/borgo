@@ -286,7 +286,9 @@ describe("makeApiClient", () => {
     const api = makeApiClient("http://api:1");
     const error = (await api("GET /api/tasks", { timeout: 20 }).catch((e) => e)) as Error;
     expect(error.message).toBe("api GET /api/tasks: no response within 20ms");
-    expect(calls.length).toBe(1); // a timeout is not retried like a refused connection
+    // a timeout is not retried like a refused connection. (Its own calls: every file of the suite shares this
+    // process, and a retry another one left behind asks through the same global fetch)
+    expect(calls.filter((call) => call.url === "http://api:1/api/tasks").length).toBe(1);
   });
 
   test("a fast response is untouched by the timeout", async () => {
@@ -357,7 +359,7 @@ describe("connection-refused retries", () => {
   test("the render service hands its one hop that number", () => {
     const src = readFileSync(join(import.meta.dir, "../src/server.ts"), "utf8");
     expect(src).toContain("const apiRetries = dev ? 15 : API_RETRIES;");
-    expect(src).toContain(`requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), onSetCookie, apiRetries)`);
+    expect(src).toContain(`requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render), ...(watched ? keeping!.asFill : {}) }, req.headers.get("cookie"), heard, apiRetries, answered`);
     expect(src).not.toContain("proxyRequest");
   });
 });
@@ -403,5 +405,32 @@ describe("ApiError.fields", () => {
     expect(refused('{"fields":["a","b"]}').fields()).toEqual({});
     expect(refused('{"fields":{"email":7,"seats":"x"}}').fields()).toEqual({ seats: "x" });
     expect(refused("null").fields()).toEqual({});
+  });
+
+  test("codes() reads the codes of a 422, and only what is shaped like one", () => {
+    const refused = (body: string) => new ApiError(422, body, "POST /api/x");
+    expect(refused('{"codes":{"name":["tooLong",80],"email":["notEmail"]},"fields":{"name":"x"}}').codes()).toEqual({ name: ["tooLong", 80], email: ["notEmail"] });
+    expect(refused('{"codes":{"a":"tooLong","b":[80],"c":["tooLong","<b>"],"d":["ok"]}}').codes()).toEqual({ d: ["ok"] } as never);
+    for (const body of ["null", "7", "<html>", '{"codes":[1]}', '{"fields":{}}']) expect(refused(body).codes()).toEqual({});
+  });
+
+  // a hundred refused fields, the most a 422 names, said twice each, and with
+  // names no 32 kB would hold
+  test("a long form's 422 is read whole, another refusal by its head", async () => {
+    const all = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`lines[${i}].${"n".repeat(200)}`, "Use at most 80 characters."]));
+    const body = JSON.stringify({ error: "x", fields: all, codes: Object.fromEntries(Object.keys(all).map((k) => [k, ["tooLong", 80]])) });
+    const failure = async (status: number) => (await (makeApiClient("http://x", {}, undefined, 0, async () => new Response(body, { status })) as (route: string) => Promise<unknown>)("POST /api/x").catch((e) => e)) as ApiError;
+    const refused = await failure(422);
+    expect([Object.keys(refused.fields()).length, Object.keys(refused.codes()).length]).toEqual([100, 100]);
+    expect((await failure(500)).body.length).toBe(2048);
+  });
+
+  // another service's, passed on by a handler: never kept or even read whole
+  test("a 422 past 1 MB is cut, and the rest is not read", async () => {
+    let sent = 0;
+    const endless = new ReadableStream({ pull: (to) => (++sent > 100 ? to.close() : to.enqueue(new Uint8Array(100_000).fill(120))) });
+    const client = makeApiClient("http://x", {}, undefined, 0, async () => new Response(endless, { status: 422 })) as (route: string) => Promise<unknown>;
+    const error = (await client("POST /api/x").catch((e) => e)) as ApiError;
+    expect([error.body.length, sent < 20]).toEqual([1 << 20, true]);
   });
 });

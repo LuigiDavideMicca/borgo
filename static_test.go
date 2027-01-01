@@ -144,7 +144,7 @@ func TestStaticRefusesWhatIsNotPublicContent(t *testing.T) {
 		t.Error("a POST was answered by a file")
 	}
 	if runtime.GOOS == "windows" {
-		for _, p := range []string{"/assets/style.css::$DATA", "/logo.png:x"} {
+		for _, p := range []string{"/assets/style.css::$DATA", "/logo.png:x", "/NUL", "/sub/NUL", "/CON"} {
 			if _, served := get(t, ix, p); served {
 				t.Errorf("windows alias %s was served", p)
 			}

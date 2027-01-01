@@ -2,9 +2,9 @@
 
 What borgo's version number promises, what counts as breaking it, and what happens when something has to change anyway.
 
-This is the policy borgo commits to from 1.0. The 0.x releases were already run by it in spirit: breaking changes were avoided, announced, and given a migration path. From 1.0 they are forbidden outside a major.
+This is the policy borgo commits to. It was written for 1.0 and rewritten for 2.0, the first major, because a rule of the first version could not be kept: it let a major remove only what two minors had already warned about, which left 2.0 able to remove one function. A major that cannot change anything is not a major. The rule now is the one under [what a major may do](#what-a-major-may-do): inside a major nothing stable breaks; a major breaks what it needs to, and pays for each break with a migration.
 
-The catalogue of what is covered — every symbol, with a stable, deprecated or internal marker (provisional, the fourth, marks nothing since 1.4) — is [the API reference](api-reference.md).
+The catalogue of what is covered — every symbol, with a stable, provisional, deprecated or internal marker (provisional marked nothing from 1.4 to 2.0, which ships its new packages with it) — is [the API reference](api-reference.md).
 
 ## One version number, four artifacts
 
@@ -12,24 +12,24 @@ borgo ships as four things that must agree:
 
 | Artifact | Where it lives | How it is versioned |
 | --- | --- | --- |
-| `github.com/LuigiDavideMicca/borgo` | the repository root | resolves the `vX.Y.Z` git tag |
+| `github.com/LuigiDavideMicca/borgo/v2` | the repository root | resolves the `vX.Y.Z` git tag |
 | `borgo-framework` | `packages/borgo` | npm, same `X.Y.Z` |
 | `create-borgo` | `packages/create-borgo` | npm, same `X.Y.Z` |
 | the `borgo` CLI | `bin` of `borgo-framework` | same package, so the same version |
 
 They move together. release-please maintains one release PR from conventional commits, which writes the one version into both `package.json` files and `borgo.Version`; merging it tags `vX.Y.Z`, and both npm packages are published by hand from that tag; the Go module resolves the same tag because it lives at the repository root. There is no combination of "Go module 1.4 with `borgo-framework` 1.2" that we test or support.
 
+**The Go path carries the major.** Go asks it of every module from its second major on: 1.x is `github.com/LuigiDavideMicca/borgo`, 2.x is `github.com/LuigiDavideMicca/borgo/v2`, and the two are different modules to it. So `go get -u` never moves an app across a major, and `@latest` of the path without `/v2` stays at the last 1.x. The modules of their own in the same repository end in it too, after their name: `github.com/LuigiDavideMicca/borgo/imagecodec/v2`, `…/borgo/saml/v2` and `…/borgo/ldap/v2`, tagged `imagecodec/vX.Y.Z`, `saml/vX.Y.Z` and `ldap/vX.Y.Z` beside borgo's own tag.
+
 The practical consequence: **a breaking change to any one of the four is a major bump for all four.** A Go-only rename does not get to be cheap because the npm packages were untouched.
 
 ## Semantic versioning, as applied here
 
-Once 1.0 ships:
+- **Major (`3.0.0`)** — any breaking change to any covered surface, as defined below.
+- **Minor (`2.4.0`)** — new APIs, new conventions, new CLI commands and flags, new environment variables, new deprecation warnings. Anything additive.
+- **Patch (`2.4.1`)** — bug fixes, performance work, documentation, and behaviour changes that bring the implementation into line with documented intent.
 
-- **Major (`2.0.0`)** — any breaking change to any covered surface, as defined below.
-- **Minor (`1.4.0`)** — new APIs, new conventions, new CLI commands and flags, new environment variables, new deprecation warnings. Anything additive.
-- **Patch (`1.4.1`)** — bug fixes, performance work, documentation, and behaviour changes that bring the implementation into line with documented intent.
-
-The commit types map onto that directly: `feat:` produces a minor, `fix:` and `perf:` produce a patch, and a `!` or a `BREAKING CHANGE:` trailer produces a major. During 0.x, `bump-minor-pre-major` is set, so a breaking change lands as a minor — which is exactly why 0.x is not the stability promise.
+The commit types map onto that directly: `feat:` produces a minor, `fix:` and `perf:` produce a patch, and a `!` or a `BREAKING CHANGE:` trailer produces a major. During 0.x, `bump-minor-pre-major` was set, so a breaking change landed as a minor — which is exactly why 0.x was not the stability promise.
 
 ## What counts as a breaking change
 
@@ -44,7 +44,7 @@ Breaking:
 - Changing the meaning of a return value — for example, making `GetSession` report `true` for an expired session.
 - Changing an HTTP status a documented handler produces: `LoginHandler` answering 400 instead of 401, `RegisterHandler` answering 200 instead of 201, `Authed` answering 403 instead of 401.
 - Changing a wire format both halves rely on: the session cookie envelope, the password hash string format, the SSE frame shape, the relay's websocket frames.
-- Tightening a default such that previously working apps stop working — dropping `Bind`'s cap from 1 MB, say, or making an *absent* `SESSION_SECRET` fatal at boot. (A `SESSION_SECRET` that is set but shorter than 32 bytes is already fatal at boot, and was made so deliberately: a searchable key is not a weaker secret, it is no secret. Unset still only warns, because an app with no sessions is legitimate.)
+- Tightening a default such that previously working apps stop working — dropping `Bind`'s cap from 1 MB, say. (2.0 made one such change under [what a major may do](#what-a-major-may-do): an *absent* `SESSION_SECRET` is fatal at boot in production for an app that uses sessions. An app with no sessions still boots without one, because it is a legitimate app; a `SESSION_SECRET` that is set but shorter than 32 bytes was fatal at boot already, for every app: a searchable key is not a weaker secret, it is no secret.)
 
 Not breaking:
 
@@ -61,14 +61,23 @@ Breaking:
 - Changing the shape of `LoaderContext`, `ActionContext` or `PrerenderContext` in a way that invalidates existing loaders.
 - Narrowing an accepted type, or widening a returned one, such that a previously compiling app stops compiling. **A change that turns green `tsc` red is breaking, even if the runtime behaviour is identical.**
 - Removing an entry from `exports` in `package.json`.
-- Raising the minimum Bun or React version to a new major, or the Go module's `go` directive to a new Go minor. `engines.bun`, `peerDependencies` and the `go` directive are part of the contract.
+- Raising the minimum Bun or React version to a new major. `engines.bun`, `peerDependencies` and the `go` directive are part of the contract. The `go` directive is held to the rule under [floors](#floors), which is not the rule 1.x had.
 
 Not breaking:
 
 - Adding an export, an optional property, or a new overload that accepts strictly more — `subscribe` gaining an optional third argument (`{ onRefused }`) is the model: every existing call still compiles.
 - Changing anything reachable only through `borgo-framework/internal`, `/router`, `/runtime`, `/refresh-runtime` or `/package.json`, all of which are internal. `/internal` most of all: it exists because generated code has to import `registerCsrf`, `registerIslands` and `withCsrf` from somewhere, and its name is the whole disclaimer.
 - Making an inferred type *more* precise, where the extra precision only rejects code that was already wrong. (This one is a judgement call. If it turns real apps red, it is breaking regardless of who was right.)
-- Raising a floor inside the major: Bun within 1.x, React within 19, Go within its current minor. The new floor is a release the CI floor column runs, [upgrading](upgrading.md) names it with what to do, and `borgo doctor` names a machine that is short of it. 1.3 is the first minor to do this: Bun 1.5.0, React 19.3, Go 1.27.4.
+- Raising a floor as [floors](#floors) allows.
+
+### Floors
+
+A floor is the oldest Bun, React and Go an app may run borgo on. Raising one locks somebody out, so it is done for a reason that is written down, and never silently.
+
+- **Bun and React:** a minor may raise the floor inside their major (Bun within its major, React within 19). A new major of either is a major of borgo.
+- **Go:** a minor may raise the `go` directive to a newer Go minor **when the Go team no longer supports the one it names**. Go keeps two minors alive; under the 1.x rule, which forbade a new Go minor outside a major, a borgo major that lived longer than a year would have left every app on a Go without security fixes. A minor does not raise it earlier than that, and a patch never does.
+- In every case the new floor is a release the CI floor column runs, [upgrading](upgrading.md) names it with what to do, and `borgo doctor` names a machine that is short of it.
+- **Security is the one reason a patch may raise a floor:** when the release an app is allowed to run has a published advisory in something borgo uses, and a fixed release exists, the floor moves to the fixed one.
 
 ### The CLI
 
@@ -94,6 +103,7 @@ Breaking:
 - Changing the exported names or types of `.borgo/routes.gen.tsx`, `.borgo/client-routes.gen.ts`, `.borgo/api-types.d.ts` or, since 1.4, `.borgo/page-routes.d.ts` — `routes`, `notFound`, `serverError`, the `ApiRoutes`, `WsEvents` and `PageRoutes` augmentations, and how a page's address is spelled as a key of `PageRoutes`.
 - Changing how a Go type maps to a TypeScript type, where the new mapping fails to compile against existing app code.
 - Since 1.5.0, removing a field of `.borgo/api-routes.json`, or changing what one means, without raising its `version`. Adding a field is not breaking; neither is a fact the analysis learns to see that it left out before.
+- Since 2.0, removing a key of what `borgo routes --json`, `borgo doctor --json`, `borgo build --json` or `borgo upgrade --json` print, or changing what one means, without raising the `version` the report carries. Adding a key is not breaking, and neither is a check `borgo doctor` gains. `borgo audit` and `borgo openapi diff`, new in 2.0, are provisional: their reports carry a `version` too, and their flags, ids and rules may still change in a minor, with a note in upgrading.
 - Changing the generated file *paths*, which apps commit, `.gitignore` and diff in CI.
 
 Not breaking:
@@ -125,24 +135,47 @@ New in 1.4: [client entries](client-entries.md) - the `client/` folder and which
 Deliberately outside the guarantee, in any release:
 
 - **Internal exports.** Everything marked internal in [the reference](api-reference.md), including all of `borgo-framework/internal`, `/router`, `/runtime` and `/refresh-runtime`, and every unexported Go symbol. These move without notice — `registerCsrf` and `registerIslands` already did once, from the root entry to `/internal` in 0.21.
+- **[Intarsio](intarsio.md), turned on by `--intarsio` or `"borgo"` in `package.json`.** New in 2.0 and opt-in. Stable: the flag, the keys `engine` and `navigation` with their values, that `borgo start` follows its build, and that an app which does not ask gets the bytes `react-dom/server` writes. Not stable: the file `.borgo/engine.json`, when `borgo dev` draws a page a second time, and what it says of it.
+- **The inside of the page renderer.** New in 2.0 and opt-in, what renders the pages under `--intarsio` or `BORGO_SSR=borgo`: the files under `borgo-framework/src/ssr-string` (`engine.js`, `transform.js`, `static-runtime.js`, `index.ts`, `switches.ts`, `pinned.js`), the names `__ssrS`, `__ssrT` and `__ssrM` the transform writes into a server module, the file `.borgo/ssr-segments.json`, the three variables `BORGO_SSR`, `BORGO_SSR_STATIC` and `BORGO_SSR_STATS` and the shape of the stats file, which pages it hands back to `react-dom/server`, and the set of React versions it is pinned to. What is covered is the result: with or without it, a document is the bytes `react-dom/server` writes for that page, except the order and the cut of the late chunks of a streamed page.
+- **Server pages (`BORGO_ENGINE=2`) and `borgo-framework/cache`.** New in 2.0 and behind a switch. Stable: that `cache(fn)` returns a function with `fn`'s signature that may answer a repeated call of one request from memory, and that an app which never sets the variable is unaffected. Not stable yet: the variable's name and values, the `data-borgo-iid` attribute, the file `.borgo/island-scope`, and which pages the mode covers.
+- **Navigation between server pages (`BORGO_NAVIGATION=1`).** New in 2.0, behind a switch beside `BORGO_ENGINE=2`. Stable: that an app which never sets the variable is unaffected, and that a navigation shows the page of its address, by data or as a document. Not stable, and not meant to be: the answer to `?__borgo=nav`, its headers, the names of its files in `/assets/`, `.borgo/navigation.json`, `window.__BORGO_NAV__`. Not stable yet: which navigations are by data, and the reasons `borgo_navigation_documents_total` counts.
+- **`borgo-framework/keep`.** New in 2.0, behind `BORGO_ENGINE=2`. Stable: that a component reading what it does not declare is never kept, and that an app which does not import it is unaffected. And that nothing of a kept page behind a guard is sent before the guard has answered. Not stable yet: the names, the options, what a kept component and a [live part](kept-components.md) may hold, and how the two processes speak of them.
+- **[React Compiler](react-compiler.md).** New in 2.0, provisional. Stable: that an app without `react-compiler.json` is unaffected, that the server never runs compiled code, and that a function the compiler does not take stays as it is written. Not stable yet: the shape of `react-compiler.json`, the package that compiles and the version borgo takes, the code that comes out, and what `borgo compiler` proposes and prints.
+- **[Islands of another framework](adapter-islands.md).** New in 2.0, provisional. Stable: that an app without `adapters` in `client.config.ts` is unaffected, that a page draws one with `<Island>`, and that its props are data. Not stable yet: the shape of an adapter (`borgo-framework/adapters`), the options of the three borgo has, the files `.borgo/adapters/`, `.borgo/adapters.gen.ts`, `.borgo/adapter-islands.*` and `.borgo/island-props/`, the attributes `data-borgo-iid`, `data-borgo-key`, `data-borgo-at`, `data-borgo-islands` and `data-borgo-loader`, and `self.__borgoIslands`.
+- **`"use client"` boundaries in server pages.** New in 2.0, behind `BORGO_ENGINE=2`. Stable: that an app which never sets the variable is unaffected, and what may be passed to a client component. Stable too: `<OnlyIfDrawn>`, and that a provider in a client component reaches the client components among its server children. Not stable yet: the markers in the document (`<!--~b1.token-->`, `<!--~s0.token-->`) and their token, `self.__b`, the files `.borgo/boundaries.gen.ts`, `.borgo/boundaries.json` and `.borgo/b-*.tsx`, the names of the entries in `/assets/`, `borgo-framework/boundary`, the keys `undrawn` and `handedBack` of `BORGO_SSR_STATS`, and whether a boundary is hydrated or rendered anew when `react-dom/server` rendered the page.
 - **Exact generated formatting.** Whitespace, ordering, comments and the file header in generated files.
 - **Log lines.** Wording, colour, ordering and the presence of any particular startup, build or warning message. Do not parse them; `/healthz` and `/metrics` exist for machines.
 - **Console output shape.** The startup route table, the build asset table, `borgo doctor`'s report layout. The exit codes are covered; the text is not.
-- **Error message text.** Sentinel errors (`ErrUserExists`, `ErrNoSessionSecret`) are covered because they are compared with `errors.Is`; the strings inside them are not.
+- **Error message text.** The words of a message may get clearer in any release. Two things inside a message are covered, because they are what a program compares: sentinel errors (`ErrUserExists`, `ErrNoSessionSecret`), compared with `errors.Is`, and, since 2.0, [error codes](errors.md) - a `BORGO_E####` keeps its meaning for the whole major, is not reused, and is in the `--json` reports as `code`. A failure that has no code yet may gain one in a minor.
 - **Timing and internal tuning.** Pool sizes, buffer thresholds, the hash-slot count, backoff schedules, prefetch delays and cache TTLs in the client runtime. Documented defaults for *user-visible* behaviour — `Bind`'s 1 MB, the 7-day session, the timeouts with environment variables — are covered.
 - **Dependencies' own APIs.** React, Bun and Go's standard library are yours to track; borgo pins ranges but does not re-promise their surfaces.
 - **The example app, the templates' application code, and anything under `examples/`.** Templates are a starting point, not a library.
-- **Provisional APIs**, by definition, when there are any: a minor may change one with a migration note. There is none since 1.4, which made every one stable.
+- **Provisional APIs**, by definition: a minor may change one with a migration note. 1.4 made every one of its time stable; 2.0 ships new packages marked so, and [the package surface](packages.md#stability) itself (`packages.ts`, `definePackage`, `borgo.Under` and the `Mounter`) - [`mail`](mail.md), [`account`](account.md), [`totp`](totp.md), [`passkey`](passkey.md), and what it added to [`jobs`](jobs.md) and to [`migrate`](migrate.md#checking-before-a-deploy) (`check`, the gate, `backup`) - until they have been used for real. The table `jobs` works on is not provisional: its shape changes only in a major, whatever reads it.
 
 Stable since 1.4, from their first release or promoted to it: package [`jobs`](jobs.md), new in 1.3 and provisional then, with its new `Backend` and `Visibility`; [scheduled jobs](cron.md) - `borgo.Cron`, package `cron` and the series it writes on `/metrics`; and package [`migrate`](migrate.md) with `borgo migrate`. The shapes of their tables are covered too: `jobs.Schema`, `jobs.SchemaSQLite`, `cron.SchemaPostgres` and `cron.SchemaSQLite` change only in a major, and `migrate`'s `schema_migrations` - its columns, and the tables of older runners it reads - with them. What they write to the log is not covered, like every log line; the error values they compare with `errors.Is` are. `limitpg`'s `borgo_limits` table is held to the same rule.
 
+## What a major may do
+
+A major breaks what it needs to. It may remove or rename a stable API, change what a convention means, tighten a default, change route derivation, a directive, a generated name, a wire format or a reserved name, and raise any floor. It does not need the thing to have been deprecated first: waiting two minors to announce a removal that the next release is built around helps nobody.
+
+What a major owes in exchange, for **every** break, with no exception:
+
+1. **A line in [upgrading](upgrading.md)**, under the major's heading: what changed, why, and the exact edit that moves an app across. The list is complete: a break that is not on it is a bug, and is fixed as one.
+2. **A failure that names the fix.** An app that still uses the old form fails at `borgo build`, at boot or in `tsc` with a message that says what to write instead. A break never shows up as different behaviour in production with nothing said. Where a silent change of meaning cannot be turned into an error, `borgo doctor` reports each place it applies.
+3. **[`borgo upgrade`](dev-experience.md#borgo-upgrade)** makes the edit itself wherever it is mechanical, and lists what it left for a person, by file and line.
+4. **The previous major gets the warning where it can.** If the last minor of the old major can name the replacement without changing behaviour, it does. This is a courtesy, not a gate: a major is not held back for it.
+
+What a major does not do: break something for tidiness. Each break on the list carries its reason, and "the old name was ugly" is not one.
+
+Data at rest is held to a stricter rule than code: a session cookie, a password hash, a row of `jobs`, `cron`, `schema_migrations` or `borgo_limits` written by the last release of the old major is read by the new one, or is migrated by a step the upgrade guide names. An upgrade does not sign every visitor out or lose a queue unless the guide says so in its first lines.
+
 ## Deprecation policy
 
-Nothing stable disappears without warning. The sequence:
+Inside a major, nothing stable disappears. The sequence there:
 
 1. **Deprecated.** The API is documented as deprecated, with a named replacement and a concrete migration, in the release notes and in [the reference](api-reference.md). It keeps working exactly as before.
-2. **Warned, in a minor.** The next minor emits a warning that names the replacement — a `//` `Deprecated:` doc comment on the Go side (which `go vet` and every editor surface) and a one-time runtime log line where a comment is not enough; a `@deprecated` JSDoc tag on the TypeScript side, which turns the symbol strikethrough in an editor and is reported by `tsc` under `--noUnusedLocals`-style linting. Behaviour is unchanged.
-3. **Removed, only in a major**, and only after **at least two minor releases** have carried the warning. If 1.4 deprecates something, the earliest removal is 2.0, and 2.0 must be preceded by 1.5 and 1.6 shipping the warning.
+2. **Warned.** The release that deprecates it, or the next minor, emits a warning that names the replacement — a `//` `Deprecated:` doc comment on the Go side (which `go vet` and every editor surface) and a one-time runtime log line where a comment is not enough; a `@deprecated` JSDoc tag on the TypeScript side, which turns the symbol strikethrough in an editor. Behaviour is unchanged.
+3. **Removed in a major**, under [what a major may do](#what-a-major-may-do).
 
 The warning must always name the replacement and must be actionable without reading the source. A deprecation with no replacement is not a deprecation; it is a removal, and it waits for the major.
 
@@ -152,20 +185,21 @@ Security fixes are the one exception, and a narrow one: if an API cannot be made
 
 What the sections above add up to, said once:
 
-- **A 1.x release keeps the documented API of the one before it.** What [the reference](api-reference.md) marks stable does not break before 2.0, so the upgrade from any 1.x to a later 1.x is the upgrade this page describes: additions, and deprecation warnings.
-- **Fixes land on the latest minor.** A bug fix or a security fix is a patch release of the current 1.x. Earlier minors are not patched separately, and do not need to be: moving to the latest minor is the non-breaking upgrade the first point promises, and [upgrading](upgrading.md) lists what each one can change.
+- **A release keeps the documented API of the one before it in the same major.** What [the reference](api-reference.md) marks stable does not break before the next major, so the upgrade from any 2.x to a later 2.x is the upgrade this page describes: additions, and deprecation warnings.
+- **Fixes land on the latest minor of the current major.** A bug fix or a security fix is a patch release of it. Earlier minors are not patched separately, and do not need to be: moving to the latest minor is the non-breaking upgrade the first point promises, and [upgrading](upgrading.md) lists what each one can change.
+- **The previous major is not patched once the new one is out**, except for a security fix during the time the upgrade guide gives for moving, which it states in its first lines. The way forward from 1.x is 2.0, by [its guide](upgrading.md).
 - **The four artifacts are supported at one version**, as [above](#one-version-number-four-artifacts): a mix of versions is not a configuration that fixes are made for.
-- **Versions before 0.30 are not supported**; an app on one reaches a supported version through [0.30's guide](migration-0.30.md).
+- **Versions before 1.0 are not supported.**
 
 This page makes no promise measured in time — no support window, no release schedule. The promises are about what a version number means.
 
 ## When borgo will not add what you need
 
-[VISION.md](../VISION.md) lists what is permanently out of scope — an ORM, a job broker, email, a scheduler of its own, a Redis abstraction, GraphQL, cloud SDKs, a CMS, a plugin system, magic configuration. That list is not going to shrink, so the question worth answering here is what you do instead.
+[VISION.md](../VISION.md) lists what is permanently out of scope — an ORM, a job broker, email in the core, a scheduler of its own, a Redis abstraction, GraphQL, cloud SDKs, a CMS, a plugin system that changes the app, magic configuration. That list is not going to shrink - what 2.0 added beside it is [packages](packages.md), a provisional contract by which code written elsewhere adds to an app and never changes it - so the question worth answering here is what you do instead.
 
 **Reach for the platform underneath.** borgo is deliberately thin over things that already exist. The Go side is `net/http` — any middleware, any client library, any `database/sql` driver works unchanged, and `borgo.Handle` takes an ordinary `http.HandlerFunc`, so wrapping it is composition, not a plugin. The render service is Bun and React; a loader is an async function that can call anything.
 
-**Put it beside borgo, not inside it.** A broker is a separate process; borgo's [queue](jobs.md) is a table. A scheduler of its own is a `time.Ticker` in `main.go`, or cron; borgo's [`borgo.Cron`](cron.md) is a function on a schedule. Email is one library call in a handler. None of these need to know borgo exists, which is precisely why borgo does not need to know they do.
+**Put it beside borgo, not inside it.** A broker is a separate process; borgo's [queue](jobs.md) is a table. A scheduler of its own is a `time.Ticker` in `main.go`, or cron; borgo's [`borgo.Cron`](cron.md) is a function on a schedule. Email is [a package beside the core](mail.md), or one library call in a handler. None of these need to know borgo exists, which is precisely why borgo does not need to know they do.
 
 **Own the seam yourself if it is on the seam.** If what you need genuinely spans Bun and Go — a new kind of typed bridge, a different session encoding — that is the one category where an external library cannot help, and it is worth an issue. It may be in scope. Bring the use case and the cost, in the terms [VISION.md](../VISION.md) sets out: does it move work out of the request path, materially remove a class of mistakes, or live somewhere no library can reach?
 

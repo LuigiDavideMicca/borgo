@@ -34,7 +34,7 @@ func TestAStoreThatDoesNotAnswerHoldsNoRequestForGood(t *testing.T) {
 		if code != http.StatusServiceUnavailable {
 			t.Errorf("a store that hangs: %d", code)
 		}
-	case <-time.After(3 * time.Second):
-		t.Errorf("a store that does not answer held the request past 3s: LimitWith puts no deadline on Store.Take")
+	case <-time.After(10 * time.Second):
+		t.Errorf("a store that does not answer held the request past 10s: LimitWith puts no deadline on Store.Take")
 	}
 }

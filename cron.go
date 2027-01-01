@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
 )
 
 // the jobs borgo.Cron registered, started by every Serve and ServeContext
@@ -16,6 +16,9 @@ var crons struct {
 	mu      sync.Mutex
 	jobs    []*cron.Job
 	serving bool
+	// serving was set by the boot's check, before the jobs were judged, and
+	// no run has started them yet: the check's to undo (owners.go)
+	byBoot bool
 }
 
 // Cron runs run on spec, under name, in the process that runs Serve or
@@ -51,6 +54,7 @@ func Cron(spec, name string, run func(ctx context.Context) error) *cron.Job {
 		}
 	}
 	crons.jobs = append(crons.jobs, j)
+	recordOwner("scheduled job", name, "")
 	return j
 }
 
@@ -58,7 +62,7 @@ func Cron(spec, name string, run func(ctx context.Context) error) *cron.Job {
 // stops with the requests in flight, through internal/stopping
 func startCrons() error {
 	crons.mu.Lock()
-	crons.serving = true
+	crons.serving, crons.byBoot = true, false
 	jobs := make([]cron.Job, 0, len(crons.jobs))
 	for _, j := range crons.jobs {
 		jobs = append(jobs, *j)
@@ -94,6 +98,6 @@ func startCrons() error {
 // of ServeContext in one process
 func servingEnded() {
 	crons.mu.Lock()
-	crons.serving = false
+	crons.serving, crons.byBoot = false, false
 	crons.mu.Unlock()
 }

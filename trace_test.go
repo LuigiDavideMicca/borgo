@@ -113,7 +113,7 @@ func TestATraceRunsFromTheFrontThroughTheRenderServiceToTheApi(t *testing.T) {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/posts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(5 * time.Millisecond)
-		WriteJSON(w, 200, map[string]string{"trace": TraceID(r)})
+		writeJSON(w, 200, map[string]string{"trace": TraceID(r)})
 	})
 	internal := httptest.NewServer(internalHandler(testInternalKey, nil, Middleware(api), nil))
 	defer internal.Close()

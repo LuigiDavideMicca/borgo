@@ -255,6 +255,8 @@ func TestHubDropsUnpublishableEvents(t *testing.T) {
 				break
 			}
 		}
+		// the frames are what is asked; a stream cut after them is not an error here
+		_ = scanner.Err()
 		frames <- lines
 	}()
 	select {
@@ -771,6 +773,8 @@ func TestZeroValueHubPublishAfterAServedRequest(t *testing.T) {
 				break
 			}
 		}
+		// the frames are what is asked; a stream cut after them is not an error here
+		_ = scanner.Err()
 		frames <- lines
 	}()
 	select {
@@ -1822,6 +1826,8 @@ func TestHubBroadcast(t *testing.T) {
 				break
 			}
 		}
+		// the frames are what is asked; a stream cut after them is not an error here
+		_ = scanner.Err()
 		frames <- lines
 	}()
 	select {

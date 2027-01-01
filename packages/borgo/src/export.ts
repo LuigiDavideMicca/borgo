@@ -3,6 +3,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
+import { askedInExport, LeftOut } from "./api-context";
+import { TENANTS_FILE } from "./tenants-server";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
@@ -20,9 +22,13 @@ import { LANGUAGE_HEADER, type I18n } from "./i18n";
 import type { Robots } from "./robots";
 import type { Llms } from "./llms";
 import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
-import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
+import { canonicalPath, matchRoute, routeGuards, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
-import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
+import { fileKeys } from "./island-server";
+import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, STRICT_RENDER_HEADER, withoutRenderEnv } from "./util";
+import { RENDER_ERRORED_HEADER } from "./isr";
+import { PRIVATE_RENDER_HEADER } from "./permission-scope";
+import { dropDevSwitch } from "./production-env";
 import { goBuildEnv, sweepAbandoned } from "./go-build";
 
 type ExportModule = Route["module"];
@@ -41,7 +47,7 @@ export type ExportPlan = {
 // Under localePrefix "never" it is also given i18n.ts's languages: no front
 // decides one there, and a handler a loader calls reads borgo.Language - the
 // language the run writes, which the render service states to it
-export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort: number, i18n: I18n | null = null): Record<string, string | undefined> {
+export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort: number, i18n: I18n | null = null, render?: { url: string; key: string }): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {
     ...withoutRenderEnv(env),
     API_PORT: String(apiPort),
@@ -53,6 +59,9 @@ export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort:
   };
   // the shell's own is never passed on: only this export says the rules
   delete out.BORGO_EXPORT_I18N;
+  delete out.BORGO_EXPORT_RENDER;
+  // in an app with routes of api/*.ts: where the export's own render service runs them
+  if (render) Object.assign(out, { BORGO_EXPORT_RENDER: render.url, BORGO_INTERNAL_KEY: render.key });
   if (i18n?.localePrefix === "never") {
     out.BORGO_EXPORT_I18N = JSON.stringify({ i18n: { languages: i18n.languages, defaultLanguage: i18n.defaultLanguage } });
   }
@@ -67,6 +76,18 @@ export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort:
 // can say which pages it leaves alone
 export const GO_GUARD_UNREAD =
   "api/middleware.go's Matcher is not a list of string literals - borgo export cannot tell which pages it guards";
+
+// what the render service said of a document it completed as a failure - a
+// slot whose loader failed - or of one that is its visitor's alone, or null
+export function erroredRender(headers: Headers): string | null {
+  // can(), denied() and requires() answer no here: the file would hold what
+  // somebody who may nothing sees, for everybody
+  if (headers.has(PRIVATE_RENDER_HEADER)) {
+    return "it asks for a permission, or a route of the api it calls does: a static host would serve one answer to every visitor - serve it with borgo start";
+  }
+  const said = headers.get(RENDER_ERRORED_HEADER);
+  return said ? `rendered with a failure (${said}): a page is not exported as it failed` : null;
+}
 
 export function goGuard(text: string | null): ((path: string) => boolean) | null {
   if (text === null) return null;
@@ -135,6 +156,9 @@ export const GO_GUARDED_404 =
 // a _404 page exports as 404.html even when no regular page is exportable
 // guarded: what puts a page of the pattern behind middleware.ts, if anything;
 // guarded404: what puts a path no page answers behind it
+export const GUARD_EXPORT_REASON =
+  "has a `guard` export, its own or a layout's above it - a static host would serve the file without running it";
+
 export function planExport(
   routes: Route[],
   notFound: Route | null = null,
@@ -152,6 +176,11 @@ export function planExport(
       plan.skipped.push({ pattern: route.pattern, reason: guardedPageReason(guard) });
       continue;
     }
+    // (2.0) nor a guard export: the page's, or a layout's above it
+    if (routeGuards(route).length) {
+      plan.skipped.push({ pattern: route.pattern, reason: GUARD_EXPORT_REASON });
+      continue;
+    }
     // a page that asked to be re-rendered on a clock or on invalidation is
     // asking for a server; a frozen copy would honour neither
     if ((module as { revalidate?: unknown }).revalidate !== undefined) {
@@ -161,6 +190,8 @@ export function planExport(
     // a layout's loader is data in the page's document as much as the
     // page's own: frozen only when the page says it may be
     const framed = route.layouts.some((layout) => layout.loader);
+    // (2.0) and so is a slot's
+    const slotted = (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
     if (module.loader && module.prerender !== true) {
       plan.skipped.push({ pattern: route.pattern, reason: "has a loader without `export const prerender = true`" });
       continue;
@@ -172,18 +203,27 @@ export function planExport(
       });
       continue;
     }
+    if (slotted && module.prerender !== true) {
+      plan.skipped.push({ pattern: route.pattern, reason: "is shown with a slot with a loader, without `export const prerender = true` in the page" });
+      continue;
+    }
     if (dynamic && typeof module.prerenderPaths !== "function") {
       plan.skipped.push({ pattern: route.pattern, reason: "dynamic params without `export const prerenderPaths`" });
       continue;
     }
-    if (module.loader || framed || module.prerenderPaths) plan.needApi = true;
+    if (module.loader || framed || slotted || module.prerenderPaths) plan.needApi = true;
     plan.plans.push({ route, dynamic });
   }
   const notFoundModule = notFound?.module as ExportModule | undefined;
   if (notFoundModule && guarded404) {
     plan.skipped.push({ pattern: "404", reason: guarded404Reason(guarded404) });
+  } else if (notFoundModule && routeGuards(notFound!).length) {
+    plan.skipped.push({ pattern: "404", reason: GUARD_EXPORT_REASON });
   } else if (notFoundModule) {
-    const loads = Boolean(notFoundModule.loader) || notFound!.layouts.some((layout) => layout.loader);
+    const loads =
+      Boolean(notFoundModule.loader) ||
+      notFound!.layouts.some((layout) => layout.loader) ||
+      (notFound!.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
     plan.export404 = !loads || notFoundModule.prerender === true;
     if (!plan.export404) {
       plan.skipped.push({
@@ -316,6 +356,13 @@ const RESIDUE: Array<Residue & { test: RegExp }> = [
     ],
   },
 ];
+
+// Whether a document that was written names no script of the build: what `borgo export` calls "zero js" on a
+// hydrate = false page. An island anywhere in the page ships the islands' entry, from this origin or from
+// BORGO_ASSET_ORIGIN; an entry of client/ is javascript too; and so is the page's own entry when its server
+// components draw "use client" boundaries (BORGO_ENGINE=2), which the document names after their props (self.__b)
+export const shipsNoScript = (html: string): boolean =>
+  !/<script\b[^>]*(?:src="(?:https?:\/\/[^"/]+)?\/assets\/islands-(?:client|adapters)|data-borgo-entry=)/.test(html) && !/<script\b[^>]*>self\.__b=/.test(html);
 
 export function requestResidue(html: string): Residue[] {
   return RESIDUE.filter((r) => r.test.test(html)).map(({ what, why }) => ({ what, why }));
@@ -530,9 +577,18 @@ export function inOrder<T, R>(items: readonly T[], ahead: number, work: (item: T
   };
 }
 
+// written by borgogen, in an app with //borgo:tenant and in no other
+export const tenantsRefusal = (file = TENANTS_FILE): string | null =>
+  existsSync(file)
+    ? "the app has tenants (//borgo:tenant): whose page an address is depends on the host it is asked under, and a folder of files answers every host alike - serve it with borgo start"
+    : null;
+
 export async function exportSite(options: { language?: string } = {}): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
+  // borgo dev's switch does not reach the server the export is read from
+  const devSet = dropDevSwitch(process.env, "export");
+  if (devSet) console.error(`  ${c.yellow("!")} ${devSet}`);
   // before anything is built: a refusal costs nothing
   let languageRefusal: string | null;
   try {
@@ -547,6 +603,11 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   }
 
   if (!(await runBorgogen())) return 1;
+  const tenantRefusal = tenantsRefusal();
+  if (tenantRefusal) {
+    console.log(`  ${c.red(g.err)} ${tenantRefusal}\n`);
+    return 1;
+  }
   const hadCsp = process.env.BORGO_CSP !== undefined;
   markStaticExport();
   try {
@@ -649,12 +710,14 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   // the render service believes it from whoever holds the key, as from the front
   const renderHeaders: Record<string, string> = {
     [INTERNAL_KEY_HEADER]: topology.key,
+    // a render that completed as a failure is said, and is no page to write
+    [STRICT_RENDER_HEADER]: "1",
     ...(options.language !== undefined ? { [LANGUAGE_HEADER]: options.language } : {}),
   };
   // and nothing that carries it follows a redirect: the key stays on loopback
   // (found by the verifier of hunt 3's fixes)
 
-  let apiProc: import("bun").Subprocess | null = null;
+  let apiProc = null as import("bun").Subprocess | null;
   // named before the build: a build that dies partway still leaves the file
   let apiBin: string | null = null;
 
@@ -666,19 +729,22 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   const stageDir = `dist/.site-staged-${process.pid}`;
   sweepAbandoned("dist", (name) => /^\.site-staged-(\d+)$/.exec(name)?.[1]);
   try {
-    if (needApi) {
+    // (begun where it is needed: by a loader, or by the first component that asks with useApi())
+    let begun: Promise<boolean> | null = null;
+    const startApi = () => (begun ??= bootApi());
+    const bootApi = async (): Promise<boolean> => {
       // dist/ may be running under borgo start, and windows locks executing binaries
       apiBin = `.borgo/export-${goBinName()}`;
-      const goBuild = Bun.spawn(["go", "build", "-o", apiBin, "."], { env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
+      const goBuild = Bun.spawn(["go", "build", "-o", apiBin, "."], { windowsHide: true, env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
       if ((await goBuild.exited) !== 0) {
         console.error(`  ${c.red(g.err)} go build failed`);
-        return 1;
+        return false;
       }
       // a mutated process.env does not reliably reach children
-      apiProc = Bun.spawn([apiBin], {
+      apiProc = Bun.spawn([apiBin], { windowsHide: true,
         stdout: "ignore",
         stderr: "inherit",
-        env: exportApiEnv(process.env, apiPort, frontPort, i18n ?? null),
+        env: exportApiEnv(process.env, apiPort, frontPort, i18n ?? null, existsSync(".borgo/ts-routes.json") ? { url: renderBase, key: topology.key } : undefined),
       });
       const probe = `http://127.0.0.1:${apiPort}/`;
       const deadline = Date.now() + 30_000;
@@ -691,19 +757,20 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       for (;;) {
         if (exited !== null) {
           console.error(`  ${c.red(g.err)} the api exited at boot (${exited}) - its own error is above`);
-          return 1;
+          return false;
         }
         try {
           await fetch(probe, { signal: AbortSignal.timeout(1_000) });
-          break;
+          return true;
         } catch {}
         if (Date.now() > deadline) {
           console.error(`  ${c.red(g.err)} api never answered on :${apiPort}`);
-          return 1;
+          return false;
         }
         await Bun.sleep(100);
       }
-    }
+    };
+    if (needApi && !(await startApi())) return 1;
 
     // the api's internal listener is bound to the v4 loopback address
     const apiUrl = `http://127.0.0.1:${apiPort}/api`;
@@ -740,6 +807,24 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     // the real front server renders: an export is byte-identical to ssr
     const { serve } = await import("./server");
     await serve({ dev: false });
+    // what a component asks with useApi() is data in a file, as a loader's is: only where the page says it may be. No
+    // plan can know it, so a page that does not say so is found out as it is drawn, and left out
+    const prerendered = new Set(pages.filter(({ route }) => (route.module as ExportModule).prerender === true).map(({ path }) => decode(path)));
+    const probe404 = notFoundProbe(routes.map((r) => r.pattern));
+    if ((notFound?.module as ExportModule | undefined)?.prerender === true) prerendered.add(probe404);
+    const asks = new Set<string>();
+    const ASKS = "has a component that asks the api, without `export const prerender = true` in the page";
+    // (a kept component has thirty seconds to be drawn in, and may call nothing but the api: the build of it is no part of that)
+    const keeps = (globalThis as { [key: symbol]: { declared?: { size: number } } | undefined })[Symbol.for("borgo.keep")]?.declared?.size;
+    if (keeps && prerendered.size) await startApi();
+    askedInExport(async (at) => {
+      const path = decode(at);
+      if (!prerendered.has(path)) {
+        asks.add(path);
+        throw new LeftOut(`the page ${ASKS}`, at);
+      }
+      if (!(await startApi())) throw new Error("the api of the app did not start");
+    });
 
     rmSync(stageDir, { recursive: true, force: true });
     mkdirSync(stageDir, { recursive: true });
@@ -760,30 +845,39 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     const htmlOf = inOrder(pages, 8, async ({ path }) => {
       const res = await fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: "manual" });
       if (!res.ok) throw new Error(`responded ${res.status}`);
+      const errored = erroredRender(res.headers);
+      if (errored) throw new Error(errored);
       return await res.text();
     });
     for (const { path, route } of pages) {
       const target = join(stageDir, outputPath(path));
       try {
         const html = await htmlOf();
+        if (asks.has(decode(path))) throw new Error(ASKS);
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal(path, residue);
         mkdirSync(dirname(target), { recursive: true });
-        await Bun.write(target, html);
+        await Bun.write(target, fileKeys(html));
         written++;
         // what the render drew decides: an island anywhere in the page ships the
         // islands entry, from this origin or from BORGO_ASSET_ORIGIN, and an
         // entry of client/ is javascript too
-        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*(?:src="(?:https?:\/\/[^"/]+)?\/assets\/islands-client|data-borgo-entry=)/.test(html);
+        const zeroJs = route.module.hydrate === false && shipsNoScript(html);
         const rel = join(outDir, outputPath(path)).replaceAll("\\", "/");
         const note = zeroJs ? ` ${g.dot} zero js` : "";
         console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${rel}${note}`)}`);
       } catch (error) {
+        if (asks.has(decode(path))) {
+          skipped.push({ pattern: path, reason: ASKS });
+          continue;
+        }
         failures++;
         failed.push(path);
         console.log(`  ${c.red(g.err)} ${path.padEnd(16)} ${error instanceof Error ? error.message : error}`);
       }
     }
+    // (no card and no line of the sitemap for one that was left out)
+    for (let i = pages.length; i--; ) if (asks.has(decode(pages[i]!.path))) pages.splice(i, 1);
     // 404.html is what static hosts serve for unknown paths, by name
     let wrote404 = false;
     if (export404) {
@@ -798,18 +892,24 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
               : `responded ${res.status}`,
           );
         }
+        const errored = erroredRender(res.headers);
+        if (errored) throw new Error(errored);
         const html = await res.text();
+        if (asks.has(probe404)) throw new Error(ASKS);
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal("404", residue);
-        await Bun.write(join(stageDir, "404.html"), html);
+        await Bun.write(join(stageDir, "404.html"), fileKeys(html));
         wrote404 = true;
         console.log(
           `  ${c.sage(g.ok)} ${"404".padEnd(16)} ${c.dim(`${g.arrow} ${outDir}/404.html ${g.dot} wire it as your host's error page`)}`,
         );
       } catch (error) {
-        failures++;
-        failed.push("404");
-        console.log(`  ${c.red(g.err)} ${"404".padEnd(16)} ${error instanceof Error ? error.message : error}`);
+        if (asks.has(probe404)) skipped.push({ pattern: "404", reason: ASKS });
+        else {
+          failures++;
+          failed.push("404");
+          console.log(`  ${c.red(g.err)} ${"404".padEnd(16)} ${error instanceof Error ? error.message : error}`);
+        }
       }
     }
     // the card of every page written, at the address its og:image names

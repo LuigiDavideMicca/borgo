@@ -1,10 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { c, g } from "./colors";
 import { renderBunWarning } from "./doctor";
 import { readContentFolders } from "./content-run";
 import { isReused, parentGone, processStart, readParent, selfStart, watchParent, type StartToken } from "./parent-watch";
+import { SESSION_FILES } from "./dev-graph";
+import { isPackageSource, linkedPackages } from "./linked-packages";
 import {
   encodeChanged,
   frontTopology,
@@ -18,6 +21,9 @@ import {
   UNKNOWN_CHANGE,
 } from "./util";
 import { goBuildEnv } from "./go-build";
+import { INTARSIO_FLAG } from "./ssr-string/switches";
+import { writeRoutes } from "./ts-routes";
+import { BUNDLE_MS_HEADER, DEV_TIMED_ENV, createStepTimer, timingLine } from "./dev-timings";
 
 const serverEntry = fileURLToPath(new URL("serve-entry.ts", import.meta.url));
 
@@ -140,6 +146,18 @@ export function createContentDedup(
       }
       return false;
     },
+    // what the event read is not always what the save wrote: a file is emptied
+    // and then written, and linux may tell of both in one event, read in
+    // between. Two saves read empty were "unchanged", and the second one was
+    // never on screen. So a rebuild about to begin reads its files again, and
+    // it is that text the next event is compared with
+    taken(file: string) {
+      try {
+        lastSeen.set(file, String(Bun.hash(read(file))));
+      } catch {
+        lastSeen.delete(file);
+      }
+    },
     forget() {
       lastSeen.clear();
     },
@@ -155,19 +173,27 @@ export const ignored = /(^|[\\/])(node_modules|\.git)([\\/]|$)|^(\.borgo|public|
 // requests in flight. .gitignore is already the list of "not source", so
 // honouring it costs the app nothing to declare.
 //
-// Deliberately literal: a plain name (`uploads`, `tmp`) and a bare extension
-// glob (`*.db`), nothing else. A watcher that half-understands gitignore's
+// Deliberately literal: a plain name (`uploads`, `tmp`), a bare extension
+// glob (`*.db`) and folders by how their name begins (`tmp-*/`), nothing else. A watcher that half-understands gitignore's
 // grammar would ignore a directory the developer is editing in, and silence
 // is the one failure this must not have.
 export function gitignoredMatcher(text: string): (file: string) => boolean {
   const roots = new Set<string>();
   const extensions = new Set<string>();
+  let begins: string[] = [];
+  const taken: string[] = [];
   for (const raw of text.split("\n")) {
     const line = raw.trim();
+    if (line.startsWith("!")) taken.push(line.slice(1).replace(/^\//, ""));
     if (!line || line.startsWith("#") || line.startsWith("!")) continue;
     const extension = /^\*(\.[A-Za-z0-9]+)$/.exec(line);
     if (extension) {
       extensions.add(extension[1].toLowerCase());
+      continue;
+    }
+    const folders = /^\/?([A-Za-z0-9._-]+)\*\/$/.exec(line);
+    if (folders) {
+      begins.push(folders[1]!);
       continue;
     }
     if (line.includes("*") || line.includes("?") || line.includes("[")) continue;
@@ -175,11 +201,15 @@ export function gitignoredMatcher(text: string): (file: string) => boolean {
     if (!name || name.includes("/")) continue;
     roots.add(name);
   }
-  if (!roots.size && !extensions.size) return () => false;
+  // (one of them is taken back, or may be: all of them stay watched)
+  begins = begins.filter((name) => !taken.some((one) => one.startsWith(name) || /^[^/]*[*?[]/.test(one)));
+  if (!roots.size && !extensions.size && !begins.length) return () => false;
   return (file: string) => {
     const path = file.replaceAll("\\", "/");
-    const first = path.split("/")[0];
+    const first = path.split("/")[0]!;
     if (first && roots.has(first)) return true;
+    // (what is in such a folder: a file of that name is not one)
+    if (first.length < path.length && begins.some((name) => first.startsWith(name))) return true;
     const dot = path.lastIndexOf(".");
     return dot > 0 && extensions.has(path.slice(dot).toLowerCase());
   };
@@ -213,7 +243,7 @@ export function watchIgnores(file: string, gitignored: (file: string) => boolean
 async function envFileValues(cwd: string, base: Record<string, string>): Promise<Record<string, string>> {
   const probe = async (flags: string[]) => {
     // after a marker: a preload of the app's bunfig.toml may print first
-    const proc = Bun.spawn([process.execPath, ...flags, "-e", "process.stdout.write('\\0' + JSON.stringify(process.env))"], {
+    const proc = Bun.spawn([process.execPath, ...flags, "-e", "process.stdout.write('\\0' + JSON.stringify(process.env))"], { windowsHide: true,
       cwd,
       env: base,
       stdout: "pipe",
@@ -324,6 +354,8 @@ export function watchedSide(file: string, contentDirs: readonly string[] = []): 
   // every file of client/ goes into its entries' bundle, a stylesheet too:
   // the css swap compiles style.scss alone
   if (/^client[\\/]/.test(file)) return "app";
+  // so does one beside the islands: an island of another framework imports its own
+  if (/^islands[\\/].+\.css$/.test(file)) return "app";
   if (/\.(scss|css)$/.test(file)) return "css";
   if (/\.(tsx?|html)$/.test(file)) return "app";
   // a component of vue, svelte or jsx, wherever it sits, is compiled into an
@@ -333,18 +365,23 @@ export function watchedSide(file: string, contentDirs: readonly string[] = []): 
   // fonts.ts's files are read by the build the render service runs at boot
   if (/\.(woff2?|ttf|otf)$/i.test(file)) return "app";
   // images/ is made into sizes by the build
-  if (/^images[\\/].+\.(jpe?g|png|webp|avif)$/i.test(file)) return "app";
+  if (/^images[\\/].+\.(jpe?g|png|webp|avif|gif)$/i.test(file)) return "app";
   // messages/<lang>.json are read by the render service at boot
   if (/^messages[\\/][^\\/]+\.json$/.test(file)) return "app";
+  // which components React Compiler is asked for, and where "@/..." leads
+  if (file === "react-compiler.json" || file === "tsconfig.json") return "app";
   return null;
 }
+
+const ofRoutes = (file: string) => /^api[\\/][^\\/]+(?<!\.d|\.test)\.ts$/.test(file);
 
 // every rebuild a changed file asks for: env.ts is the pages' environment
 // and the source of the go side's env package, so it rebuilds both
 export function rebuildSides(file: string, contentDirs: readonly string[] = []): ("api" | "css" | "app" | "env")[] {
   const side = watchedSide(file, contentDirs);
   if (!side) return [];
-  return file === "env.ts" ? [side, "api"] : [side];
+  // env.ts, and the routes of api/*.ts, which the front mounts
+  return file === "env.ts" || ofRoutes(file) ? [side, "api"] : [side];
 }
 
 // A folder renamed, moved away or sent to the recycle bin is one event, and it
@@ -397,6 +434,50 @@ export function createDirectoryIndex(root: string, sides: (file: string) => read
 // by an app that accumulated five of them). The port guard below catches the
 // same-port case; this catches the rest.
 export const DEV_LOCK = ".borgo/dev.lock";
+export const DEV_FILE = ".borgo/dev.json";
+export const DEV_FILE_VERSION = 1;
+
+// the running session, said in a file: its process, its ports, the address a
+// browser opens and the one its errors are read at. Returns what removes it -
+// only if the file is still this session's
+export function writeDevFile(
+  root: string,
+  session: { pid: number; port: number; apiPort: number; renderPort: number; secret?: string },
+  now = new Date(),
+): () => void {
+  const file = join(root, DEV_FILE);
+  const url = `http://localhost:${session.port}`;
+  mkdirSync(dirname(file), { recursive: true });
+  // the secret is what a tool that is not a browser reads the errors with
+  // (X-Borgo-Dev): the file is the user's alone where the system has such a
+  // thing - a new file, made closed, never one that was there and open
+  const forget = () => {
+    for (const name of SESSION_FILES) {
+      try {
+        unlinkSync(join(dirname(file), name));
+      } catch {}
+    }
+  };
+  forget();
+  try {
+    unlinkSync(file);
+  } catch {}
+  writeFileSync(
+    file,
+    `${JSON.stringify({ version: DEV_FILE_VERSION, ...session, url, errors: `${url}/__borgo/dev/errors.json`, startedAt: now.toISOString() }, null, 2)}\n`,
+    { mode: 0o600, flag: "wx" },
+  );
+  try {
+    chmodSync(file, 0o600);
+  } catch {}
+  return () => {
+    try {
+      if ((JSON.parse(readFileSync(file, "utf8")) as { pid?: number }).pid !== session.pid) return;
+      unlinkSync(file);
+      forget();
+    } catch {}
+  };
+}
 
 // a session writes its own start into the lock: a live pid that started
 // otherwise is the pid reused, not the session (isReused)
@@ -450,13 +531,20 @@ export function takeDevLock(path: string, contents: string, remove: (path: strin
 }
 
 export async function dev() {
+  // from the command to an app that answers: said once it does
+  const sessionStarted = performance.now();
+  const timer = createStepTimer();
+  // what the rebuild in hand came to: a line with its timings is for one that
+  // replaced something, and says nothing over a failure already told
+  let outcome: "done" | "unchanged" | "failed" = "done";
+  // "ready in" is said once, the first time the app answers: at the start,
+  // or after the save that fixed what refused it
+  let saidReady = false;
   // the launcher is a shell bun did not start, so bun's job object does not
   // reach this process: a force-killed terminal on windows delivers no signal
   // and this poll is the only thing that frees both ports. Windows never
-  // reparents, so there a reused pid could read a stranger as the launcher:
-  // left open on purpose - a pid came back after 740 spawns at the soonest
-  // against ~180 processes created in the 2 s poll gap, and a wrong identity
-  // check would kill a healthy session instead
+  // reparents, and gives a freed pid to anybody: the watch holds the launcher
+  // itself (parent-watch.ts), and goes by the pid where it cannot
   watchParent(process.ppid, () => process.exit(0));
 
   // the render service is spawned with this very bun, process.execPath: a
@@ -533,6 +621,12 @@ export async function dev() {
     } catch {}
   };
   process.on("exit", dropLock);
+  // .borgo/dev.json: where this session is, for a tool or an agent that
+  // wants to ask it something - /__borgo/dev/errors.json on `url`. Written
+  // when the session has the directory, removed when it ends
+  const devSecret = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
+  const dropDevFile = writeDevFile(process.cwd(), { pid: process.pid, port: Number(frontPort), apiPort: Number(apiPort), renderPort: Number(topology.renderPort), secret: devSecret });
+  process.on("exit", dropDevFile);
   // registered here, before anything is started: a ctrl-c during the first
   // go build exits through the handlers below, and the children it had
   // already started were left to notice by themselves that nobody was there.
@@ -593,6 +687,8 @@ export async function dev() {
   };
   const notifyFront = (path: string) => poke(renderBase, path);
   const notifyGo = (path: string) => poke(goBase, path);
+  // a page left open by the session before this one has its code and its token
+  const openedAt = Date.now();
 
   // a reload before the api listens lands the browser on a dead backend
   const apiReady = async (proc: Subprocess) => {
@@ -651,22 +747,24 @@ export async function dev() {
     // a clean go build restarted the api with STALE types - the drift the
     // generator exists to make impossible. the api keeps serving; the types
     // wait for the fix, and the line says which of the two is stale
-    const generated = await runBorgogen({ fresh: true, signal });
+    const generated = await timer.time("codegen", () => runBorgogen({ fresh: true, signal }));
     if (signal?.aborted) return superseded();
     if (!generated) {
+      outcome = "failed";
       console.error(`  ${c.red(g.err)} code generation failed (api types or the go env package) - the api restarts, but generated code is stale until the next good save`);
     }
-    const build = Bun.spawn(["go", "build", "-o", goNext, "."], {
+    const build = Bun.spawn(["go", "build", "-o", goNext, "."], { windowsHide: true,
       env: goBuildEnv(process.env, { symbols: true }),
       stdout: "inherit",
       stderr: "inherit",
     });
     const stopBuild = () => stopTree(build);
     signal?.addEventListener("abort", stopBuild, { once: true });
-    const built = await build.exited;
+    const built = await timer.time("go build", () => build.exited);
     signal?.removeEventListener("abort", stopBuild);
     if (signal?.aborted) return superseded();
     if (built !== 0) {
+      outcome = "failed";
       console.error(
         goProc
           ? `  ${c.red(g.err)} go build failed, the previous api keeps serving...`
@@ -681,9 +779,12 @@ export async function dev() {
     if (!force && nextHash === liveGoHash && goProc && goProc.exitCode === null) {
       // silence after "rebuilding api" read as a hang: say why nothing follows
       console.error(`  ${c.dim(`${g.dot} api binary unchanged - the running api keeps serving`)}`);
+      if (outcome === "done") outcome = "unchanged";
       return true;
     }
     liveGoHash = nextHash;
+    const apiStep = goProc ? "api restart" : "api start";
+    const apiFrom = performance.now();
     // dropping the reference before the kill marks this exit as ours
     const previous = goProc;
     goProc = null;
@@ -703,19 +804,20 @@ export async function dev() {
             `  ${c.red(g.err)} cannot replace ${goBin}: a stale api process still holds it.\n` +
               `  kill it (its name is "${goBinName().replace(/\.exe$/, "")}") and save again — the api is down until then.`,
           );
+          outcome = "failed";
           return false;
         }
         await Bun.sleep(100);
       }
     }
-    const proc = Bun.spawn([goBin], {
+    const proc = Bun.spawn([goBin], { windowsHide: true,
       stdout: "inherit",
       stderr: "inherit",
       env: {
         ...process.env,
         ...goFrontEnv(topology),
         // this is borgo dev: as the front, go lets the browser's fast-refresh
-        // channel through and keeps csrf off, like the front server always did
+        // channel through, and says why a csrf refusal was one
         BORGO_DEV: "1",
         ...(reload ? { BORGO_RELOAD: "1" } : {}),
         // the api watches this pid: a force-killed session leaves no stale process
@@ -741,8 +843,10 @@ export async function dev() {
       );
     });
     const ready = await apiReady(proc);
+    timer.add(apiStep, performance.now() - apiFrom);
     booting = false;
     if (!ready) {
+      outcome = "failed";
       if (proc.exitCode !== null || proc.signalCode !== null) {
         await proc.exited;
         notRunning("api", proc.exitCode ?? proc.signalCode, apiFiles);
@@ -762,12 +866,14 @@ export async function dev() {
     // hot restart printed "exited on its own (143)" for a kill this very line
     // had just sent, training the reader to ignore the one message that
     // means the render service really died
+    const renderStep = frontProc ? "render restart" : "render start";
+    const renderFrom = performance.now();
     const previous = frontProc;
     frontProc = null;
     previous?.kill();
     await previous?.exited;
     // not "bun": killing a PATH shim leaves the real server on the port
-    const proc = Bun.spawn([process.execPath, serverEntry], {
+    const proc = Bun.spawn([process.execPath, serverEntry, ...process.argv.filter((arg) => arg === INTARSIO_FLAG)], { windowsHide: true,
       stdout: "inherit",
       stderr: "inherit",
       env: {
@@ -777,9 +883,12 @@ export async function dev() {
         ...process.env,
         ...renderEnv(topology),
         BORGO_DEV: "1",
+        BORGO_DEV_SECRET: devSecret,
         ...(reload ? { BORGO_RELOAD: "1" } : {}),
         ...(changed?.length ? { BORGO_CHANGED: encodeChanged(changed) } : {}),
         BORGO_PARENT_PID: String(process.pid),
+        // the lines "ready in" and "rebuilt in" are this session's to print
+        [DEV_TIMED_ENV]: "1",
       },
     });
     frontProc = proc;
@@ -802,18 +911,26 @@ export async function dev() {
     let exited = false;
     let answered = false;
     let fallback = false;
+    let bundleMs = 0;
     proc.exited.then(() => (exited = true));
     while (Date.now() < deadline && !exited) {
       try {
         const res = await fetch(`${renderBase}/healthz`, { headers: renderHeaders, redirect: "manual", signal: AbortSignal.timeout(1_000) });
         answered = true;
         fallback = res.headers.has("x-borgo-fallback");
+        bundleMs = Number(res.headers.get(BUNDLE_MS_HEADER)) || 0;
         break;
       } catch {}
       await Bun.sleep(100);
     }
     booting = false;
+    // the build of the pages is the render service's own, and says its time:
+    // what is left of the wait is the process starting and loading the app
+    const waited = performance.now() - renderFrom;
+    if (bundleMs) timer.add("bundle", Math.min(bundleMs, waited));
+    timer.add(renderStep, waited - Math.min(bundleMs, waited));
     const retriedOn = ".env, env.ts, a page or a style";
+    if (!answered || fallback) outcome = "failed";
     if (!answered && exited) {
       await proc.exited;
       notRunning("render service", proc.exitCode ?? proc.signalCode, retriedOn);
@@ -835,9 +952,12 @@ export async function dev() {
   // a front server parked on a build error cannot hot-swap: restart it. A
   // swap that compiled is told to the browsers by the go front
   const swapCss = async (changed: string[]) => {
+    const from = performance.now();
     const res = await notifyFront("css");
     if (res?.headers.get("x-borgo-fallback")) return startFront(changed);
     if (res?.ok) await notifyGo("css");
+    else outcome = "failed";
+    timer.add("css", performance.now() - from);
   };
 
   // the render service prints "ready": it is started only once the go front
@@ -848,12 +968,20 @@ export async function dev() {
     // there were none, and an app calling ServeImagesFrom was refused its boot
     if (existsSync("images.ts")) {
       try {
-        await (await import("./build")).writeRuntimeImages();
+        await (await import("./build")).writeRuntimeImages(undefined, true);
       } catch {
         // the build of the pages says what is wrong with images.ts
       }
     }
-    if (await startGo()) await startFront();
+    if (await startGo()) {
+      await startFront();
+      await notifyGo(`reload?since=${openedAt}`);
+    }
+    if (outcome !== "failed" && goProc && frontProc) {
+      saidReady = true;
+      console.log(`  ${c.sage(g.ok)} ${timingLine("ready", performance.now() - sessionStarted, timer.take()).replace(/^ready in (\S+)/, (_, t) => `ready in ${c.bold(t)}`)}\n`);
+    }
+    timer.take();
   };
 
   let busy = 0;
@@ -871,6 +999,9 @@ export async function dev() {
       waitingForApi();
     },
     app: async (files) => {
+      // the table of the routes in TypeScript, which the render service reads
+      // as it starts. One that cannot be read is said by the api's side, next
+      if (files.some(ofRoutes) && !(await writeRoutes().then(() => true, () => false))) return;
       if (goProc) return startFront(files);
       // env.ts rebuilds the api next, which starts the render service too
       if (!files.includes("env.ts")) waitingForApi();
@@ -911,7 +1042,18 @@ export async function dev() {
     busy++;
     try {
       await started;
+      timer.take();
+      outcome = "done";
+      const from = performance.now();
       await rebuild[side](files, signal);
+      const steps = timer.take();
+      // a build given up for a newer save, or one that failed, has said so
+      const came: string = outcome;
+      if (!signal.aborted && came !== "failed" && steps.length && goProc && frontProc) {
+        const what = !saidReady ? "ready" : came === "unchanged" ? `${side} checked` : `${side} rebuilt`;
+        saidReady = true;
+        console.log(`  ${c.sage(g.ok)} ${timingLine(what, performance.now() - from, steps)}`);
+      }
     } finally {
       setTimeout(() => busy--, 1_000);
     }
@@ -920,6 +1062,7 @@ export async function dev() {
   const schedule = createChangeBatcher(100, (side, files) => {
     const named = files.map((f) => (f === UNKNOWN_CHANGE ? "(events lost)" : f)).join(", ");
     console.log(`  ${c.terracotta(g.change)} ${named} ${c.dim(`changed, rebuilding ${side}`)}`);
+    for (const file of files) if (file !== UNKNOWN_CHANGE) dedup.taken(file);
     enqueue(side, files);
   });
 
@@ -960,12 +1103,33 @@ export async function dev() {
     }
   };
   await readContentDirs();
+  // the packages of the workspace the app imports, each with a watcher of its
+  // own: a save in one is a save of the app's source
+  const packageWatchers = new Map<string, ReturnType<typeof watch>>();
+  const watchPackages = () => {
+    const linked = new Set(linkedPackages("."));
+    for (const [dir, w] of packageWatchers) if (!linked.has(dir)) (w.close(), packageWatchers.delete(dir));
+    for (const dir of linked) {
+      if (packageWatchers.has(dir)) continue;
+      try {
+        const w = watch(dir, { recursive: true }, (_, file) => {
+          if (!file || !isPackageSource(file)) return;
+          const normalized = `${dir}/${file.replaceAll("\\", "/")}`;
+          if (!dedup.isUnchanged(normalized)) schedule(normalized, "app");
+        });
+        w.on("error", () => {});
+        packageWatchers.set(dir, w);
+      } catch {}
+    }
+  };
+  watchPackages();
   const entered = (dir: string) => !watchIgnores(dir, gitignored);
   const directories = createDirectoryIndex(".", (file) => (watchIgnores(file, gitignored) ? [] : rebuildSides(file, contentDirs)));
   directories.scan("", entered);
   const watcher = watch(".", { recursive: true }, (event, file) => {
     if (file === ".gitignore") gitignored = readGitignore();
     if (file === "content.ts") void readContentDirs();
+    if (file === "package.json") watchPackages();
     if (file && watchIgnores(file, gitignored)) return;
     if (!file) {
       // events lost: unless it was our own rebuild writing, force a full reload
@@ -980,7 +1144,7 @@ export async function dev() {
       return;
     }
     directories.saw(normalized, sides);
-    if (sides[0] !== "css" && dedup.isUnchanged(file)) return;
+    if (sides[0] !== "css" && dedup.isUnchanged(normalized)) return;
     for (const side of sides) schedule(normalized, side);
   });
   // an emitter with no listener for "error" throws it: a directory removed

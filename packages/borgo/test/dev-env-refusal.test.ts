@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Subprocess } from "bun";
+import { freePorts } from "../src/util";
 
 // above the sum of the waits of the longest test, a cold go build included:
 // a test cut by its own timeout while every wait is within its budget says nothing
@@ -20,11 +21,11 @@ function fixture(): string {
   dirs.push(dir);
   writeFileSync(
     join(dir, "go.mod"),
-    ["module devenv", "", "go 1.27.5", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `require golang.org/x/image ${xImage} // indirect`, "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
+    ["module devenv", "", "go 1.27.5", "", "require github.com/LuigiDavideMicca/borgo/v2 v2.0.0", "", `require golang.org/x/image ${xImage} // indirect`, "", `replace github.com/LuigiDavideMicca/borgo/v2 => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
   );
   // the module's own sums: borgo requires golang.org/x/image since 1.4
   writeFileSync(join(dir, "go.sum"), readFileSync(join(repo, "go.sum")));
-  writeFileSync(join(dir, "main.go"), 'package main\n\nimport "github.com/LuigiDavideMicca/borgo"\n\nfunc main() { borgo.Serve() }\n');
+  writeFileSync(join(dir, "main.go"), 'package main\n\nimport "github.com/LuigiDavideMicca/borgo/v2"\n\nfunc main() { borgo.Serve() }\n');
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "devenv", private: true, type: "module" }));
   writeFileSync(
     join(dir, "index.html"),
@@ -51,7 +52,8 @@ afterAll(async () => {
     proc.kill();
     await proc.exited;
   }
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  // windows lets go of the folder of an ended process a moment after the process
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function session(dir: string, ports: [string, string, string]) {
@@ -103,9 +105,9 @@ async function save(s: ReturnType<typeof session>, path: string, text: string, m
 
 test("borgo dev says the app is not running while the environment refuses the api, and starts it once .env is fixed", async () => {
   const dir = fixture();
-  const port = "5960";
+  const [port, apiPort, renderPort] = (await freePorts(3)).map(String) as [string, string, string];
   writeFileSync(join(dir, ".env"), "BORGO_LOGIN_ATTEMPTS=lots\n");
-  const s = session(dir, [port, "5961", "5962"]);
+  const s = session(dir, [port, apiPort, renderPort]);
 
   await s.waitFor(/BORGO_LOGIN_ATTEMPTS: invalid value "lots"/, 240_000);
   await s.waitFor(/the app is not running/, 30_000);
@@ -143,13 +145,13 @@ test("borgo dev says the app is not running while the environment refuses the ap
 // serving its error in place of every page
 test("a render service the environment refuses is named, and started once .env is fixed", async () => {
   const dir = fixture();
-  const port = "5963";
+  const [port, apiPort, renderPort] = (await freePorts(3)).map(String) as [string, string, string];
   writeFileSync(
     join(dir, "env.ts"),
     'import { defineEnv } from "borgo-framework";\n\nexport const env = defineEnv({\n  server: {\n    GREETING: { validate: (raw: string) => { if (raw !== "hello") throw new Error("say hello"); return raw; } },\n  },\n});\n',
   );
   writeFileSync(join(dir, ".env"), "GREETING=bye\n");
-  const s = session(dir, [port, "5964", "5965"]);
+  const s = session(dir, [port, apiPort, renderPort]);
 
   await s.waitFor(/the render service could not start/, 240_000);
   expect(s.output).toMatch(/GREETING/);

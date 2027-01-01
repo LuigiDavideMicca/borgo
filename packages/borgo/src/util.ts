@@ -1,27 +1,44 @@
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { internalKeyFromEnv, linkFromEnv, type Link } from "./link";
 import { connect, createServer } from "node:net";
 import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
+import { jarAfter } from "./cookie-jar";
 import { writeGoEnv } from "./env-go";
-import { documentStream, gzipStream, pickEncoding } from "./compress";
+import { PageIslands } from "./island-server";
+import { documentStream, GZIP, gzipStream, pickEncoding } from "./compress";
 import { routeCsp, withCsp } from "./csp";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { maskedTokenScript, unmaskCsrfToken } from "./csrf-mask";
+import { HOST_PREFIX } from "./client-api";
 import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { actionNameOf, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { errorStatus, errorText, isUndecided } from "./undecided";
+import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { nobodysPermissions } from "./given-permissions";
+import type { GivenPermissions } from "./permission-types";
+import { PAGE_HEADER } from "./permission-scope";
 import { SITE_HEADER, type Site } from "./sites";
+import { placeFact } from "./tenants";
+import { TENANT_HEADER, TENANT_SCRIPT_ID, tenantName } from "./tenants-server";
+import type { DrawnPart, LiveAsk, LivePart, PageEnd } from "./live-server";
 import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
+  guardedOf,
+  noteSlotFailure,
+  type GuardData,
   jsonLdTexts,
   loadRoute,
+  passLeft,
+  rememberGuarded,
+  routeGuards,
   resolveHead,
   safeHeadAttrs,
   safeHeadLink,
@@ -33,6 +50,7 @@ import {
   type LoaderContext,
   type Route,
   type RouteParamValues,
+  plainContext,
 } from "./router";
 
 // length compared first, then constant-time on the bytes
@@ -224,16 +242,18 @@ export function fillAssetOrigin(policy: string, origin: string): string {
 
 export function createSecurity(
   dev: boolean,
-  env: { headers?: string; csp?: string; assetOrigin?: string } = {},
+  // additions: what packages.ts's packages add to the policy of every document
+  env: { headers?: string; csp?: string; assetOrigin?: string; additions?: import("./csp").Csp } = {},
 ): Security | null {
   // fails towards on: unset and empty keep the headers, unreadable refuses
   if (envBool("BORGO_SECURITY_HEADERS", env.headers, "every header on") === false) return null;
   const csp = cspSetting(env.csp);
   const enabled = csp !== false;
-  const template =
+  const base =
     typeof csp === "string"
       ? fillAssetOrigin(csp, env.assetOrigin ?? "")
       : cspWithAssetOrigin(CSP_DEFAULT, env.assetOrigin ?? "") + (dev ? " 'unsafe-inline'" : "{nonce}");
+  const template = env.additions && enabled ? withCsp(base, env.additions) : base;
   const withoutNonce = template.replaceAll("{nonce}", "");
   return {
     needsNonce: enabled && template.includes("{nonce}"),
@@ -257,6 +277,66 @@ export function createSecurity(
   };
 }
 
+// IN A PAGE THAT IS KEPT, by the front or as a file, everybody can read the word that tells the server's markers from a
+// comment somebody wrote (boundaries.ts, boundaryToken). So the last thing its document does as it is parsed is to give
+// every marker another word, drawn there and in no document: before a deferred script, a module or an answer the app asks
+// for can put HTML in the page, and before the page's entry, which may come much later. A statement of the script that
+// has the records, so it runs under whatever policy lets those in, and it sets no HTML (Trusted Types ask nothing).
+// (asked of the prototypes: the document answers with a picture of that name. What waits is in the content of a
+// <template>, which says itself whose it is. The word comes last: were it to throw, the page is as it was)
+const NEW_WORD =
+  `;((b,o)=>{const w=crypto.getRandomValues(new Uint32Array(3)).join(""),r=n=>{const t=Document.prototype.createTreeWalker.call(document,n,128);` +
+  `for(let c;c=t.nextNode();){const d=c.data,e=c.nextSibling;if(d[0]==="~"&&d.endsWith(o)){c.data=d.slice(0,1-o.length)+w;` +
+  `const s=e instanceof HTMLTemplateElement&&e.getAttribute("data-b")||"";if(s.startsWith(d))e.setAttribute("data-b",c.data+s.slice(d.length)),r(e.content)}}};` +
+  `r(document);b[0]=w})(self.__b,"."+self.__b[0])`;
+
+// What a server page's "use client" boundaries add to the end of its document (BORGO_ENGINE=2): their props, in
+// a script written and escaped as the page's own props are (scriptJson, then the redaction of local paths), then
+// the chunks the page's entry imports, then the entry. `entry` and `preload` are addresses of the build's files
+export const boundaryTail = (
+  // `said`: what a development server said of the page while it wrote it (nesting.ts), for the browser's half
+  // to show; a production server says nothing
+  // `nav`: what a tab that goes from page to page by data starts with (navScript), a statement of the same script
+  // `wait`: the script of a page that waits (boundary-wait.ts). It asks for the others, which the document only names
+  // `kept`: the document is for more than who asked for it (NEW_WORD)
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string; said?: readonly string[]; nav?: string; kept?: boolean },
+  nonceAttr: string,
+  redactText: (text: string) => string = (text) => text,
+): string =>
+  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}${bound.wait ? `;self.__bw=${scriptJson([bound.entry, ...bound.preload])}` : ""}${bound.nav ?? ""}${bound.kept ? NEW_WORD : ""}</script>` +
+  (bound.wait ? [] : bound.preload).map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
+  `<script type="module" src="${escapeHtml(bound.wait ?? bound.entry)}"${nonceAttr}></script>`;
+
+// THE RECORDS, AS A SCRIPT HOLDS THEM. A browser does not read a script whose literal nests too deep - Chromium
+// stops at 988 levels, and then no client component of the page works - and how deep the records nest is the
+// page's data's to decide: client components handed one another as children are three levels each, a prop's
+// value its own depth (300 components and a prop 120 deep: 1,024 levels; security review, note 51, D-2). So the
+// depth of what is written is measured, and past LITERAL_DEPTH the same text is written as a string JSON.parse
+// reads, which nests nothing in the script and has no such limit. Nothing is added to the entry
+export const LITERAL_DEPTH = 400;
+export const literalDepth = (json: string): number => {
+  let depth = 0;
+  let max = 0;
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i);
+    if (c === 34) {
+      // (a string, whatever it holds: to its closing quote, over what a backslash escapes)
+      for (i++; i < json.length; i++) {
+        const s = json.charCodeAt(i);
+        if (s === 92) i++;
+        else if (s === 34) break;
+      }
+    } else if (c === 91 || c === 123) {
+      if (++depth > max) max = depth;
+    } else if (c === 93 || c === 125) depth--;
+  }
+  return max;
+};
+export const recordsLiteral = (records: unknown, redactText: (text: string) => string = (text) => text): string => {
+  const text = redactText(scriptJson(records));
+  return literalDepth(text) > LITERAL_DEPTH ? `JSON.parse(${scriptJson(text)})` : text;
+};
+
 // for an inline <script>: "<" neutralizes </script> and <!--, u+2028/u+2029
 // are valid json but not js for every parser. chained replaceAll beats a
 // one-pass regex callback by ~20% in jsc.
@@ -265,6 +345,13 @@ export const scriptJson = (value: unknown) =>
     .replaceAll("<", "\\u003c")
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029");
+
+// What a request that was given up on fails with where the app handed its signal
+// on - fetch(url, { signal: request.signal }): the reason of that very signal, for
+// the request that is answered and no other. Nobody is there to be answered and
+// nothing went wrong. The same error in the request of somebody who stayed, who
+// waited for what another began, is an error like any other
+export const isHangUp = (req: Request, error: unknown): boolean => req.signal.aborted && error !== undefined && error === req.signal.reason;
 
 // the api client of one page request: the browser's cookies go to go, so
 // handlers see the session during ssr and actions, and what go sets on the
@@ -278,6 +365,15 @@ export function requestApiClient(
   cookie: string | null,
   onSetCookie: ((cookies: string[]) => void) | undefined,
   retries: number,
+  // what the api answered, before anything of it is read
+  answered?: (method: string, res: Response) => void,
+  watched: {
+    // the page the cookies are for
+    page?: URL;
+    // a call is sent; what it returns is told when the call is over, answered
+    // or not
+    sent?: (method: string, url: URL) => (() => void) | undefined;
+  } = {},
 ): ApiClient {
   const headers: Record<string, string> = cookie ? { ...defaults, cookie } : { ...defaults };
   const set: string[] = [];
@@ -286,12 +382,23 @@ export function requestApiClient(
     headers,
     (cookies) => {
       set.push(...cookies);
-      const fresh = freshCookieHeader(cookie, set);
+      const fresh = freshCookieHeader(cookie, set, watched.page);
       if (fresh) headers.cookie = fresh;
       else delete headers.cookie;
       onSetCookie?.(cookies);
     },
     retries,
+    answered &&
+      (async (url, init) => {
+        const over = watched.sent?.(init.method ?? "GET", url);
+        try {
+          const res = await fetch(url, init);
+          answered(init.method ?? "GET", res);
+          return res;
+        } finally {
+          over?.();
+        }
+      }),
   );
 }
 
@@ -301,49 +408,43 @@ export function requestApiClient(
 // judges duplicates itself - junk beside a valid session is skipped, two
 // valid ones are no session - so a rebuilt jar must neither pick a winner
 // nor drop a pair go would have accepted (found by the verifier of phase 5)
-export function freshCookieHeader(cookieHeader: string | null, setCookies: string[]): string {
-  const nameOf = (part: string) => {
-    const eq = part.indexOf("=");
-    return (eq === -1 ? part : part.slice(0, eq)).trim();
-  };
-  let parts = (cookieHeader ?? "")
-    .split(";")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  for (const sc of setCookies) {
-    const pair = sc.split(";")[0]!;
-    const eq = pair.indexOf("=");
-    if (eq === -1) continue;
-    const name = pair.slice(0, eq).trim();
-    const at = parts.findIndex((p) => nameOf(p) === name);
-    const fresh = cookieExpired(sc) ? [] : [`${name}=${pair.slice(eq + 1).trim()}`];
-    const rest = parts.filter((p) => nameOf(p) !== name);
-    parts = at === -1 ? [...rest, ...fresh] : [...rest.slice(0, at), ...fresh, ...rest.slice(at)];
-  }
-  return parts.join("; ");
+//
+// A cookie that would not come back to this page - another path's, another
+// host's - is in no call either (cookie-jar.ts).
+export function freshCookieHeader(cookieHeader: string | null, setCookies: string[], page: URL = SOME_PAGE): string {
+  return jarAfter(cookieHeader, setCookies, page);
 }
+const SOME_PAGE = new URL("https://localhost/");
 
-// a set-cookie that deletes: Max-Age zero or less (go writes 0 for any
-// non-positive MaxAge), or, with no Max-Age, an Expires in the past
-function cookieExpired(setCookie: string): boolean {
-  const maxAge = /;\s*max-age=(-?\d+)/i.exec(setCookie);
-  if (maxAge) return Number(maxAge[1]) <= 0;
-  const expires = /;\s*expires=([^;]+)/i.exec(setCookie);
-  return expires ? Date.parse(expires[1]!) <= Date.now() : false;
+// the page's address as the browser has it: behind a proxy that serves tls,
+// the front says which scheme
+export function pageAddress(req: Request, render: boolean): URL {
+  const url = new URL(req.url);
+  const scheme = render ? req.headers.get("X-Forwarded-Proto") : null;
+  if (scheme === "https" || scheme === "http") url.protocol = `${scheme}:`;
+  return url;
 }
 
 // presence regardless of value: a check that switches itself off on an
 // unusable value is one an attacker can switch off
 export function hasCookie(header: string | null, name: string): boolean {
-  for (const part of (header ?? "").split(";")) {
+  if (!header) return false;
+  for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq !== -1 && part.slice(0, eq).trim() === name) return true;
   }
   return false;
 }
 
+// one of borgo's two cookies, under either of its names
+const hasOwnCookie = (header: string | null, name: string) => hasCookie(header, HOST_PREFIX + name) || hasCookie(header, name);
+
 export type CsrfOptions = {
-  // BORGO_CSRF: on in production, off in dev; serve() resolves it once
+  // a tenant over https: the bare name is one another customer's page can set,
+  // and is not read (hostCookiesOnly in session.go)
+  hostOnly?: boolean;
+  // BORGO_CSRF: on unless it says off (under borgo dev too, since 2.0);
+  // serve() resolves it once
   enforced: boolean;
 };
 
@@ -378,7 +479,7 @@ export function foreignOrigin(req: Request): boolean {
 }
 
 // double-submit token: a cross-site post cannot read the cookie to echo it
-export async function csrfRejects(req: Request, { enforced }: CsrfOptions): Promise<boolean> {
+export async function csrfRejects(req: Request, { enforced, hostOnly }: CsrfOptions): Promise<boolean> {
   if (!enforced) return false;
   // under the token: a form another origin posted, by the browser's own
   // word, is refused whether or not this visitor was ever issued a token.
@@ -388,9 +489,9 @@ export async function csrfRejects(req: Request, { enforced }: CsrfOptions): Prom
   // armed by token presence, not by a live session (login csrf) and not by a
   // readable value (a tossed duplicate must not switch the check off).
   // cookie-less clients are unaffected
-  if (!hasCookie(cookies, "borgo_session") && !hasCookie(cookies, CSRF_COOKIE)) return false;
+  if (!hasOwnCookie(cookies, "borgo_session") && !hasOwnCookie(cookies, CSRF_COOKIE)) return false;
   // duplicates that disagree are no token: a sibling subdomain can toss one
-  const expected = csrfCookieValue(cookies);
+  const expected = hostOnly && !hasCookie(cookies, HOST_PREFIX + CSRF_COOKIE) ? "" : csrfCookieValue(cookies);
   if (!expected) return true;
   // clone() shares bun's body store (measured: two clones of 40mb cost 40mb);
   // same parser as the action, since a hand-rolled scan would disagree about
@@ -403,6 +504,31 @@ export async function csrfRejects(req: Request, { enforced }: CsrfOptions): Prom
   // the field a page rendered is masked (csrf-mask.ts); one written by a
   // script, or by a page rendered before masking, is the token itself
   return !given || !(keysEqual(given, expected) || keysEqual(unmaskCsrfToken(given) ?? "", expected));
+}
+
+// What borgo dev adds to "invalid csrf token" for a page's form: which branch
+// of csrfRejects refused, and what to write instead. In the same order as the
+// verdict, which it explains and never makes; production does not call it.
+export async function csrfRefusalCause(req: Request): Promise<string> {
+  if (foreignOrigin(req)) {
+    const site = req.headers.get("sec-fetch-site");
+    const said = site ? `Sec-Fetch-Site: ${site}` : `Origin: ${req.headers.get("origin")}`;
+    return `the browser says a page of another origin posted this form (${said}), and a page's action takes no post from another origin. If it is this app behind a proxy, the proxy is changing the Host. [BORGO_E3009]`;
+  }
+  const cookies = req.headers.get("cookie");
+  if (!csrfCookieValue(cookies)) {
+    return hasOwnCookie(cookies, CSRF_COOKIE)
+      ? "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one. [BORGO_E3003]"
+      : "the request carries a session and no borgo_csrf cookie: the page this form was on was not rendered by this server, or its cookies were cleared since. Reload the page and post again. [BORGO_E3002]";
+  }
+  let given = "";
+  try {
+    given = String((await req.clone().formData()).get(CSRF_FIELD) ?? "");
+  } catch {}
+  if (!given) {
+    return `the form was posted with no ${CSRF_FIELD} field: put <CsrfField /> inside the <form> (import { CsrfField } from "borgo-framework"). [BORGO_E3007]`;
+  }
+  return `the ${CSRF_FIELD} field does not match the borgo_csrf cookie: the page was rendered before the cookie changed (a sign-in in another tab, cleared cookies). Reload the page and post again; if the field is written by hand, render <CsrfField /> instead. [BORGO_E3008]`;
 }
 
 // every variable parsed here reads 0 as "no limit", so a fraction is refused
@@ -509,13 +635,16 @@ export function envBool(name: string, v: string | undefined, unsetMeans: string)
 export function sessionSecure(env: Record<string, string | undefined>): boolean {
   return (
     envBool("SESSION_SECURE", env.SESSION_SECURE, "secure when BORGO_ORIGIN is https, outside borgo dev") ??
-    (boolish(env.BORGO_DEV ?? "") !== true && /^https:\/\/./i.test(env.BORGO_ORIGIN ?? ""))
+    // the front answers https itself (tls.go): no plain http to send a cookie over, dev included
+    (!!(env.BORGO_TLS_CERT || env.BORGO_TLS_KEY) || (boolish(env.BORGO_DEV ?? "") !== true && /^https:\/\/./i.test(env.BORGO_ORIGIN ?? "")))
   );
 }
 
-// BORGO_CSRF: unset = on in production, off in dev
-export const csrfEnabled = (dev: boolean, env: Record<string, string | undefined>): boolean =>
-  envBool("BORGO_CSRF", env.BORGO_CSRF, dev ? "off in dev" : "on") ?? !dev;
+// BORGO_CSRF: unset = on. Before 2.0 unset was off under borgo dev, where a
+// form without <CsrfField /> then passed, to be refused in production. dev
+// is kept in the signature for the callers that pass it
+export const csrfEnabled = (_dev: boolean, env: Record<string, string | undefined>): boolean =>
+  envBool("BORGO_CSRF", env.BORGO_CSRF, "on") ?? true;
 
 // BORGO_MAX_BODY (bytes), 0 = no limit; the read in server.ts argues the number
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -534,6 +663,8 @@ export type Switches = {
   render: boolean;
   internalKey: string;
   renderPort: number;
+  // BORGO_LINK_DIR, in a render service outside borgo dev: the sockets that stand in for the two loopback ports
+  link: Link | null;
   // BORGO_ASSET_ORIGIN: where the shell and <Image> point /assets; "" for the page's own
   assetOrigin: string;
   // BORGO_VITALS: the share of page views whose browser reports web vitals,
@@ -568,6 +699,10 @@ export const LOCALS_HEADER = "X-Borgo-Locals";
 // api calls a loader or action makes so the api sees that client, not this
 // process (front.go, peerHeader)
 export const PEER_HEADER = "X-Borgo-Peer";
+/** Whose request it is to the front's limits: the address it counts a client by (clientHeader, front.go). */
+export const CLIENT_HEADER = "X-Borgo-Client";
+/** How many requests of that client the front has in flight at most (clientShare, limits.go). */
+export const CLIENT_SHARE_HEADER = "X-Borgo-Client-Share";
 // the visitor's country as the go front decided it (country.go), restated on
 // the api calls a loader or action makes
 export const COUNTRY_HEADER = "X-Borgo-Country";
@@ -589,8 +724,10 @@ export function countryFrom(req: Request, render: boolean): string {
 // go and inflated here, on the thread that renders, to cross 127.0.0.1. The
 // public port goes on negotiating with the browser as it did. A loader that
 // names an Accept-Encoding of its own in opts.headers replaces this one
-export function apiHopHeaders(internalKey: string): Record<string, string> {
-  return { [INTERNAL_KEY_HEADER]: internalKey, "Accept-Encoding": "identity" };
+// and which boot is calling: the front may be serving a newer build than the
+// one whose page this is, and reads the site and the language by the page's own
+export function apiHopHeaders(internalKey: string, boot?: number): Record<string, string> {
+  return { [INTERNAL_KEY_HEADER]: internalKey, "Accept-Encoding": "identity", ...(boot ? { [BOOT_HEADER]: String(boot) } : {}) };
 }
 
 // what a page request's api calls carry about its client: the peer the
@@ -611,6 +748,11 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
     COUNTRY_HEADER,
     LANGUAGE_HEADER,
     SITE_HEADER,
+    // and the tenant's: a call belongs to the tenant of its page
+    TENANT_HEADER,
+    // and which page the call is part of: a handler that asks for a permission
+    // makes the page private, and go knows whose question it is
+    PAGE_HEADER,
     "X-Forwarded-For",
     "X-Forwarded-Proto",
     "X-Request-Id",
@@ -618,7 +760,7 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
     "tracestate",
   ]) {
     const value = req.headers.get(name);
-    if (value) out[name] = value;
+    if (value) out[name] = name === TENANT_HEADER ? tenantName(value) : value;
   }
   return out;
 }
@@ -651,14 +793,15 @@ export function localsFrom(req: Request, render: boolean): import("./router").Lo
 // failure direction is always "no session", never "somebody's session":
 // absent, not render mode, not base64url, not a json object - all null.
 export function sessionFrom(req: Request, render: boolean): import("./router").Session | null {
-  if (!render) return null;
+  const value = render ? sessionStated(req)?.value : null;
+  return typeof value === "object" && !Array.isArray(value) ? (value as import("./router").Session | null) : null;
+}
+// the same header, whatever the app keeps in its session: for a caller the key was checked for
+export function sessionStated(req: Request): { value: unknown } | null {
   const raw = req.headers.get(SESSION_HEADER);
   if (!raw) return null;
   try {
-    const value: unknown = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
-    return value !== null && typeof value === "object" && !Array.isArray(value)
-      ? (value as import("./router").Session)
-      : null;
+    return { value: JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) };
   } catch {
     return null;
   }
@@ -667,6 +810,22 @@ export function sessionFrom(req: Request, render: boolean): import("./router").S
 // request arrives anonymised, the render mints no csrf token, and the
 // response is drained here so the errored-render mark can travel as a header
 export const SHARED_RENDER_HEADER = "X-Borgo-Shared";
+// (2.0) a document asked for by something that keeps it and is no cache of the
+// front - borgo export: rendered for the one who asks, as any document, and
+// marked when a slot of it failed to load
+export const STRICT_RENDER_HEADER = "X-Borgo-Strict";
+// borgo-framework/keep's live(), between the front and this process. On a
+// shared render: how long the frame in front of the page's bytes is. On a
+// request: that it asks for the parts of a kept page. On its answer: "1", they
+// follow; "no", the kept page is not this visitor's; "old", it is not this build's
+export const LIVE_HEADER = "X-Borgo-Live";
+// ...and which headers middleware.ts added, for the kept page to carry
+export const LIVE_ADDED_HEADER = "X-Borgo-Live-Added";
+// on a shared render: a component of it was not kept, so the page is not
+// either, and why. And that a page with a guard has no live component at all:
+// it is not kept whenever it is drawn, and need not be asked again
+export const UNKEPT_HEADER = "X-Borgo-Unkept";
+export const NO_LIVE_HEADER = "X-Borgo-No-Live";
 // on every response in render mode: the go front reloads the page policy
 // table when the stamp changes, i.e. when this process was restarted
 export const BOOT_HEADER = "X-Borgo-Boot";
@@ -696,6 +855,11 @@ export async function freePorts(count: number): Promise<number[]> {
   await Promise.all(servers.map((s) => new Promise((done) => s.close(done))));
   return ports;
 }
+
+// a free port that is neither of the two the app is told to use: nothing
+// listens on them yet, so the system may hand out either
+export const freePortBeside = async (env: Record<string, string | undefined>, ports: (count: number) => Promise<number[]> = freePorts): Promise<number> =>
+  (await ports(3)).find((port) => port !== Number(env.PORT) && port !== Number(env.API_PORT))!;
 
 // whether something accepts a connection on 127.0.0.1:port. A listen of our
 // own is no test: on Windows a second process binds a port another one listens
@@ -728,14 +892,14 @@ export function namedRenderPort(env: Record<string, string | undefined>): number
 // the port as named, or a free one. borgo dev uses this: it asks every port it
 // will use whether something already answers, after its own session lock
 export async function pickRenderPort(env: Record<string, string | undefined>): Promise<number> {
-  return namedRenderPort(env) ?? (await freePorts(1))[0]!;
+  return namedRenderPort(env) ?? (await freePortBeside(env));
 }
 
 // the port borgo start hands both halves: a free one, or the one named -
 // refused when something already answers there, rather than taking its traffic
 export async function resolveRenderPort(env: Record<string, string | undefined>): Promise<number> {
   const named = namedRenderPort(env);
-  if (named === undefined) return (await freePorts(1))[0]!;
+  if (named === undefined) return freePortBeside(env);
   if (await portAnswers(named)) {
     throw new Error(
       `BORGO_RENDER_PORT ${named} is already answering on 127.0.0.1 - another app holds it. ` +
@@ -797,10 +961,13 @@ export type FrontTopology = {
   // the ports of the other render services, with BORGO_RENDER_PROCESSES
   otherRenderPorts?: readonly number[];
   key: string;
+  // BORGO_LINK_DIR: the halves are joined by two sockets in it, not by the ports
+  link?: Link | null;
 };
 
 export function frontTopology(env: Record<string, string | undefined>): FrontTopology {
-  let key = env.BORGO_INTERNAL_KEY ?? "";
+  // the operator's, from BORGO_INTERNAL_KEY_FILE, or the variable (link.ts)
+  let key = internalKeyFromEnv(env);
   if (key.length < INTERNAL_KEY_MIN_LEN) {
     // said, not silent: an operator who set a short key and later tries it
     // by hand against the internal listener would be refused with no hint why
@@ -822,6 +989,7 @@ export function frontTopology(env: Record<string, string | undefined>): FrontTop
         throw new Error("borgo: BORGO_RENDER_PORT is not set: the process starting both halves resolves it before the topology");
       })(),
     key,
+    link: linkFromEnv(env),
   };
 }
 
@@ -838,7 +1006,8 @@ export const goFrontEnv = (t: FrontTopology): Record<string, string> => ({
   PORT: String(t.publicPort),
   API_PORT: String(t.apiPort),
   BORGO_INTERNAL_KEY: t.key,
-  BORGO_RENDER_URL: [t.renderPort, ...(t.otherRenderPorts ?? [])].map((port) => `http://127.0.0.1:${port}`).join(","),
+  // with a link the front finds the render service on the directory's socket, and is told no port
+  BORGO_RENDER_URL: t.link ? "" : [t.renderPort, ...(t.otherRenderPorts ?? [])].map((port) => `http://127.0.0.1:${port}`).join(","),
 });
 
 // what this process, or the one it spawns, needs to be the render service
@@ -864,7 +1033,10 @@ export function withoutRenderEnv(env: Record<string, string | undefined>): Recor
 // a loopback listener anyone on the box can drive, so it refuses to boot
 function renderSwitches(env: Record<string, string | undefined>) {
   const render = envBool("BORGO_RENDER", env.BORGO_RENDER, "a public front server") ?? false;
-  const internalKey = env.BORGO_INTERNAL_KEY ?? "";
+  const internalKey = render ? internalKeyFromEnv(env) : (env.BORGO_INTERNAL_KEY ?? "");
+  // the directory this process listens in, in place of a loopback port: a
+  // production deployment's, never borgo dev's
+  const link = render && !devMode(env) ? linkFromEnv(env) : null;
   if (render && internalKey.length < INTERNAL_KEY_MIN_LEN) {
     throw new Error(
       `borgo: BORGO_INTERNAL_KEY must be set to at least ${INTERNAL_KEY_MIN_LEN} bytes in render mode ` +
@@ -874,12 +1046,12 @@ function renderSwitches(env: Record<string, string | undefined>) {
   // no fallback port either: a render service that binds a fixed one meets
   // any other on the machine, and the front would not know where it went
   const renderPort = namedRenderPort(env);
-  if (render && renderPort === undefined) {
+  if (render && renderPort === undefined && !link) {
     throw new Error(
       "borgo: BORGO_RENDER_PORT must be set in render mode (borgo start and borgo dev set it, and the go front's BORGO_RENDER_URL names the same port)",
     );
   }
-  return { render, internalKey, renderPort: renderPort ?? 0 };
+  return { render, internalKey, renderPort: renderPort ?? 0, link };
 }
 
 export const goBinName = () => "api" + (process.platform === "win32" ? ".exe" : "");
@@ -999,9 +1171,14 @@ const emptyStream = () =>
 
 // set-cookies collected from the api ride out on whatever response ends the
 // request
-export function withCookies(res: Response, cookies: string[]): Response {
+// `before`: they were set before the answer's own, and the later of two of one name is the one a browser keeps
+export function withCookies(res: Response, cookies: string[], before = false): Response {
   if (!cookies.length) return res;
   const headers = new Headers(res.headers);
+  if (before) {
+    cookies = [...cookies, ...headers.getSetCookie()];
+    headers.delete("Set-Cookie");
+  }
   for (const c of cookies) headers.append("Set-Cookie", c);
   return new Response(res.body, { status: res.status, headers });
 }
@@ -1064,7 +1241,8 @@ export type ShellParts = {
   endProps: [string, string];
   // the tail of a hydrate=false page: no props, no client script - or the
   // islands entry, which hydrates only those
-  zeroJsEnd: { plain: string; islands: string };
+  // (`eager`: with the links to what that entry downloads for an island that is to live at once)
+  zeroJsEnd: { plain: string; islands: string; eager: string };
   // the client's script tag when it stands before the page, in <head>: a page
   // that ships no javascript is written without it
   clientInStart?: string;
@@ -1181,6 +1359,8 @@ function readAttributes(src: string, i: number): { to: number; attrs: TagAttr[] 
 }
 
 // where a <script> of index.html takes the nonce of the render it is part of
+// where the tag of the islands' entry says the key of the page's islands
+export const ISLANDS_SLOT = String.fromCharCode(1) + "borgo-islands" + String.fromCharCode(1);
 export const NONCE_SLOT = String.fromCharCode(1) + "borgo-nonce" + String.fromCharCode(1);
 
 // every <script> start tag of the shell, with the slot after its name. Read
@@ -1257,7 +1437,10 @@ export function withAssetOrigin(shell: string, origin: string): string {
   return `${moved.slice(0, at)}<meta name="${ASSET_ORIGIN_META}" content="${origin}">${moved.slice(at)}`;
 }
 
-export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = ""): ShellParts {
+// `devMark`: what a dev page sets window.__BORGO_DEV__ to, as script text:
+// 1, or the dev session's token, which the page's own dev client sends back
+// to /__borgo/dev (server.ts; dev-errors.ts says why it is the page that has it)
+export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = "", devMark = "1", islandModules: { entry: readonly string[]; react: readonly string[] } = { entry: [], react: [] }): ShellParts {
   const origin = dev ? "" : assetOrigin;
   let shell = withAssetOrigin(resolveAssetUrls(source, names), origin);
   const assets = `${origin}/assets/`;
@@ -1291,9 +1474,10 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   );
   const islandsSrc = names["islands-client.js"] ?? "islands-client.js";
   const clientInStart = start.match(clientScriptRe)?.[0];
-  const zeroJsTail = (islands: boolean) => {
-    const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "";
-    const inline = dev ? DEV_INLINE_CLIENT : "";
+  const zeroJsTail = (islands: readonly string[] | null) => {
+    const links = (islands ?? []).map((name) => `<link rel="modulepreload" href="${assets}${name}"${NONCE_SLOT}>`).join("");
+    const entry = islands ? `${links}<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"${ISLANDS_SLOT}></script>` : "";
+    const inline = dev ? DEV_INLINE_CLIENT.replace("window.__BORGO_DEV__=1;", () => `window.__BORGO_DEV__=${devMark};`).replace("<script>", `<script${NONCE_SLOT}>`) : "";
     if (!clientInStart) return end.replace(PROPS_SLOT, inline).replace(clientScriptRe, entry);
     // nothing to take the place of here: the islands' entry goes where the
     // props of a hydrated page would, or before the body closes
@@ -1302,16 +1486,16 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   };
   return {
     start,
-    scripts: shell.includes(NONCE_SLOT),
+    scripts: dev || shell.includes(NONCE_SLOT),
     title,
     head: splitAtHead(start),
     headNoTitle: splitAtHead(start.replace(/<title>.*?<\/title>/s, "")),
     endProps: splitAtProps(end),
-    zeroJsEnd: { plain: zeroJsTail(false), islands: zeroJsTail(true) },
+    zeroJsEnd: { plain: zeroJsTail(null), islands: zeroJsTail(islandModules.entry), eager: zeroJsTail([...islandModules.entry, ...islandModules.react]) },
     ...(clientInStart ? { clientInStart } : {}),
     // the shell's own language rides with its title: the document a page
     // with a lang of its own was rendered into no longer says what it was
-    stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? ";window.__BORGO_DEV__=1" : ""}</script>`,
+    stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? `;window.__BORGO_DEV__=${devMark}` : ""}</script>`,
   };
 }
 
@@ -1319,6 +1503,12 @@ export type LoaderResult = Record<string, unknown> | Response;
 
 // the messages the page ships, not every one the server holds: the title a
 // client navigation reads must be the one the document was written with
+// the build an answer is of, for the tab that compares it with its own
+const buildSaid = (options: { build?: string; buildFor?: (req: Request) => string }, req: Request): { build?: string } => {
+  const build = options.buildFor?.(req) ?? options.build;
+  return build ? { build } : {};
+};
+
 const headContextOf = (language: I18nPayload | null, site: Site | null = null, origin: string | null = null) => ({
   ...(language
     ? {
@@ -1327,7 +1517,7 @@ const headContextOf = (language: I18nPayload | null, site: Site | null = null, o
         ...(language.alternates ? { alternates: language.alternates } : {}),
       }
     : {}),
-  ...(site ? { site } : {}),
+  ...placeFact(site),
   // a site's origin is the one origin of what is served for it
   ...((site?.origin ?? origin) ? { origin: (site?.origin ?? origin)! } : {}),
 });
@@ -1342,8 +1532,8 @@ function actionLanguage(options: ActionOptions, req: Request, route: Route): { l
 export const I18N_SCRIPT_ID = "borgo-i18n";
 // the site of sites.ts the document was served for, read by useSite in the browser
 export const SITE_SCRIPT_ID = "borgo-site";
-const siteScript = (site: Site, nonceAttr: string) =>
-  `<script type="application/json" id="${SITE_SCRIPT_ID}"${nonceAttr}>${scriptJson(site)}</script>`;
+const siteScript = (site: Site, nonceAttr: string, tenantStamp?: string) =>
+  tenantStamp ? `<script type="application/json" id="${TENANT_SCRIPT_ID}" data-v="${tenantStamp}"${nonceAttr}>${scriptJson(site)}</script>` : `<script type="application/json" id="${SITE_SCRIPT_ID}"${nonceAttr}>${scriptJson(site)}</script>`;
 // the origin a head is told (HeadContext.origin) in an app without sites.ts,
 // for the head a client navigation writes: the same on both sides
 export const ORIGIN_SCRIPT_ID = "borgo-origin";
@@ -1351,13 +1541,26 @@ const originScript = (origin: string, nonceAttr: string) =>
   `<script type="application/json" id="${ORIGIN_SCRIPT_ID}"${nonceAttr}>${scriptJson(origin)}</script>`;
 // the nonce of the response, like every other script of the document,
 // json or not: a policy that names the nonce is read the same on every tag
+const navScript = (nav: readonly unknown[]) => `;window.__BORGO_NAV__=${scriptJson(nav)}`;
 const i18nScript = (language: I18nPayload, nonceAttr: string) =>
   `<script type="application/json" id="${I18N_SCRIPT_ID}"${nonceAttr}>${scriptJson(language)}</script>`;
 
 export type RenderPageOptions = {
   dev: boolean;
+  // told when the headers of a page have left, and when it is drawn to its end (api-context.ts)
+  page?: { left(req: Request): void; over(req: Request): void };
+  // BORGO_ENGINE=2, a page that says hydrate = false: the "use client" boundaries the renderer wrote into the
+  // body, asked for once the body is rendered - what the page's script carries, and the entry that hydrates them
+  // (server.ts). Absent, or null for a page that drew none: the document ends as it always did
+  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[]; wait?: string; kept?: boolean } | null;
+  // what is written in front of the last scripts of a server page, told what stands before them (keep-server.ts, ending)
+  ending?: (end: PageEnd) => string;
   shell: ShellParts;
   security: Security | null;
+  // (BORGO_NAVIGATION) what a tab that begins with this page is told: window.__BORGO_NAV__ of tab.ts
+  nav?: () => readonly unknown[];
+  // the address of the entry that brings the way to the next page to one of islands alone
+  navEntry?: string;
   // attributes minted onto a fresh csrf cookie (path, samesite, secure)
   csrfCookieAttrs: string;
   // a render whose output may be served to more than one visitor (isr): no
@@ -1387,6 +1590,9 @@ export type RenderPageOptions = {
   // the scripts of client/ the route's page and layouts ask for, as the
   // tags of its head, each carrying this render's nonce
   entryTags?: (route: Route, nonceAttr: string, preloaded: ReadonlySet<string>) => string;
+  // the islands of other frameworks, in an app that has any: those of one
+  // document, which are told of `page` where it does not hydrate
+  adapterIslands?: (page: PageIslands | null) => import("./adapter-server").DocumentIslands;
   // the theme the visitor's cookie asks for, in an app with theme.ts: on
   // <html> from the first byte, and what useTheme reads on the server
   theme?: (req: Request) => Theme | null;
@@ -1401,6 +1607,11 @@ export type RenderPageOptions = {
   // that site - its feeds and its analytics in the head
   site?: (req: Request) => Site | null;
   shellFor?: (req: Request) => ShellParts;
+  // in an app with tenants, where site is the request's tenant: what a tab
+  // compares a later answer with
+  tenantStamp?: (req: Request) => string;
+  // ...and whether its origin is https, where the csrf cookie is Secure
+  tenantSecure?: (req: Request) => boolean;
   // in an app without sites.ts: the origin its addresses are written under,
   // i18n.ts's or BORGO_ORIGIN's, which a head is told. Configuration, read
   // at boot: nothing of a request
@@ -1429,7 +1640,7 @@ export type RenderStream = AsyncIterable<Uint8Array> & {
 // whether a promise has already settled as fulfilled, asked without waiting
 // on it: a reaction attached to a settled promise runs before the
 // continuation of an await queued after it. A pending or rejected one is no
-const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<boolean> => {
+export const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<boolean> => {
   if (!promise) return false;
   let fulfilled = false;
   promise.then(
@@ -1440,11 +1651,160 @@ const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<bool
   return fulfilled;
 };
 
+// What stands around a page whoever draws it - its document, or the answer to a navigation: the language, the head as
+// the page and its cards say it, and the contexts a component reads
+export type PageParts = Pick<RenderPageOptions, "site" | "i18n" | "origin" | "cardHead" | "theme" | "axes">;
+export function pageParts(req: Request, route: Route, params: RouteParamValues, status: number, props: Record<string, unknown>, options: PageParts, held?: string | null) {
+  // (the page is drawn here with its messages; what is said to a tab that holds them goes without)
+  const dressed = pageAround(req, route, params, options);
+  const { site, language } = dressed;
+  const told = held ? (options.i18n?.(req, route, params, held) ?? null) : language;
+  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
+  const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
+  return { ...dressed, told, head };
+}
+// (what of it a part of a page has too, which is drawn without its page)
+export function pageAround(req: Request, route: Route, params: RouteParamValues, options: Pick<PageParts, "site" | "i18n" | "theme" | "axes">) {
+  const site = options.site?.(req) ?? null;
+  const language = options.i18n?.(req, route, params) ?? null;
+  const theme = options.theme?.(req) ?? null;
+  const axes = options.axes?.(req);
+  return { site, language, theme, axes, around: (element: import("react").ReactNode) => withTheme(withSite(withI18n(element, language), site), theme, axes) };
+}
+
 const gatherBody = async (chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array> => {
   const parts: Uint8Array[] = [];
   for await (const chunk of chunks) parts.push(chunk);
   return Buffer.concat(parts);
 };
+
+// (not a generator: its return() would wait for the part under way, and a reader who goes away ends the render)
+const seen = (chunks: AsyncIterable<Uint8Array>, told: PageIslands): AsyncIterable<Uint8Array> => ({
+  [Symbol.asyncIterator]() {
+    const parts = chunks[Symbol.asyncIterator]();
+    return {
+      async next() {
+        const part = await parts.next();
+        if (!part.done) told.see(part.value);
+        return part;
+      },
+      return: async () => (await parts.return?.()) ?? { done: true, value: undefined },
+    };
+  },
+});
+
+// The token of a request's forms, and what its cookie is called: over https the
+// cookie has the name no sibling can set, and a bare one - of 1.x, or tossed -
+// is replaced by a fresh token and never adopted
+function formCookie(req: Request, options: Pick<RenderPageOptions, "csrfCookieAttrs" | "tenantSecure">) {
+  const attrs = options.csrfCookieAttrs;
+  const csrfCookieAttrs = options.tenantSecure?.(req) && !attrs.includes("Secure") ? `${attrs}; Secure` : attrs;
+  const cookieHeader = req.headers.get("cookie");
+  const csrfCookie = csrfCookieAttrs.includes("Secure") ? HOST_PREFIX + CSRF_COOKIE : CSRF_COOKIE;
+  const readable = csrfCookie === CSRF_COOKIE || hasCookie(cookieHeader, csrfCookie);
+  return { csrfCookie, csrfCookieAttrs, cookieHeader, cookieToken: readable ? csrfCookieValue(cookieHeader) : "" };
+}
+// ...set by the document itself, where its headers have left
+const cookieScript = (name: string, token: string, attrs: string, nonceAttr: string) =>
+  `<script${nonceAttr}>document.cookie=${scriptJson(`${name}=`)}+${maskedTokenScript(token)}+${scriptJson(`; ${attrs}`)}</script>`;
+
+// What a page that never hydrates tells the browser before its islands' own
+// scripts: nothing, where it drew no client component and no island of React's
+function serverScripts(
+  req: Request,
+  options: Pick<RenderPageOptions, "nav" | "navEntry" | "tenantStamp" | "origin">,
+  { bound, reacts, shell, policy, language, site, nonceAttr, redactText }: { bound: ReturnType<NonNullable<RenderPageOptions["boundaries"]>>; reacts: boolean; shell: ShellParts; policy: string; language: I18nPayload | null; site: Site | null; nonceAttr: string; redactText: (text: string) => string },
+): string {
+  // (a tab that goes on by data may come to a hydrated page, which writes its head in the browser and asks for the origin)
+  // (one of islands alone is given the entry of a page with no client component of its own: the way to the next page is there)
+  const roads = !bound && reacts && options.nav ? options.navEntry : undefined;
+  const tab = (bound || roads) && options.nav ? navScript(options.nav()) + policy + shell.stateTail.slice(0, -"</script>".length) : undefined;
+  const said = reacts || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : tab && options.origin ? originScript(options.origin, nonceAttr) : "") : "";
+  return said + (bound ? boundaryTail(tab ? { ...bound, nav: tab } : bound, nonceAttr, redactText) : roads ? `<script${nonceAttr}>${tab!.slice(1)}</script><script type="module" src="${escapeHtml(roads)}"${nonceAttr}></script>` : "");
+}
+
+/**
+ * The parts of a kept page that are one visitor's (live-server.ts), as lines
+ * the front reads: ["v"] at once, then ["p", n, html], ["x", n] for one that
+ * failed or ["b", n] for one that bars the page from being kept, as each is
+ * drawn, and ["z", html] - the end of the page, with what the parts need of it.
+ * ["c", html] comes before the first part with a form, once: its cookie, which
+ * a form that is there already is not to wait for the slowest part to have.
+ */
+export function renderLive(
+  req: Request,
+  route: Route,
+  params: RouteParamValues,
+  options: RenderPageOptions,
+  ask: LiveAsk,
+  draw: (part: LivePart, n: number, around: (element: import("react").ReactElement) => import("react").ReactNode, nonce: string) => Promise<DrawnPart>,
+): Response {
+  const { redactText = (text) => text, randomToken = () => crypto.randomUUID().replaceAll("-", "") } = options;
+  const { nonce, page } = ask;
+  const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
+  const { csrfCookie, csrfCookieAttrs, cookieToken } = formCookie(req, options);
+  const csrfToken = cookieToken || randomToken();
+  let formed = false;
+  let cookied = Boolean(cookieToken);
+  const { site, language, around: dressed } = pageAround(req, route, params, options);
+  const told = new PageIslands(randomToken, page.islands, page.token);
+  const adapters = options.adapterIslands?.(told);
+  if (adapters) adapters.resume(page.adapters);
+  const islands = { rendered: 0 };
+  const watch: import("./adapter-islands").IslandWatch = () => void islands.rendered++;
+  watch.react = told;
+  if (adapters) watch.adapter = adapters;
+  const around = (element: import("react").ReactNode) => withCsrf(dressed(withIslandWatch(element, watch)), csrfToken, () => (formed = true));
+  const shell = options.shellFor?.(req) ?? options.shell;
+  const ending = (): string => {
+    const reacts = islands.rendered > (adapters?.count ?? 0);
+    const policy = routeCsp(route).key ? `;window.__BORGO_CSP__=${scriptJson(routeCsp(route).key)}` : "";
+    const { table, tag, eager } = told.tail(redactText);
+    return (
+      (reacts && !page.reacts && !page.bound ? serverScripts(req, options, { bound: null, reacts, shell, policy, language, site, nonceAttr, redactText }) : "") +
+      table +
+      (adapters?.tail(nonceAttr, tag) ?? "") +
+      (reacts || page.reacts ? shell.zeroJsEnd[eager ? "eager" : "islands"].replace(ISLANDS_SLOT, tag) : shell.zeroJsEnd.plain).replaceAll(NONCE_SLOT, nonceAttr)
+    );
+  };
+  return partsAnswer(ask.parts, async (part, n, say) => {
+    const drawn = await draw(part, n, around, nonce);
+    if (formed && !cookied) {
+      cookied = true;
+      say("c", cookieScript(csrfCookie, csrfToken, csrfCookieAttrs, nonceAttr));
+    }
+    return "html" in drawn ? { html: redactText(told.settled(drawn.html)) } : drawn;
+  }, ending, options.onError ?? console.error);
+}
+
+// The parts of a page as the front reads them (isr_live.go), each when it is there
+export function partsAnswer(parts: LivePart[], draw: (part: LivePart, n: number, say: (...line: unknown[]) => void) => Promise<DrawnPart>, ending: () => string, onError: (error: unknown) => unknown): Response {
+  let gone = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const say = (...line: unknown[]) => {
+        if (!gone) controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
+      };
+      say("v");
+      void Promise.all(
+        parts.map(async (part, n) => {
+          const drawn = await draw(part, n, say);
+          if ("html" in drawn) say("p", n, drawn.html);
+          else say("bar" in drawn ? "b" : "x", n);
+        }),
+      )
+        .then(() => say("z", ending()))
+        .catch(onError)
+        .finally(() => {
+          if (!gone) controller.close();
+        });
+    },
+    cancel() {
+      gone = true;
+    },
+  });
+  return new Response(body, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "private, no-store", [LIVE_HEADER]: "1" } });
+}
 
 export async function renderPage(
   req: Request,
@@ -1458,7 +1818,6 @@ export async function renderPage(
   const {
     dev,
     security,
-    csrfCookieAttrs,
     runLoader,
     compose,
     renderToStream,
@@ -1468,7 +1827,6 @@ export async function renderPage(
   } = options;
 
   const shell = options.shellFor?.(req) ?? options.shell;
-  const site = options.site?.(req) ?? null;
   const apiCookies = [...extraCookies];
   const loaded = await runLoader(req, route, params, (c) => apiCookies.push(...c));
   // a loader may short-circuit with a response, e.g. redirect() as a guard
@@ -1479,8 +1837,8 @@ export async function renderPage(
   // nothing: a token frozen into a copy served to everyone matches nobody's
   // cookie, so the field renders empty and the cache's residue check refuses
   // the page rather than sharing a broken form that looks like a working one
-  const cookieHeader = req.headers.get("cookie");
-  const cookieToken = options.sharedRender ? "" : csrfCookieValue(cookieHeader);
+  const { csrfCookie, csrfCookieAttrs, cookieHeader, cookieToken: held } = formCookie(req, options);
+  const cookieToken = options.sharedRender ? "" : held;
   const csrfToken = options.sharedRender ? "" : cookieToken || randomToken();
   // The cookie is issued to a browser that has a use for it, and a page
   // nobody posts from sets none. Three uses: a <CsrfField /> rendered into
@@ -1489,7 +1847,7 @@ export async function renderPage(
   // which a fresh one replaces. Under all three, a post from another origin
   // is refused by the browser's own word (foreignOrigin), token or not
   const csrf = { used: false, sent: false };
-  const unreadable = !cookieToken && hasCookie(cookieHeader, CSRF_COOKIE);
+  const unreadable = !cookieToken && hasOwnCookie(cookieHeader, CSRF_COOKIE);
   const mintable = !cookieToken && !options.sharedRender;
 
   // minted before the render: react's own suspense scripts need the nonce
@@ -1501,26 +1859,34 @@ export async function renderPage(
   // render already in flight would be walked to the end for nobody
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
-  const language = options.i18n?.(req, route, params) ?? null;
-  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
-  const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
+  const { site, language, head, theme, axes, around } = pageParts(req, route, params, status, props, options);
   // whether an <Island> rendered, wherever it sits: the page, a layout, a
   // component either of them draws. Read when the stream has ended, which
   // is after every suspense boundary has resolved
-  const islands = { rendered: false };
-  const theme = options.theme?.(req) ?? null;
-  const axes = options.axes?.(req);
+  const islands = { rendered: 0 };
+  // what is mounted on a page that does not hydrate, and with what: said once, at its end (island-table.ts)
+  const told = route.module.hydrate === false ? new PageIslands(randomToken) : null;
+  const adapters = options.adapterIslands?.(told);
+  const watch: import("./adapter-islands").IslandWatch = () => void islands.rendered++;
+  if (told) watch.react = told;
+  if (adapters) watch.adapter = adapters;
   const tree = withCsrf(
-    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme, axes),
+    around(withIslandWatch(compose(route, props), watch)),
     csrfToken,
     () => (csrf.used = true),
   );
-  const stream = await renderToStream(tree, {
-    nonce: nonce || undefined,
-    onError(error) {
-      onError(error);
-    },
-  });
+  let stream: Awaited<ReturnType<typeof renderToStream>>;
+  try {
+    stream = await renderToStream(tree, {
+      nonce: nonce || undefined,
+      onError(error) {
+        onError(error);
+      },
+    });
+  } catch (error) {
+    options.page?.over(req);
+    throw error;
+  }
 
   // filled before anything rendered joins the shell: a slot in rendered
   // text must never become a nonce
@@ -1536,6 +1902,8 @@ export async function renderPage(
   // the entries of client/ are borgo's own markup, from the build's record:
   // past the redaction, and without a chunk the page's own preloads named
   injected += options.entryTags?.(route, nonceAttr, new Set(preloads)) ?? "";
+  // the islands of other frameworks the first part drew: their stylesheets, in time for it
+  if (adapters) injected += adapters.headHtml(nonceAttr, redactText);
   // the vitals script, borgo's own as well, on every page - one that ships no
   // javascript of its own too: what a visitor waits for is measured where
   // nothing hydrates as much as where something does
@@ -1558,34 +1926,46 @@ export async function renderPage(
   // what renders in the browser is told the language too: the islands of a
   // page without a bundle, and the page that hydrates. Written once the body
   // has streamed: only then is it known whether an island rendered
+  // the policy this document was served under, when the page adds to it:
+  // a client navigation to a page under another one is the browser's
+  const policy = pageCsp.key ? `;window.__BORGO_CSP__=${scriptJson(pageCsp.key)}` : "";
   const end = (): string => {
+    options.page?.over(req);
     if (route.module.hydrate === false) {
       // no props and no client script; islands get their own entry, and a
       // page that rendered none ships no javascript at all
-      const said = islands.rendered ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "") : "";
-      return said + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+      const bound = options.boundaries?.() ?? null;
+      const reacts = islands.rendered > (adapters?.count ?? 0);
+      const scripts = serverScripts(req, options, { bound, reacts, shell, policy, language, site, nonceAttr, redactText });
+      // (the children that wait are in it, with the markers of their islands)
+      told!.see(encoder.encode(scripts));
+      const { table, tag, eager } = told!.tail(redactText);
+      return (
+        scripts +
+        (options.ending?.({ bound: bound !== null, token: bound?.records[0] as string | undefined, reacts, adapters: adapters?.state() ?? null, islands: told!.state() }) ?? "") +
+        table +
+        (adapters?.tail(nonceAttr, tag) ?? "") +
+        fill(reacts ? shell.zeroJsEnd[eager ? "eager" : "islands"].replace(ISLANDS_SLOT, tag) : shell.zeroJsEnd.plain)
+      );
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head
     const said =
       (language ? i18nScript(language, nonceAttr) : "") +
-      (site ? siteScript(site, nonceAttr) : options.origin ? originScript(options.origin, nonceAttr) : "");
+      (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : options.origin ? originScript(options.origin, nonceAttr) : "");
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at
     // addresses of other pages. The client hydrates what it is told was
     // rendered, not what it would have matched
-    // the policy this document was served under, when the page adds to it:
-    // a client navigation to a page under another one is the browser's
-    const policy = pageCsp.key ? `;window.__BORGO_CSP__=${scriptJson(pageCsp.key)}` : "";
-    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${policy}${shell.stateTail}${fill(shell.endProps[1])}`;
+    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${policy}${options.nav ? navScript(options.nav()) : ""}${shell.stateTail}${fill(shell.endProps[1])}`;
   };
 
   // the shell is rendered: a field in it has been read by now
   const signedIn =
-    hasCookie(cookieHeader, "borgo_session") || apiCookies.some((cookie) => /^\s*borgo_session=[^;\s]/.test(cookie));
+    hasOwnCookie(cookieHeader, "borgo_session") || apiCookies.some((cookie) => /^\s*(?:__Host-)?borgo_session=[^;\s]/.test(cookie));
   if (mintable && (csrf.used || signedIn || unreadable)) {
-    apiCookies.push(`${CSRF_COOKIE}=${csrfToken}; ${csrfCookieAttrs}`);
+    apiCookies.push(`${csrfCookie}=${csrfToken}; ${csrfCookieAttrs}`);
     csrf.sent = true;
   }
   // A field under a suspense boundary is read after the headers have left.
@@ -1595,9 +1975,7 @@ export async function renderPage(
   // nothing, and one whose script is refused is still covered by the
   // browser's word on who posted
   const lateCookie = () =>
-    mintable && csrf.used && !csrf.sent
-      ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${CSRF_COOKIE}=`)}+${maskedTokenScript(csrfToken)}+${scriptJson(`; ${csrfCookieAttrs}`)}</script>`
-      : "";
+    mintable && csrf.used && !csrf.sent ? cookieScript(csrfCookie, csrfToken, csrfCookieAttrs, nonceAttr) : "";
 
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
@@ -1612,8 +1990,9 @@ export async function renderPage(
     if (policy) headers.set("Content-Security-Policy", policy);
   } else if (nonce) headers.set("Content-Security-Policy", security!.cspFor(nonce));
   for (const c of apiCookies) headers.append("Set-Cookie", c);
+  options.page?.left(req);
   // gzip only, brotli is too slow for dynamic responses
-  const gzip = !dev && !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
+  const gzip = !dev && !!pickEncoding(req.headers.get("accept-encoding"), GZIP);
   if (gzip) headers.set("Content-Encoding", "gzip");
 
   // A render with nothing pending leaves as one body: the shell, react's
@@ -1629,6 +2008,7 @@ export async function renderPage(
   // costs the fast path, never correctness
   if (await fulfilledNow(stream.allReady)) {
     const rendered = await (stream.whole ? stream.whole() : gatherBody(stream));
+    told?.see(rendered);
     const document = Buffer.concat([encoder.encode(start), rendered, encoder.encode(lateCookie() + end())]);
     const sent = gzip ? Bun.gzipSync(document) : document;
     headers.set("Content-Length", String(sent.byteLength));
@@ -1636,7 +2016,7 @@ export async function renderPage(
   }
 
   // react-dom's bun build misbehaves under a manual reader pump
-  const body = documentStream(start, stream, () => lateCookie() + end());
+  const body = documentStream(start, told ? seen(stream, told) : stream, () => lateCookie() + end());
   // no length: a stream's is unknown up front
   return new Response(gzip ? gzipStream(body) : body, { status, headers });
 }
@@ -1664,7 +2044,7 @@ export function carryHeaders(from: Response, json: Response): Response {
 export function freshCookieRequest(req: Request, setCookies: string[]): Request {
   if (!setCookies.length) return req;
   const headers = new Headers(req.headers);
-  const cookie = freshCookieHeader(req.headers.get("cookie"), setCookies);
+  const cookie = freshCookieHeader(req.headers.get("cookie"), setCookies, pageAddress(req, true));
   if (cookie) headers.set("cookie", cookie);
   else headers.delete("cookie");
   return new Request(req.url, { method: req.method, headers });
@@ -1672,6 +2052,41 @@ export function freshCookieRequest(req: Request, setCookies: string[]): Request 
 
 // the match a request already did, handed on
 export type RouteMatch = { route: Route; params: RouteParamValues };
+
+// An entry of the context that says when it is read. For all else it is the
+// plain property it stands for: assigned, redefined, deleted or copied, it is
+// the loader's own from there on, on the object that was written to
+function toldWhenRead<T extends object>(ctx: T, name: string, read: () => unknown): T {
+  return Object.defineProperty(ctx, name, {
+    enumerable: true,
+    configurable: true,
+    get: read,
+    set(this: object, value: unknown) {
+      Object.defineProperty(this, name, { value, enumerable: true, configurable: true, writable: true });
+    },
+  });
+}
+
+// The request of the copy everybody is served, as a page's loader is given it.
+// It has nobody's cookie; who asks for one is told on, since the page they get
+// is the one of who is not signed in. A clone of it says nothing
+function nobodysRequest(req: Request, read: (what: string) => void): Request {
+  const own = new Request(req.url, { headers: req.headers });
+  // (the number of the visit that caused it, for borgo's own calls)
+  for (const name of ["traceparent", "tracestate"]) own.headers.delete(name);
+  for (const method of ["get", "has"] as const) {
+    const real = Headers.prototype[method];
+    Object.defineProperty(own.headers, method, {
+      configurable: true,
+      writable: true,
+      value: (name: string) => {
+        if (/^(cookie|authorization|user-agent|x-forwarded-for)$/i.test(name)) read(`the ${name.toLowerCase()} header`);
+        return (real as (this: Headers, name: string) => unknown).call(own.headers, name);
+      },
+    });
+  }
+  return own;
+}
 
 export type RunLoaderFn = (
   req: Request,
@@ -1716,14 +2131,29 @@ export function routeLoaders(wiring: {
   // whether the request is the go front's cache asking for the copy every
   // visitor is served, and where to say that a loader read the country there
   sharedRender?: (req: Request) => boolean;
+  // told what a loader reads of a visitor in that copy, where nobody is there: null in an app that does not ask (keep-server.ts)
+  sharedRead?: (req: Request) => ((what: string) => void) | null;
+  // told that one read the session in it, in any app: who keeps the copy says so, once it is one
+  sharedSession?: (req: Request) => void;
+  // the request as the page is told of it: a navigation by data asks for the page's own address (navigation-server.ts)
+  told?: (req: Request) => Request;
+  // a request made here for work that is part of another: what it calls is counted with that one (visits.ts)
+  partOf?: (own: Request, req: Request) => void;
+  // what the request may ask of borgo-framework/permissions
+  permissionsFor?: (req: Request) => GivenPermissions;
+  // whether the request draws the copy of a page whose guards run for each visitor before it is sent
+  verdictFirst?: (req: Request, route: Route) => boolean;
   warn?: (line: string) => void;
-}): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
+}): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]>; askGuards: NonNullable<ActionOptions["runGuards"]>; leftLets: (req: Request, route: Route, onSetCookie: (cookies: string[]) => void) => Promise<boolean> } {
   const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, siteFor, sharedRender } = wiring;
   const warn = wiring.warn ?? ((line: string) => console.error(line));
   // said once per page: a shared copy is rendered for nobody, so the country
   // it reads is "" for every visitor it is served to
   const warnedShared = new Set<string>();
-  const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
+  // (2.0) a slot's loader is one of the route's, as a layout's is
+  const framed = (route: Route) =>
+    route.layouts.some((layout) => layout.loader) || (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
+  const guarded = (route: Route) => routeGuards(route).length > 0;
   const context = (
     req: Request,
     asked: Request,
@@ -1731,50 +2161,112 @@ export function routeLoaders(wiring: {
     params: RouteParamValues,
     onSetCookie?: (cookies: string[]) => void,
   ): LoaderContext<RouteParamValues> => {
+    if (asked !== req) wiring.partOf?.(asked, req);
     const lang = languageFor?.(req, route);
     const country = countryFor?.(req) ?? "";
     const theme = themeFor?.(req);
     const site = siteFor?.(req) ?? null;
     const shared = sharedRender?.(req) ?? false;
     const ctx: LoaderContext<RouteParamValues> = {
-      request: asked,
+      request: asked === req ? (wiring.told?.(req) ?? req) : asked,
       params,
       api: apiFor(asked, onSetCookie),
       apiUrl,
       session: sessionFor(req),
       locals: localsFor(req),
+      // filled by the route's guards before a loader reads it (loadRoute, guardRoute)
+      guarded: {} as GuardData,
       once: onceFor(),
       ...(lang ? { lang } : {}),
       t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
       country,
       ...(theme ? { theme } : {}),
-      ...(site ? { site } : {}),
+      ...placeFact(site),
+      ...(wiring.permissionsFor ?? nobodysPermissions)(req),
     };
-    if (!shared) return ctx;
-    return Object.defineProperty(ctx, "country", {
-      enumerable: true,
-      get() {
-        if (!warnedShared.has(route.file)) {
-          warnedShared.add(route.file);
-          warn(
-            `pages/${route.file} read the visitor's country while rendering the copy the cache shares with every visitor: it is "" there. Decide by country in middleware.ts or api/middleware.go, or leave revalidate off this page`,
-          );
-        }
-        return country;
-      },
+    if (!shared) return plainContext(ctx);
+    const read = wiring.sharedRead?.(req);
+    const noted = (name: "session" | "locals", told: () => void) => {
+      const value = ctx[name];
+      toldWhenRead(ctx, name, () => (told(), value));
+    };
+    noted("session", () => (read?.("the session"), wiring.sharedSession?.(req)));
+    if (read) {
+      noted("locals", () => read("the locals of api/middleware.go"));
+      ctx.request = nobodysRequest(ctx.request, read);
+    }
+    return toldWhenRead(ctx, "country", () => {
+      read?.("the visitor's country");
+      if (!warnedShared.has(route.file)) {
+        warnedShared.add(route.file);
+        warn(
+          `pages/${route.file} read the visitor's country while rendering the copy the cache shares with every visitor: it is "" there. Decide by country in middleware.ts or api/middleware.go, or leave revalidate off this page`,
+        );
+      }
+      return country;
     });
   };
+  // the route without its guards: they are asked before the copy is sent (askGuards), and what
+  // they hand down is one visitor's
+  const unguarded = (req: Request, route: Route): Route => {
+    const read = wiring.sharedRead?.(req);
+    const loads = <T extends { loader?: unknown }>(one: T): T => {
+      const loader = one.loader as ((ctx: object) => unknown) | undefined;
+      if (typeof loader !== "function") return one;
+      const get = () => (read?.("what the guard handed down"), {});
+      return { ...one, loader: (ctx: object) => loader(toldWhenRead(Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)), "guarded", get)) };
+    };
+    return {
+      ...route,
+      module: { ...loads(route.module), guard: undefined },
+      layouts: route.layouts.map((layout) => ({ ...loads(layout), guard: undefined })),
+      ...(route.slots ? { slots: route.slots.map((slots) => Object.fromEntries(Object.entries(slots).map(([name, slot]) => [name, loads(slot)]))) } : {}),
+    } as Route;
+  };
   return {
+    // the guards alone, as they run in front of the loaders: for a page that is kept, whose parts are asked for
+    askGuards: (req, route, params, onSetCookie) => (guarded(route) ? guardRoute({ ...route, layouts: route.layouts.map((layout) => ({ ...layout, loader: undefined })) }, context(req, req, route, params, onSetCookie)) : Promise.resolve(null)),
+    // whether the page being left lets this visitor in, and `route`, an interceptor's, may be shown over it. Asked by a
+    // request for it: the browser says the path it leaves and no more, so that has this one's headers, no query and no
+    // body. However it refuses, the page asked for is opened as any other, by its own rules; nobody asked for this one,
+    // so it answers nobody, and its failure is a line in the log
+    leftLets: async (req, route, onSetCookie) => {
+      const { left } = route;
+      if (!left) return true;
+      const at = new URL(req.url);
+      at.pathname = left.at;
+      at.search = "";
+      const asked = new Request(at, { headers: (wiring.told?.(req) ?? req).headers, signal: req.signal });
+      try {
+        return await passLeft(left, context(req, asked, left.route, left.params, onSetCookie));
+      } catch (error) {
+        // (a question nobody answered is in the log already, with its reason)
+        if (!isHangUp(req, error) && !isUndecided(error)) warn(`pages/${route.file} is not shown over pages/${left.route.file}, which failed to load: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      }
+    },
     runLoader: (req, route, params, onSetCookie) =>
-      route.module.loader || framed(route)
+      route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
-          loadRoute(route, context(req, req, route, params, onSetCookie), { bare: route === serverError })
+          // the copy for whoever the guards let in: they are asked before it is sent (askGuards)
+          loadRoute(wiring.verdictFirst?.(req, route) ? unguarded(req, route) : route, context(req, req, route, params, onSetCookie), {
+            bare: route === serverError,
+            // a slot that failed to load is shown as failed, and said here: nothing else would
+            onSlotError: (error, slot) => {
+              if (isHangUp(req, error)) return;
+              noteSlotFailure(req, slot);
+              warn(`the slot ${slot} of pages/${route.file} failed to load: ${error instanceof Error ? error.message : String(error)}`);
+              reportServerError(error, { request: req });
+            },
+          })
         : Promise.resolve({}),
     // a layout's loader is heard before a form action runs, on a request of
     // its own: the action's body is the action's to read
+    // (2.0) and so are the route's guards, the page's own included; what they
+    // hand down is kept for the action
     runGuards: (req, route, params, onSetCookie) =>
-      framed(route)
-        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), route, params, onSetCookie))
+      framed(route) || guarded(route)
+        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), route, params, onSetCookie), (handed) => rememberGuarded(req, handed))
         : Promise.resolve(null),
   };
 }
@@ -1795,6 +2287,8 @@ export type ActionOptions = {
   dev: boolean;
   // the build the answer's props were made by, as in PropsOptions
   build?: string;
+  // in an app with tenants: the build and the tenant the answer is of
+  buildFor?: (req: Request) => string;
   // raw base url handed to the action, for anything the typed client misses
   apiUrl: string;
   // the _500 page, rendered when an enhanced action throws in production
@@ -1817,6 +2311,9 @@ export type ActionOptions = {
   countryFor?: (req: Request) => string;
   // the site of sites.ts the request is for; absent without one
   siteFor?: (req: Request) => Site | null;
+  permissionsFor?: (req: Request) => GivenPermissions;
+  // a request made here in the place of another (routeLoaders)
+  partOf?: (own: Request, req: Request) => void;
   runLoader: RunLoaderFn;
   // the layouts' loaders alone, before an action: a Response refuses it
   runGuards?: (
@@ -1828,9 +2325,12 @@ export type ActionOptions = {
   renderPage: RenderPageFn;
   sendJson: SendJsonFn;
   // overlayHtml in dev; never called in production
-  renderOverlay: (error: unknown) => string;
+  // `request`: what was asked for, which the overlay names as the route
+  renderOverlay: (error: unknown, request?: Request) => string;
   // injectable for tests
   onError?: (value: unknown) => void;
+  // the answer is the app's own Response, whose body may still be running
+  onAppResponse?: () => void;
 };
 
 // what bun's request.formData() throws for a body it cannot read as a form:
@@ -1917,9 +2417,15 @@ export async function runAction(
     const limited = await limitRequestBody(original, maxBody);
     if (limited === null) return bodyTooLarge(maxBody);
     const req = limited;
+    options.partOf?.(req, original);
     if (await rejectsCsrf(req)) {
       if (wantsJson) return actionJson({ csrf: true }, { status: 403 });
-      return new Response("invalid csrf token", { status: 403 });
+      // the first line is the whole answer in production; borgo dev, where
+      // the check is first met, says which mistake it is (2.0)
+      const why = dev
+        ? `\n\n${original.method} ${new URL(original.url).pathname}: ${await csrfRefusalCause(req)}\n\n(this explanation is borgo dev's: in production the answer is the first line alone. docs/security.md has the check; BORGO_CSRF=0 switches it off.)\n`
+        : "";
+      return new Response(`invalid csrf token${why}`, { status: 403 });
     }
     const apiCookies: string[] = [];
     try {
@@ -1942,12 +2448,15 @@ export async function runAction(
         apiUrl,
         session: sessionFor(req),
         locals: localsFor(req),
+        guarded: guardedOf(req),
         ...actionLanguage(options, req, target.route),
         country: countryFor(req),
         action: actionName ?? "default",
-        ...(options.siteFor?.(req) ? { site: options.siteFor(req)! } : {}),
+        ...placeFact(options.siteFor?.(req)),
+        ...(options.permissionsFor ?? nobodysPermissions)(req),
       });
       if (result instanceof Response) {
+        options.onAppResponse?.();
         const location = result.headers.get("Location");
         if (wantsJson && location) {
           return withCookies(carryHeaders(result, actionJson({ redirect: location })), apiCookies);
@@ -1959,6 +2468,7 @@ export async function runAction(
         return withCookies(result, apiCookies);
       }
       const freshReq = freshCookieRequest(req, apiCookies);
+      options.partOf?.(freshReq, original);
       if (wantsJson) {
         const loaded = await runLoader(freshReq, target.route, target.params, (c) =>
           apiCookies.push(...c),
@@ -1970,7 +2480,7 @@ export async function runAction(
           }
           return withCookies(loaded, apiCookies);
         }
-        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file, ...(options.build ? { build: options.build } : {}) }), apiCookies);
+        return withCookies(actionJson({ props: propsForBrowser(target.route, loaded), actionData: result, route: target.route.file, ...buildSaid(options, req) }), apiCookies);
       }
       // awaited, not returned: the catch below must see this render fail
       return await renderPage(
@@ -2001,12 +2511,13 @@ export async function runAction(
         );
       }
       if (!wantsJson && !apiCookies.length) throw error;
-      onError(error);
+      // one nobody decided is in the log already, with its reason
+      if (!isUndecided(error)) onError(error);
       if (!wantsJson) {
         if (dev) {
           return withCookies(
-            new Response(renderOverlay(error), {
-              status: 500,
+            new Response(renderOverlay(error, req), {
+              status: errorStatus(error),
               headers: { "Content-Type": "text/html; charset=utf-8" },
             }),
             apiCookies,
@@ -2014,28 +2525,28 @@ export async function runAction(
         }
         if (serverError) {
           try {
-            return await renderPage(req, serverError, {}, 500, undefined, apiCookies);
+            return await renderPage(req, serverError, {}, errorStatus(error), undefined, apiCookies);
           } catch {}
         }
-        return withCookies(new Response("internal server error", { status: 500 }), apiCookies);
+        return withCookies(new Response(errorText(error), { status: errorStatus(error) }), apiCookies);
       }
       // the enhanced flow gets the same document as the native one, with the
       // same cookies, not a silent reload
       const errorDocument = (doc: Response) => withCookies(rawDocument(doc), apiCookies);
       if (dev) {
         return errorDocument(
-          new Response(renderOverlay(error), {
-            status: 500,
+          new Response(renderOverlay(error, req), {
+            status: errorStatus(error),
             headers: { "Content-Type": "text/html; charset=utf-8" },
           }),
         );
       }
       if (serverError) {
         try {
-          return errorDocument(await renderPage(req, serverError, {}, 500));
+          return errorDocument(await renderPage(req, serverError, {}, errorStatus(error)));
         } catch {}
       }
-      return errorDocument(new Response("internal server error", { status: 500 }));
+      return errorDocument(new Response(errorText(error), { status: errorStatus(error) }));
     }
   }
   if (wantsJson && target) {
@@ -2053,15 +2564,27 @@ export type PropsOptions = {
   // before reads it and lets the browser load the new page whole, instead
   // of handing new data to old components
   build?: string;
+  // in an app with tenants: the build and the tenant the answer is of
+  buildFor?: (req: Request) => string;
   i18n?: RenderPageOptions["i18n"];
 };
+
+// What a page's loader returns goes to the browser with a page that hydrates.
+// One that says hydrate = false is drawn on the server, and its document leaves
+// the props out: these two doors, which answer json, leave them out as well -
+// its layouts' and its slots' too, and an interceptor's of such a page, which
+// no script in a browser draws (BORGO_E4006). The loaders and the guards have
+// run by then: a redirect or a refusal is still the answer
+const propsForBrowser = (route: Route, props: Record<string, unknown>) => (route.module.hydrate === false ? {} : props);
 
 // ?__borgo=props: the next page's loader data alone, never cached
 export async function runPropsRequest(
   req: Request,
   route: Route,
   params: RouteParamValues,
-  { runLoader, sendJson, build, i18n }: PropsOptions,
+  { runLoader, sendJson, build, buildFor, i18n }: PropsOptions,
+  // (2.0) an intercepted navigation: the slot of the page being left that these props are shown in
+  intercept?: { layout: number; slot: string },
 ): Promise<Response> {
   const apiCookies: string[] = [];
   const props = await runLoader(req, route, params, (c) => apiCookies.push(...c));
@@ -2082,7 +2605,7 @@ export async function runPropsRequest(
   return withCookies(
     // the page's additions to the policy: a document served under another
     // one cannot take this page in, and the runtime hands it to the browser
-    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}) }, noStore),
+    sendJson(req, { props: propsForBrowser(route, props), route: route.file, ...buildSaid({ build, buildFor }, req), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}), ...(intercept ? { intercept } : {}) }, noStore),
     apiCookies,
   );
 }
@@ -2109,7 +2632,7 @@ export function clearApiTypes(root = process.cwd()): void {
     mkdirSync(join(root, ".borgo"), { recursive: true });
     writeFileSync(types, NO_API_TYPES);
   }
-  for (const stale of ["go.ts", "middleware.json", "api-routes.json"]) rmSync(join(root, ".borgo", stale), { force: true });
+  for (const stale of ["go.ts", "rules.ts", "middleware.json", "api-routes.json", "ts-routes.json", "ts-routes.gen.ts"]) rmSync(join(root, ".borgo", stale), { force: true });
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and
@@ -2121,7 +2644,7 @@ export function clearApiTypes(root = process.cwd()): void {
 export function stopTree(proc: { pid: number; kill: () => void }): void {
   if (process.platform === "win32") {
     try {
-      Bun.spawn(["taskkill", "/pid", String(proc.pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      Bun.spawn(["taskkill", "/pid", String(proc.pid), "/T", "/F"], { windowsHide: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
       return;
     } catch {
       // no taskkill: the one process, then
@@ -2152,6 +2675,7 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
   // env/env.gen.go first: the go build that follows compiles it, and an
   // app with no api/ still has a go side that may read the environment
   try {
+    (await import("./go-major")).refuseOtherMajor();
     await writeGoEnv(process.cwd(), { fresh });
   } catch (error) {
     console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
@@ -2164,8 +2688,15 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
     clearApiTypes();
     return true;
   }
+  // the routes of api/*.ts, which borgogen mounts beside Go's
+  try {
+    await (await import("./ts-routes")).writeRoutes();
+  } catch (error) {
+    console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
+    return false;
+  }
   if (signal?.aborted) return false;
-  const proc = Bun.spawn(["go", "tool", "borgogen"], { stdout: "ignore", stderr: "pipe" });
+  const proc = Bun.spawn(["go", "tool", "borgogen"], { windowsHide: true, stdout: "ignore", stderr: "pipe" });
   const stop = () => stopTree(proc);
   signal?.addEventListener("abort", stop, { once: true });
   // read as it is written: a pipe nobody empties holds the tool at its last line
@@ -2181,7 +2712,7 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
     // own handler (observed)
     const toolMissing = /no required module provides package|unknown tool|is not a tool/i.test(stderr);
     console.error(
-      `  ${c.red(g.err)} borgogen failed - api types are stale${toolMissing ? ` ${c.dim("(is `tool github.com/LuigiDavideMicca/borgo/cmd/borgogen` in go.mod?)")}` : ""}`,
+      `  ${c.red(g.err)} borgogen failed - api types are stale${toolMissing ? ` ${c.dim("(is `tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen` in go.mod?)")}` : ""}`,
     );
     return false;
   }

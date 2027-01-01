@@ -12,11 +12,25 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
-import { banner, c, g } from "./colors";
+import { banner, c, g, version as BORGO_VERSION } from "./colors";
+import { patternToKey } from "./localized";
+import { inRange } from "./packages";
+import { contractVersion } from "./packages-build";
+import { terminalSafe } from "./packages-conventions";
+import { API_TYPES, PACKAGE_TYPES_INCLUDE, PAGE_TYPES, filesOfTsc, missingGeneratedTypes } from "./packages-types";
+import { copiesSaid, reactCopies } from "./react-copies";
+import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder } from "./router";
+// @ts-ignore javascript
+import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
+import { askedWords, ENGINE_RECORD, followBuild } from "./engine-record";
+import { rendererSwitches } from "./ssr-string/switches";
+import { otherMajor } from "./go-major";
+import { BORGO_GO_MODULE, majorSuffix } from "./upgrade";
 
 // info: bad news worth printing that is not a broken environment; never counts
 // towards the exit code, never renders red
-export type Check = { name: string; ok: boolean; detail: string; fix?: string; info?: boolean };
+// `code`: the BORGO_E#### of a failure borgo names (docs/errors.md)
+export type Check = { name: string; ok: boolean; detail: string; fix?: string; info?: boolean; code?: string };
 
 export type DoctorEnv = {
   platform: NodeJS.Platform;
@@ -37,6 +51,14 @@ export type DoctorEnv = {
   // the bun this process runs on: the one borgo dev and borgo start run the
   // render service on, since both spawn process.execPath or are it
   self: { version: string; path: string };
+  // packages.ts as it is now, read in a process of its own: each package's
+  // name, range and version. Absent, the build's record is read in its place
+  packages?: () => Promise<Array<{ name: string; borgo: string; version?: string }> | null>;
+  // what the app's own tsc reads for its tsconfig.json; absent or null, the
+  // text of the file is judged in its place
+  filesOfTsc?: () => Set<string> | null;
+  // the borgo this is, for the ranges of packages; this package's own when absent
+  borgoVersion?: string;
 };
 
 // the nearest existing ancestor, since borgo creates these directories on
@@ -102,13 +124,19 @@ export function sweepProbes(
 }
 
 export const realEnv = (): DoctorEnv => ({
+  filesOfTsc: () => filesOfTsc(process.cwd()),
+  packages: async () => {
+    const { readAppModule } = await import("./app-module");
+    const read = await readAppModule(process.cwd(), "packages.ts", "(Array.isArray(m.default) ? m.default : []).map((p) => ({ name: p.name, borgo: p.borgo, version: p.version }))");
+    return (read?.value ?? null) as Array<{ name: string; borgo: string; version?: string }> | null;
+  },
   platform: process.platform,
   env: process.env,
   self: { version: Bun.version, path: process.execPath },
   which: (cmd) => Bun.which(cmd),
   exec: (cmd) => {
     try {
-      const proc = Bun.spawnSync({ cmd, stdout: "pipe", stderr: "pipe" });
+      const proc = Bun.spawnSync({ windowsHide: true, cmd, stdout: "pipe", stderr: "pipe" });
       return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
     } catch {
       return { code: 1, out: "" };
@@ -231,7 +259,10 @@ export function versionAtLeast(version: string, min: string): boolean {
 const MIN_BUN = "1.5.0";
 const MIN_GO = "1.27.5";
 // the peer range of react and react-dom in borgo-framework's package.json
-const MIN_REACT = "19.3.0";
+const MIN_REACT = "19.3.1";
+// the one copy of the three numbers: borgo audit holds what an app declares
+// and ships on to the same floors (audit.ts)
+export const FLOORS = { bun: MIN_BUN, go: MIN_GO, react: MIN_REACT } as const;
 // enough for node_modules, a go build cache and the emitted bundle
 const MIN_FREE_BYTES = 512 * 1024 * 1024;
 
@@ -747,13 +778,33 @@ export function checkApiTypes(d: DoctorEnv): Check | null {
   // the whole tree: borgogen reads every .go file under api/, at any depth,
   // but the tests and what the go tool itself passes by
   for (const file of d.listTree("api")) {
-    if (!file.endsWith(".go") || file.endsWith("_test.go") || /(^|\/)([._]|testdata\/)/.test(file)) continue;
+    // and the routes written in TypeScript, in files at its top
+    const routes = /^[^/]+\.ts$/.test(file) && (d.readFile(`api/${file}`) ?? "").includes("borgo-framework/server");
+    if ((!file.endsWith(".go") && !routes) || file.endsWith("_test.go") || /(^|\/)([._]|testdata\/)/.test(file)) continue;
     const changed = d.mtime(`api/${file}`);
     if (changed !== null && changed > generated + 1000) {
       return { name, ok: false, detail: `api/${file} is newer than ${types}`, fix };
     }
   }
   return { name, ok: true, detail: "fresh" };
+}
+
+// a route written in TypeScript runs where the pages are rendered: one that
+// anybody may call as often as they like is a way to slow every page
+export function checkTypeScriptRoutes(d: DoctorEnv): Check | null {
+  let records: { runtime?: string; pattern?: string; session?: string; limit?: unknown; permit?: unknown }[];
+  try {
+    records = JSON.parse(d.readFile(".borgo/api-routes.json") ?? "").routes;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(records)) return null;
+  const routes = records.filter((r) => r?.runtime === "ts");
+  if (!routes.length) return null;
+  const name = "typescript routes";
+  const open = routes.filter((r) => r.session !== "required" && !r.limit && !r.permit).map((r) => r.pattern);
+  if (!open.length) return { name, ok: true, detail: `${routes.length}, each with a limit, a session or a permission` };
+  return { name, ok: false, info: true, detail: `${open.slice(0, 3).join(", ")}${open.length > 3 ? ` and ${open.length - 3} more` : ""}: anybody may call ${open.length === 1 ? "it" : "them"}, without limit`, fix: 'limit: "60/1m" in the route, or session: "required"' };
 }
 
 // a member of a workspace has its packages in the root's folder, or in both
@@ -802,15 +853,28 @@ export function checkDeps(d: DoctorEnv): Check | null {
       name,
       ok: false,
       detail: `react ${react} is older than the required ${MIN_REACT}`,
+      code: "BORGO_E6001",
       fix: `bun add react@^${MIN_REACT} react-dom@^${MIN_REACT}`,
     };
   }
-  if (d.exists("api") && !/cmd\/borgogen/.test(d.readFile("go.mod") ?? "")) {
+  const mod = d.readFile("go.mod") ?? "";
+  // 2.x is borgo/v2 to Go, and 1.x borgo: another module, not another version
+  const other = otherMajor(mod, framework);
+  if (other) {
+    return {
+      name,
+      ok: false,
+      detail: `go.mod requires ${other}, and borgo-framework ${framework} goes with ${BORGO_GO_MODULE}${majorSuffix(framework)}`,
+      code: "BORGO_E1006",
+      fix: "bunx borgo upgrade --write, then go mod tidy",
+    };
+  }
+  if (d.exists("api") && !/cmd\/borgogen/.test(mod)) {
     return {
       name,
       ok: false,
       detail: "go.mod is missing the borgogen tool directive",
-      fix: "add `tool github.com/LuigiDavideMicca/borgo/cmd/borgogen` to go.mod",
+      fix: "add `tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen` to go.mod",
     };
   }
   return { name, ok: true, detail: `borgo-framework ${framework}, react ${react}` };
@@ -860,6 +924,222 @@ export function checkCardRenderer(d: DoctorEnv): Check | null {
   return { name, ok: true, detail: "satori and @resvg/resvg-wasm installed" };
 }
 
+// The page renderer's static-segment transform parses the app's pages with a
+// native module, oxc-parser: one optional package per platform and C library
+// (@oxc-parser/binding-linux-x64-musl on alpine, -gnu on debian). An install
+// that left optional dependencies out, or node_modules copied from another
+// platform, has none that loads: pages then load as written - correct, and
+// without the transform's speed. `borgo start` says so once; this says it first.
+const PARSER_BINDINGS: Record<string, string[]> = {
+  linux: ["linux-x64-gnu", "linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl", "linux-arm-gnueabihf", "linux-arm-musleabihf", "linux-riscv64-gnu", "linux-s390x-gnu"],
+  darwin: ["darwin-arm64", "darwin-x64"],
+  win32: ["win32-x64-msvc", "win32-arm64-msvc"],
+  freebsd: ["freebsd-x64"],
+};
+// a second react: nothing to the pages, and all to what asks whose page it is (react-contexts.ts)
+export function checkReactCopies(d: DoctorEnv, copies: () => string[] = () => reactCopies(process.cwd())): Check | null {
+  if (!d.exists("package.json") || !installed(d)) return null;
+  const whose = copies();
+  if (!whose.length) return null;
+  const asks = d.listDir(".").some((dir) => !/^(\.|node_modules$|public$|dist$)/.test(dir) && (/\.[jt]sx?$/.test(dir) ? [dir] : d.listTree(dir).filter((file) => /\.[jt]sx?$/.test(file) && !file.includes("node_modules")).map((file) => `${dir}/${file}`)).some((file) => /borgo-framework\/(?:permissions|keep|cache)\b/.test(d.readFile(file) ?? "")));
+  if (!asks) return null;
+  return { name: "one react", ok: false, detail: copiesSaid(whose), fix: "one version of react for all: overrides (resolutions) in package.json, then install again" };
+}
+
+export function checkPageRenderer(d: DoctorEnv, arch: string = process.arch): Check | null {
+  if (!d.exists("node_modules")) return null;
+  const name = "page renderer";
+  // what `borgo start` would run with: what the build here was made with, or, before there is one, what is asked
+  // for. The renderer is opt-in: an app that did not ask is told nothing
+  const served = d.readFile(".borgo/build-mode")?.trim() === "production";
+  const asked = askedWords([], d.env, d.readFile("package.json"));
+  const engine = "mistake" in asked || !served ? asked : followBuild([], d.env, d.exists(ENGINE_RECORD) ? (d.readFile(ENGINE_RECORD) ?? "") : null, d.readFile(".borgo/island-scope"));
+  if ("mistake" in engine) {
+    const [, detail, fix, code] = /^(.*): ((?:write|run|set|borgo start) .*) \[(BORGO_E\d+)\]$/s.exec(engine.mistake)!;
+    return { name, ok: false, detail: detail!, fix: fix!, code: code! };
+  }
+  const switches = rendererSwitches({ ...d.env, ...engine.words, NODE_ENV: "production" });
+  if (engine.said) return { name, ok: false, info: true, detail: engine.said.split(". They are")[0]!, fix: "take BORGO_SSR out of the environment for borgo's renderer" };
+  if (switches.renderer !== "string") return null;
+  const react = pkgVersion(d, d.resolve("react/package.json"));
+  if (!react) return null;
+  const unpinned = pinReason(react) as string | null;
+  if (unpinned) {
+    return { name, ok: false, info: true, detail: `${unpinned}: pages render with react-dom/server`, fix: `nothing is wrong; for borgo's renderer, a react of ${(PINNED_REACT as string[]).join(" or ")}` };
+  }
+  if (!switches.staticSegments) return { name, ok: true, detail: `borgo's renderer, react ${react}` };
+  const parser = d.resolve("oxc-parser/package.json");
+  const wanted = (PARSER_BINDINGS[d.platform] ?? []).filter((b) => b.split("-")[1] === arch);
+  const found = wanted.filter((b) => d.resolve(`@oxc-parser/binding-${b}/package.json`));
+  if (!parser || !found.length) {
+    return {
+      name,
+      ok: false,
+      info: true,
+      detail: `${parser ? `oxc-parser has no binding installed for ${d.platform} ${arch} (${wanted.map((b) => `@oxc-parser/binding-${b}`).join(" or ") || "none is published"})` : "oxc-parser is not installed"}: the static-segment transform is off and pages load as written`,
+      fix: "bun install, on this platform and with optional dependencies",
+    };
+  }
+  return { name, ok: true, detail: `borgo's renderer, react ${react}; oxc-parser ${pkgVersion(d, parser) ?? "installed"} (${found.join(", ")})` };
+}
+
+// 2.0 gave a folder in parentheses a meaning, and an app that had one in 1.x
+// builds without a word unless its own code links to the old address: said
+// here, as a note, for each folder it applies to
+export function checkRouteGroups(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const pages = d
+    .listTree("pages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".tsx") && !p.split("/").pop()!.startsWith("_"))
+    .sort();
+  const groups = [...new Set(pages.flatMap(routeGroups))].sort();
+  if (!groups.length) return null;
+  const example = pages.find((p) => routeGroups(p).length)!;
+  const key = (file: string) => patternToKey(filePathToPattern(file));
+  const old = "/" + example.replace(/\.tsx$/, "").replace(/(^|\/)index$/, "");
+  return {
+    name: "route groups",
+    ok: true,
+    info: true,
+    detail: `${groups.map((group) => `pages/${group}/`).join(" and ")} ${groups.length === 1 ? "is a route group" : "are route groups"}: since 2.0 a folder in parentheses is no part of an address - pages/${example} is ${key(example)}, not ${old}`,
+  };
+}
+
+// 2.0 gave a folder of pages/ named (@name) a meaning: a slot of
+// the layout beside it. The build refuses one beside no layout, and one that
+// has no page for a route; an app whose 1.x folder happens to pass both builds
+// with the address gone, so the folders are named here, as a note
+export function checkSlots(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const folders = new Set<string>();
+  for (const file of d.listTree("pages").map((p) => p.replaceAll("\\", "/"))) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
+    if (at >= 0 && file.endsWith(".tsx")) folders.add(parts.slice(0, at + 1).join("/"));
+  }
+  if (!folders.size) return null;
+  const all = [...folders].sort();
+  const old = "/" + all[0]!.split("/").filter((folder) => !isRouteGroup(folder)).join("/");
+  return {
+    name: "slots",
+    ok: true,
+    info: true,
+    detail: `${all.map((folder) => `pages/${folder}/`).join(" and ")} ${all.length === 1 ? "is a slot" : "are slots"}: since 2.0 a folder of pages/ named ${slotFolder("name")} is a prop of the layout beside it and no part of an address - ${old} is no page`,
+  };
+}
+
+// 2.0 gave `export const guard` of a page and of a layout a meaning: it runs
+// before the route's loaders. A file that exported that name in 1.x for a
+// purpose of its own is called as a guard now, with nothing said by the
+// build: each file is listed here, as a note
+const GUARD_EXPORT = /\bexport\s+(?:const|let|var|function|async\s+function)\s+guard\b|\bexport\s*\{[^}]*\bguard\b[^}]*\}/;
+
+export function checkGuardExports(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const files = d
+    .listTree("pages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".tsx"))
+    .filter((p) => GUARD_EXPORT.test(withoutComments(d.readFile(`pages/${p}`) ?? "")))
+    .sort();
+  if (!files.length) return null;
+  return {
+    name: "guards",
+    ok: true,
+    info: true,
+    detail: `${files.map((p) => `pages/${p}`).join(", ")} ${files.length === 1 ? "exports" : "export"} guard: since 2.0 it runs before the loaders and actions of the page, or of every page under the layout, and is not sent to the browser`,
+  };
+}
+
+// (packages) packages.ts lists third-party code built against a borgo: one
+// whose range this borgo is outside of fails here, by name, before a build
+// is asked to say it. Read from packages.ts itself where that can be done,
+// from the record the last build left otherwise
+export async function checkPackages(d: DoctorEnv): Promise<Check | null> {
+  if (!d.exists("packages.ts")) return null;
+  let list: Array<{ name: string; borgo: string; version?: string }> | null = null;
+  let unread = "";
+  try {
+    list = (await d.packages?.()) ?? null;
+  } catch (error) {
+    unread = error instanceof Error ? error.message.split("\n")[0]! : String(error);
+  }
+  if (!list) {
+    try {
+      const record = JSON.parse(d.readFile(".borgo/packages.json") ?? "null") as { packages?: Array<{ name: string; borgo: string; version?: string }> } | null;
+      list = record?.packages ?? null;
+    } catch {}
+  }
+  if (!list) {
+    return {
+      name: "packages",
+      ok: false,
+      detail: `packages.ts cannot be read${unread ? `: ${unread}` : ""}`,
+      fix: "run `borgo build`, which names what is wrong in it",
+      code: "BORGO_E9001",
+    };
+  }
+  if (!list.length) return null;
+  const borgo = d.borgoVersion ?? BORGO_VERSION;
+  // closed: a range or a version that cannot be read is outside
+  const outside = list.filter((pkg) => inRange(contractVersion(borgo), pkg.borgo) !== true);
+  const said = list.map((pkg) => `${pkg.name}${pkg.version ? ` ${pkg.version}` : ""} (borgo ${pkg.borgo})`).join(", ");
+  if (outside.length) {
+    return {
+      name: "packages",
+      ok: false,
+      detail: `${outside.map((pkg) => `${pkg.name}${pkg.version ? ` ${pkg.version}` : ""} is built for borgo ${pkg.borgo}`).join(", ")}, and this is borgo ${borgo}`,
+      fix: `install a version of ${outside.map((pkg) => pkg.name).join(", ")} made for borgo ${borgo}, or take the line out of packages.ts until there is one`,
+      code: "BORGO_E9011",
+    };
+  }
+  return { name: "packages", ok: true, detail: `${said} ${g.dot} \`borgo build\` prints what each one adds` };
+}
+
+// tsc passes over a folder that starts with a dot: the types borgo writes are
+// read where tsconfig.json names them, and an app that does not checks its
+// pages without them - api() and href() take any string - and says nothing
+export function checkGeneratedTypes(d: DoctorEnv): Check | null {
+  const written = [API_TYPES, PAGE_TYPES].filter((file) => d.exists(file));
+  const text = written.length ? d.readFile("tsconfig.json") : null;
+  const missing = text === null ? null : missingGeneratedTypes(text, written, d.filesOfTsc?.() ?? null);
+  if (missing === null) return null;
+  if (!missing.length) return { name: "generated types", ok: true, detail: `tsconfig.json reads ${written.join(" and ")}` };
+  return {
+    name: "generated types",
+    ok: false,
+    detail: `tsconfig.json does not read ${missing.join(" and ")}: tsc passes over a folder that starts with a dot, and checks the pages without these types`,
+    fix: `run \`bunx borgo upgrade --write\`, or add ${missing.map((one) => `"${one}"`).join(" and ")} to the include of tsconfig.json`,
+  };
+}
+
+// (packages) the types packages write are in .borgo/packages/, which no
+// "**/*" of a tsconfig reaches: an app that has some and does not name the
+// folder checks its pages without them, and says nothing
+export function checkPackageTypes(d: DoctorEnv): Check | null {
+  if (!d.exists(".borgo/packages")) return null;
+  const written = d
+    .listTree(".borgo/packages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".d.ts"))
+    // a folder and a file a package named: shown as a terminal may be shown them
+    .map((p) => terminalSafe(p, 120))
+    .sort();
+  if (!written.length) return null;
+  const text = d.readFile("tsconfig.json");
+  if (text === null) return null;
+  const files = d.listTree(".borgo/packages").map((p) => `.borgo/packages/${p.replaceAll("\\", "/")}`).filter((p) => p.endsWith(".d.ts"));
+  if (missingGeneratedTypes(text, files, d.filesOfTsc?.() ?? null)?.length === 0) return { name: "package types", ok: true, detail: `tsconfig.json includes the ${written.length} file${written.length === 1 ? "" : "s"} of types the packages write` };
+  return {
+    name: "package types",
+    ok: false,
+    detail: `the packages write ${written.map((p) => `.borgo/packages/${p}`).slice(0, 3).join(", ")}${written.length > 3 ? ` and ${written.length - 3} more` : ""}, and tsconfig.json does not include them: the types are not read`,
+    fix: `run \`bunx borgo upgrade --write\`, or add "${PACKAGE_TYPES_INCLUDE}" to the include of tsconfig.json`,
+    code: "BORGO_E6025",
+  };
+}
+
 export async function runChecks(env: DoctorEnv): Promise<Check[]> {
   // four checks ask bun its version, each a process: one answer serves them
   const answers = new Map<string, { code: number; out: string }>();
@@ -872,29 +1152,41 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
       return answer;
     },
   };
+  // each check has a code of its own (docs/errors.md), which a failure of it
+  // carries in --json; one a check set itself, for a failure it names, stays
+  const coded = (code: string, check: Check | null): Check | null => (check === null ? null : { ...check, code: check.code ?? code });
   const results: Array<Check | null> = [
     // toolchain
-    checkBun(d),
-    checkRenderBun(d),
-    checkBunShim(d),
-    checkSecondBun(d),
-    checkEnginesBun(d),
-    checkGo(d),
-    checkNode(d),
-    checkDocker(d),
+    coded("BORGO_E6002", checkBun(d)),
+    coded("BORGO_E6003", checkRenderBun(d)),
+    coded("BORGO_E6004", checkBunShim(d)),
+    coded("BORGO_E6005", checkSecondBun(d)),
+    coded("BORGO_E6006", checkEnginesBun(d)),
+    coded("BORGO_E6007", checkGo(d)),
+    coded("BORGO_E6008", checkNode(d)),
+    coded("BORGO_E6009", checkDocker(d)),
     // machine
-    await checkPortSetting(d, "PORT", 3000, "front"),
-    await checkPortSetting(d, "API_PORT", 3501, "api"),
-    checkDisk(d),
+    coded("BORGO_E6010", await checkPortSetting(d, "PORT", 3000, "front")),
+    coded("BORGO_E6011", await checkPortSetting(d, "API_PORT", 3501, "api")),
+    coded("BORGO_E6012", checkDisk(d)),
     // project
-    checkApiBinary(d),
-    checkApiTypes(d),
-    checkNodeModules(d),
-    checkDeps(d),
-    checkImageEncoder(d),
-    checkCardRenderer(d),
-    checkWritable(d),
-    checkPlaywright(d),
+    coded("BORGO_E6013", checkApiBinary(d)),
+    coded("BORGO_E6014", checkApiTypes(d)),
+    coded("BORGO_E6028", checkTypeScriptRoutes(d)),
+    coded("BORGO_E6027", checkGeneratedTypes(d)),
+    coded("BORGO_E6015", checkNodeModules(d)),
+    coded("BORGO_E6016", checkDeps(d)),
+    coded("BORGO_E6017", checkImageEncoder(d)),
+    coded("BORGO_E6018", checkCardRenderer(d)),
+    coded("BORGO_E6026", checkPageRenderer(d)),
+    coded("BORGO_E4213", checkReactCopies(d)),
+    coded("BORGO_E6021", checkRouteGroups(d)),
+    coded("BORGO_E6022", checkSlots(d)),
+    coded("BORGO_E6023", checkGuardExports(d)),
+    coded("BORGO_E6024", await checkPackages(d)),
+    coded("BORGO_E6025", checkPackageTypes(d)),
+    coded("BORGO_E6019", checkWritable(d)),
+    coded("BORGO_E6020", checkPlaywright(d)),
   ];
   return results.filter((r): r is Check => r !== null);
 }
@@ -902,7 +1194,46 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
 // a note is never a failure: it stays out of the exit code
 export const isFailure = (r: Check) => !r.ok && !r.info;
 
-export async function doctor(d: DoctorEnv = realEnv()): Promise<number> {
+// What `borgo doctor --json` prints: one object on stdout, in place of the
+// list. "note" is a check that has something to say and is not a broken
+// environment - it never counts towards the exit code. The shape is
+// documented in docs/dev-experience.md and carries a version
+export const DOCTOR_REPORT_VERSION = 1;
+
+export type DoctorReport = {
+  version: typeof DOCTOR_REPORT_VERSION;
+  ok: boolean;
+  failed: number;
+  notes: number;
+  checks: Array<{ name: string; status: "pass" | "note" | "fail"; detail: string; fix?: string; code?: string }>;
+  // false outside a borgo app, where the project checks are skipped
+  inApp?: boolean;
+};
+
+export function doctorReport(results: readonly Check[], inApp?: boolean): DoctorReport {
+  const failed = results.filter(isFailure).length;
+  return {
+    version: DOCTOR_REPORT_VERSION,
+    ok: failed === 0,
+    failed,
+    notes: results.filter((r) => !r.ok && r.info).length,
+    checks: results.map((r) => ({
+      name: r.name,
+      status: r.ok ? ("pass" as const) : r.info ? ("note" as const) : ("fail" as const),
+      detail: r.detail,
+      ...(!r.ok && r.fix ? { fix: r.fix } : {}),
+      ...(!r.ok && r.code ? { code: r.code } : {}),
+    })),
+    ...(inApp === undefined ? {} : { inApp }),
+  };
+}
+
+export async function doctor(d: DoctorEnv = realEnv(), { json = false }: { json?: boolean } = {}): Promise<number> {
+  if (json) {
+    const report = doctorReport(await runChecks(d), d.exists("package.json"));
+    console.log(JSON.stringify(report, null, 2));
+    return report.failed ? 1 : 0;
+  }
   console.log(`\n  ${banner("doctor")}\n`);
   const results = await runChecks(d);
   const width = Math.max(...results.map((r) => r.name.length));

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 

@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // docs/design/security-tests.md, the limits of the page cache. It kept 512
@@ -73,7 +72,7 @@ func TestAPageThatDeclaresItsQueryIsKeyedOnThoseNamesAlone(t *testing.T) {
 		{"pattern": "/list", "seconds": 60, "query": []string{"page", "sort"}},
 		{"pattern": "/about", "seconds": 60, "query": []string{}},
 	})
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, renderer.url, testInternalKey, testRenderWait)
 	if w := cacheGet(front, "/list?page=2&utm_source=mail&fbclid=abc"); !strings.Contains(w.Body.String(), "/list?page=2<") && !strings.Contains(w.Body.String(), "/list?page=2 ") && !strings.HasSuffix(strings.TrimSuffix(w.Body.String(), "</html>"), "/list?page=2") {
 		t.Fatalf("the first render: %q", w.Body.String())
 	}
@@ -135,7 +134,7 @@ func TestAPageThatDeclaresItsQueryIsKeyedOnThoseNamesAlone(t *testing.T) {
 func TestQueriesOfOnePageNeverEvictAnotherPage(t *testing.T) {
 	renderer := newQueryRenderer(t, []map[string]any{{"pattern": "/"}, {"pattern": "/home", "seconds": 600}, {"pattern": "/news", "seconds": 600}, {"pattern": "/posts/:slug", "seconds": 600}})
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: pages}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: pages}, renderer.url, testInternalKey, testRenderWait)
 	for _, target := range []string{"/home", "/news", "/posts/a", "/posts/b"} {
 		cacheGet(front, target)
 	}
@@ -256,7 +255,7 @@ func TestTheQueryOfAKeyIsWhatThePageDeclared(t *testing.T) {
 func TestTheQueriesAPageDeclaredAreNotAmongTheFew(t *testing.T) {
 	renderer := newQueryRenderer(t, []map[string]any{{"pattern": "/"}, {"pattern": "/list", "seconds": 600, "query": []string{"page"}}})
 	pages := newIsr(nil, nil, func(string) {})
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: pages}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: pages}, renderer.url, testInternalKey, testRenderWait)
 	for i := range 40 {
 		cacheGet(front, fmt.Sprintf("/list?page=%d", i))
 	}

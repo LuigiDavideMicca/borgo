@@ -688,6 +688,9 @@ describe("every request body borgo reads is counted", () => {
     // has already bounded; the proxy's buffered branch, bounded by the
     // declaration it checked; and the two halves of the counter itself
     "util.ts": ["req.clone().formData()", "req.arrayBuffer()", "req.body.pipeThrough(", "body.getReader()"],
+    // past the internal key, so it is the front's own request: typescript.go
+    // has read the visitor's body within the route's MaxBody before it asks
+    "route-serve.ts": ["await req.text()"],
   };
   // substrings, judged a line at a time with comments dropped: a regex over
   // whole files matched borgo's own prose about the reads (and took 19s doing

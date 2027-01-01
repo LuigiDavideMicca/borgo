@@ -33,8 +33,8 @@ export default function Hello({
       <p>This page was server-rendered with data fetched from the Go API.</p>
       <form method="post" id="greet">
         <CsrfField />
-        <p>{actionData?.greeting ?? "Posts to a server action, typed body end to end."}</p>
-        <input name="name" placeholder="Your name" />
+        <p role="status">{actionData?.greeting ?? "Posts to a server action, typed body end to end."}</p>
+        <input name="name" aria-label="Your name" placeholder="Your name" />
         <button type="submit">Greet</button>
       </form>
       <a href="/">← Back home</a>

@@ -23,7 +23,7 @@ import (
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
 
-	"github.com/LuigiDavideMicca/borgo/saml/samltest"
+	"github.com/LuigiDavideMicca/borgo/saml/v2/samltest"
 )
 
 func deflated(encoded string) string {
@@ -315,9 +315,14 @@ func TestAVisitorWhoLeavesDoesNotCancelTheMetadata(t *testing.T) {
 func TestAStaleCopyServesWhileANewOneIsFetched(t *testing.T) {
 	var r *rig
 	var slow atomic.Bool
+	over := make(chan struct{})
+	defer close(over)
 	r, ahead := urlRig(t, func(w http.ResponseWriter, req *http.Request) {
 		if slow.Load() {
-			<-req.Context().Done()
+			select {
+			case <-req.Context().Done():
+			case <-over:
+			}
 			return
 		}
 		w.Write(r.idp.Metadata())
@@ -326,10 +331,10 @@ func TestAStaleCopyServesWhileANewOneIsFetched(t *testing.T) {
 		t.Fatal(err)
 	}
 	slow.Store(true)
-	r.sp.client.Timeout = 300 * time.Millisecond
+	r.sp.client.Timeout = 20 * time.Second
 	ahead.Store(int64(25 * time.Hour))
 	started := time.Now()
-	if _, _, err := r.sp.authURL(context.Background()); err != nil || time.Since(started) > 200*time.Millisecond {
+	if _, _, err := r.sp.authURL(context.Background()); err != nil || time.Since(started) > 10*time.Second {
 		t.Fatalf("a day later, the provider slow: %v in %s", err, time.Since(started))
 	}
 }

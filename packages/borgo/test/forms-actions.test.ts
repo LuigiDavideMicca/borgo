@@ -16,6 +16,7 @@ import {
 } from "../src/internal";
 import type { ActionContext, Route } from "../src/router";
 import { runAction, type ActionOptions } from "../src/util";
+import { bestAnew } from "./patience";
 
 const formOf = (entries: Array<[string, string | Blob]>) => {
   const data = new FormData();
@@ -128,9 +129,9 @@ describe("defineForm", () => {
   test("a number field refuses a megabyte of digits at once, not after seconds", async () => {
     const n = defineForm({ n: field.number() });
     for (const raw of ["1".repeat(1 << 20) + "x", "1".repeat(1 << 20), "-" + "9".repeat(80_000) + ".", "." + "5".repeat(80_000) + "e"]) {
-      const start = performance.now();
-      const r = await n.parse(formOf([["n", raw]]));
-      expect(performance.now() - start).toBeLessThan(50);
+      let r!: Awaited<ReturnType<typeof n.parse>>;
+      const same = `import { defineForm, field } from "../src/forms";\nconst n = defineForm({ n: field.number() }), form = new FormData();\nform.append("n", ${JSON.stringify(raw[0])} + ${JSON.stringify(raw[1])}.repeat(${raw.length - 2}) + ${JSON.stringify(raw.at(-1))});\nrun = () => n.parse(form);`;
+      expect(await bestAnew(50, async () => (r = await n.parse(formOf([["n", raw]]))), same)).toBeLessThan(50);
       expect(r.ok).toBe(false);
       expect(r.failure!.errors.n).toBe(DEFAULT_FORM_MESSAGES.notNumber);
     }

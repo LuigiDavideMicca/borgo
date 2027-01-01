@@ -135,6 +135,18 @@ Honest limits of this metric:
 - A negative or zero delta is reported as a measurement floor with an explicit
   note, never as "connections are free".
 
+### A route in TypeScript beside the same in Go
+
+`bun bench/ts-route.ts` asks one borgo app for `GET /api/hello`, written in Go, and `GET /api/hello-ts`, the same in `api/*.ts`: a second of one, a second of the other, in changing order (`bench/tools/pair`, a client in Go). It compares borgo with borgo, so it is no scenario of `run.ts`. On the desktop these notes were written on, 29 December 2026, Windows 11, 4 cores, with other work going on, 20 rounds of each (10 for the second line):
+
+| asked at once | Go | TypeScript | |
+| --- | --- | --- | --- |
+| 1 | 8,376/s, mean 125 µs, p99 0.58 ms | 3,715/s, mean 275 µs, p99 0.74 ms | 2.2 times |
+| 16 | 39,106/s, mean 427 µs, p99 1.6 ms | 17,760/s, mean 938 µs, p99 3.1 ms | 2.2 times |
+| 32 | 40,842/s, mean 789 µs, p99 3.4 ms | 17,703/s, mean 1.9 ms, p99 22 ms | 2.4 times |
+
+The hop is the first line: about 0.15 ms. The last one's 22 ms are the queue: one client has 16 places among these routes, and past them it waits for its own.
+
 ### What is deliberately *not* measured
 
 - **Cold start / serverless.** borgo is a self-hosted long-running process. A
@@ -264,6 +276,12 @@ What the runner still cannot know — mains power, thermal state, what else was
 running — is what `--note` is for. It is recorded verbatim and printed in the
 report. If it is omitted, the report says out loud that nobody attested to any
 of it, rather than printing an empty cell.
+
+A laptop can also hold its single-core speed down for hours and then let it go,
+with nothing in any log. Two campaigns of 31 December 2026 were thrown away for
+it: the servers that live on one core were measured up to a third too low, and
+borgo's front, which uses them all, was not. The sweep comparison is what showed
+it, so read that table first.
 
 ### What the report says it cannot check
 
@@ -436,8 +454,8 @@ its stack. Holding 1,000 streams grew the Bun process and the Go process
 together.
 
 With Go in front the stream is held by the Go binary alone, and the campaign of
-2026-12-05 measures 51-52 kiB per connection for borgo beside 36-38 kiB for
-`go-raw`, 4-6 kiB for the two Bun routers and 133 kiB for Next.js. So it is
+2026-12-31 measures 46 kiB per connection for borgo beside 37-40 kiB for
+`go-raw`, 4-5 kiB for the two Bun routers and 134 kiB for Next.js. So it is
 still not a borgo advantage, and nothing here claims it as one.
 
 ---

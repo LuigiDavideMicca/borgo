@@ -20,7 +20,8 @@ RUN bun run build
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
-        node_modules|api|db|env|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \
+        api) mkdir /out/api && cp -r api/. /out/api && find /out/api -name '.*' -prune -exec rm -rf {} + && find /out/api -name '*.go' -delete && find /out/api -type d -empty -delete ;; \
+        node_modules|db|env|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \
         *) cp -r "$f" /out/ ;; \
       esac; \
     done \
@@ -35,6 +36,14 @@ RUN mkdir /out \
         | grep -qvF "node_modules/$p/" || rm -rf "/out/node_modules/$p"; \
     done
 
+# node_modules, as installed above for this image's platform, holds oxc-parser
+# and one binding of it (@oxc-parser/binding-linux-<arch>-gnu on this debian
+# base; -musl on an alpine one): the native parser borgo's own page renderer
+# reads pages with, in an app that turns it on (BORGO_SSR=borgo with
+# BORGO_SSR_STATIC=1; neither is set here, and pages are react-dom/server's).
+# It is an optional dependency: an install that leaves those out,
+# or node_modules copied in from another platform, has none, and pages then
+# load as written - correct, without that speed. `borgo doctor` names it.
 FROM oven/bun:1.5-slim
 WORKDIR /app
 ENV NODE_ENV=production DB_PATH=/data/tasks.db UPLOADS_DIR=/data/uploads

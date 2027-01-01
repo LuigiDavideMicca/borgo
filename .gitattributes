@@ -1,0 +1,18 @@
+# two files of bench/ are read byte for byte, so a checkout that rewrites line
+# ends (core.autocrlf on Windows) must leave them alone: the payload the
+# static-asset scenario pins by length and sha256, and the data the site's
+# generator writes, which bench/test/site.test.ts compares with what it writes
+# today
+bench/shared/payload.json -text
+bench/site/data.gen.ts text eol=lf
+
+# What a generator writes, it writes with LF on every system. Checked out
+# with CRLF - git for Windows does that where core.autocrlf is on - such a
+# file is no longer the bytes its generator writes: a build or a test run
+# writes it again, and git lists it as modified though no line changed.
+# These are checked out as they are written.
+*.gen.go text eol=lf
+*.gen.ts text eol=lf
+**/.borgo/*.d.ts text eol=lf
+**/_borgo/*.d.ts text eol=lf
+packages.lock.json text eol=lf

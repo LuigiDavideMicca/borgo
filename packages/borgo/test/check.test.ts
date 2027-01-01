@@ -160,15 +160,17 @@ test("the command's exit codes: 1 for errors, 0 for warnings alone unless --stri
 }, 60_000);
 
 // Chromium at the phone widths: run where the repository's Playwright and its
-// Chromium are installed, as they are in CI's e2e job; skipped elsewhere
+// Chromium are installed, as they are in CI's e2e job; skipped elsewhere.
+// Its Chromium is the build this Playwright asks for, by its own account: a
+// folder of browsers that holds only another Playwright's is not it, and the
+// test ran there to be told that Chromium could not start
 const chromium = (() => {
   try {
-    Bun.resolveSync("@playwright/test", process.cwd());
+    const { chromium } = require(Bun.resolveSync("@playwright/test", process.cwd())) as { chromium: { executablePath(): string } };
+    return existsSync(chromium.executablePath());
   } catch {
     return false;
   }
-  const home = process.env.PLAYWRIGHT_BROWSERS_PATH ?? (process.platform === "win32" ? join(process.env.LOCALAPPDATA ?? "", "ms-playwright") : join(process.env.HOME ?? "", process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright"));
-  return existsSync(home);
 })();
 
 test.skipIf(!chromium)("at a phone's width, a page wider than the screen and a refused script are errors", async () => {

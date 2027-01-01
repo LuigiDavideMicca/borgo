@@ -1,0 +1,20 @@
+{
+  "name": "borgo-example-analytics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The example package of borgo's package surface: first-party page views. A proof and a test fixture, not a product.",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "peerDependencies": {
+    "borgo-framework": "*",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "borgo-framework": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "@types/react": "^19.3.4"
+  }
+}

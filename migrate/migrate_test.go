@@ -106,13 +106,21 @@ func TestAFileThatOwnsATransactionIsRefused(t *testing.T) {
 		"CREATE TABLE a (id INTEGER);\n/* COMMIT;\n*/\nCREATE TABLE b (id INTEGER);",
 		"CREATE TABLE a (\n  id INTEGER,\n  \"commit\" TEXT\n);",
 		"CREATE TABLE a (id INTEGER, n INTEGER);\r\nCREATE TRIGGER bump AFTER INSERT ON a\r\nBEGIN\r\n  UPDATE a SET n = CASE WHEN n IS NULL THEN 1 ELSE n END WHERE id = NEW.id;\r\nEND;",
+	} {
+		if _, err := Names(files(map[string]string{"0001_a.sql": body}), SQLite); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+	// an E string with its backslash is postgres's, and is read so there only;
+	// so is a dollar quote
+	for _, body := range []string{
+		"insert into notes (body) values (E'it\\'s; commit;');",
 		// postgres: a function's body is dollar quoted, BEGIN and END and all
 		"create function f() returns trigger language plpgsql as $$\nbegin\n  new.n := 1;\n  return new;\nend;\n$$;",
 		"create function g() returns int language plpgsql as $body$ begin return 1; end; $body$;",
 		"do $$ begin perform 1; end $$;",
-		"insert into notes (body) values (E'it\\'s; commit;');",
 	} {
-		if _, err := Names(files(map[string]string{"0001_a.sql": body}), SQLite); err != nil {
+		if _, err := Names(files(map[string]string{"0001_a.sql": body}), Postgres); err != nil {
 			t.Errorf("%q: %v", body, err)
 		}
 	}
@@ -212,9 +220,12 @@ func readOne(d Dialect, body string) (file, error) {
 	return read(d, "0001_a.sql", 1, []byte(body))
 }
 
+// every recorded name is of this build's sources
+func all(string) bool { return true }
+
 func TestStatusTellsWhereEachMigrationStands(t *testing.T) {
 	fs := []file{{name: "0001_a.sql", sum: "x"}, {name: "0002_b.sql", sum: "y"}, {name: "0003_c.sql", sum: "z"}, {name: "0004_d.sql", sum: "w"}}
-	got := status(fs, map[string]record{"0001_a.sql": {sum: "x"}, "0002_b.sql": {sum: "changed"}, "0003_c.sql": {}, "0000_gone.sql": {sum: "v"}})
+	got := status(fs, map[string]record{"0001_a.sql": {sum: "x"}, "0002_b.sql": {sum: "changed"}, "0003_c.sql": {}, "0000_gone.sql": {sum: "v"}}, all)
 	var states []string
 	for _, l := range got {
 		states = append(states, l.Name+" "+string(l.State))
@@ -223,13 +234,13 @@ func TestStatusTellsWhereEachMigrationStands(t *testing.T) {
 	if !reflect.DeepEqual(states, want) {
 		t.Errorf("%q", states)
 	}
-	if err := refuse(fs, map[string]record{"0002_b.sql": {sum: "changed"}}); !errors.Is(err, ErrChanged) {
+	if err := refuse(fs, map[string]record{"0002_b.sql": {sum: "changed"}}, all); !errors.Is(err, ErrChanged) {
 		t.Error(err)
 	}
-	if err := refuse(fs, map[string]record{"0005_e.sql": {sum: "v"}}); !errors.Is(err, ErrAhead) || !strings.Contains(err.Error(), "0005_e.sql") {
+	if err := refuse(fs, map[string]record{"0005_e.sql": {sum: "v"}}, all); !errors.Is(err, ErrAhead) || !strings.Contains(err.Error(), "0005_e.sql") {
 		t.Error(err)
 	}
-	if err := refuse(fs, map[string]record{"0003_c.sql": {}}); err != nil {
+	if err := refuse(fs, map[string]record{"0003_c.sql": {}}, all); err != nil {
 		t.Errorf("a record with no checksum is taken, not refused: %v", err)
 	}
 }

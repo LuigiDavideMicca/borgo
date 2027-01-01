@@ -7,12 +7,11 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // ContactMessage is what pages/contact.tsx posts.
@@ -86,9 +85,11 @@ type contactLetter struct {
 // no DATABASE_URL, and the form then says it is not set up here
 var contactOutbox func(ctx context.Context, key, payload string) (bool, error)
 
-// five messages an hour from one address; a bot answered 202 counts too
-var contactLimit = borgo.Limit(5, time.Hour, nil)
-
+// SendContact takes the form. Five messages an hour from one address, and a
+// bot answered 202 counts too: the limit is on the directive, where borgogen
+// mounts the handler inside borgo.Limit and still reads its types
+//
+//borgo:route POST /api/contact limit=5/1h
 func SendContact(w http.ResponseWriter, r *http.Request) {
 	m, err := borgo.Bind[ContactMessage](r)
 	if err != nil {
@@ -124,8 +125,4 @@ func SendContact(w http.ResponseWriter, r *http.Request) {
 	}
 	// a second copy of a submission is answered as the first was: it is the same letter
 	w.WriteHeader(http.StatusAccepted)
-}
-
-func init() {
-	borgo.Handle("POST /api/contact", contactLimit(SendContact))
 }
