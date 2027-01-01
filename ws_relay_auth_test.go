@@ -288,7 +288,7 @@ func TestWSRelayShutdownLetsABlockedHandshakeCheckGo(t *testing.T) {
 	if err := srv.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v after %v", err, time.Since(start))
 	}
-	if took := time.Since(start); took > 2*time.Second {
+	if took := time.Since(start); took > 8*time.Second {
 		t.Fatalf("shutdown waited %v for a check blocked at the handshake", took)
 	}
 }

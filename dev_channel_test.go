@@ -62,7 +62,7 @@ func (p *devPeer) next(within time.Duration) string {
 	select {
 	case line := <-got:
 		return line
-	case <-time.After(within):
+	case <-time.After(max(within, peerWait)):
 		p.t.Fatal("nothing arrived")
 		return ""
 	}
@@ -72,7 +72,7 @@ func (p *devPeer) next(within time.Duration) string {
 // browser's side closes
 func awaitNoStreams(t *testing.T, ch *devChannel) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(peerWait)
 	for time.Now().Before(deadline) {
 		ch.mu.Lock()
 		n := len(ch.subs)

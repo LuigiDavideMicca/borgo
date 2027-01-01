@@ -27,8 +27,21 @@ func startRelay(t *testing.T, configure func(r *wsRelay)) (*wsRelay, string) {
 	srv := &http.Server{Handler: relay}
 	armStreamShutdown(srv)
 	base := serveOn(t, srv)
+	letsGoOfItsHistories(t, relay)
 	t.Cleanup(func() { srv.Close() })
 	return relay, base
+}
+
+// letsGoOfItsHistories empties them when the test ends. Left to age, they are
+// taken off the process's gauge while a later test reads it
+func letsGoOfItsHistories(t *testing.T, relay *wsRelay) {
+	t.Cleanup(func() {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		for _, kept := range relay.keeper.kept {
+			relay.emptyHistory(kept)
+		}
+	})
 }
 
 func relayRequest(query, origin string, extra string) []byte {
@@ -49,6 +62,11 @@ func (p *wsPeer) publish(msg string) {
 	p.t.Helper()
 	p.send(textFrame(msg))
 }
+
+// peerWait is the least a test waits for what is on its way to it: a test
+// that passes never waits that long, and a slow machine is not a lost frame.
+// A test whose claim is the time itself measures it
+const peerWait = 10 * time.Second
 
 // nextEvent is the next event that is not a count
 func (p *wsPeer) nextEvent(within time.Duration) string {
@@ -72,7 +90,7 @@ func countFrame(topic string, n int) string {
 func (p *wsPeer) awaitCount(topic string, n int, within time.Duration) {
 	p.t.Helper()
 	want := countFrame(topic, n)
-	deadline := time.Now().Add(within)
+	deadline := time.Now().Add(max(within, peerWait))
 	for time.Now().Before(deadline) {
 		f, err := p.next(time.Until(deadline))
 		if err != nil {

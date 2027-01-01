@@ -73,7 +73,7 @@ func TestARevocationReachesTheOtherInstancesThroughTheBus(t *testing.T) {
 	if !word8.Recovered {
 		t.Fatalf("room:8: %+v", word8)
 	}
-	if got := seqs(t, "room:8", back.frames(quiet)); fmt.Sprint(got) != "[2 3]" {
+	if got := seqs(t, "room:8", back.framesOf(2, quiet)); fmt.Sprint(got) != "[2 3]" {
 		t.Fatalf("got %v", got)
 	}
 	back.conn.Close()
@@ -204,7 +204,7 @@ func TestForgetForEndsEveryTokenOfTheSessionsItAccepts(t *testing.T) {
 	waitFor(t, func() bool { relay.mu.Lock(); defer relay.mu.Unlock(); return len(relay.members) == 1 }, "the sockets that left")
 
 	pushN(t, relay, "feed", 2)
-	l.frames(quiet)
+	l.framesOf(2, quiet)
 	judged, cut := wsJudged.Load(), keepStats.cut.Load()
 	// the account is suspended: stored, and then
 	if n := ForgetFor(func(s testSession) bool { return s.User == "eve" }); n != 1 {
@@ -232,7 +232,7 @@ func TestForgetForEndsEveryTokenOfTheSessionsItAccepts(t *testing.T) {
 	if got := keepStats.cut.Load() - cut; got != 2 {
 		t.Fatalf("%d resumes counted as cut", got)
 	}
-	if got := stream(phone, phoneID).settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+	if got := stream(phone, phoneID).settled(1); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
 		t.Fatalf("the hub, to a session ForgetFor accepted: %+v", got)
 	}
 	// nobody else pays
@@ -240,11 +240,11 @@ func TestForgetForEndsEveryTokenOfTheSessionsItAccepts(t *testing.T) {
 	if word := other.joined("feed"); !word.Recovered {
 		t.Fatalf("another reader was told %+v", word)
 	}
-	if got := seqs(t, "feed", other.frames(quiet)); fmt.Sprint(got) != "[2 3 4 5]" {
+	if got := seqs(t, "feed", other.framesOf(4, quiet)); fmt.Sprint(got) != "[2 3 4 5]" {
 		t.Fatalf("another reader was replayed %v", got)
 	}
 	other.conn.Close()
-	if got := stream(ada, adaID).settled(); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2]" {
+	if got := stream(ada, adaID).settled(2); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2]" {
 		t.Fatalf("the hub, to another reader: %+v", got)
 	}
 	// and what eve is given from now on - let back in - is hers
@@ -586,7 +586,7 @@ func TestAForgetForThatPanicsEndsTheTokenAndServesTheSocket(t *testing.T) {
 		}
 		back.conn.Close()
 	}
-	if got := openHub(t, hub, id, ada).settled(); resets(got) != 1 {
+	if got := openHub(t, hub, id, ada).settled(1); resets(got) != 1 {
 		t.Fatalf("the hub, over a function that panicked: %+v", got)
 	}
 	if asked.Load() < 3 {
@@ -764,7 +764,7 @@ func TestForgetReadersEndsAnAccountOnEveryDeviceAndInstance(t *testing.T) {
 		t.Fatalf("the account's other device resumed: %+v", got)
 	}
 	back.conn.Close()
-	if got := openHub(t, hub, eveID, laptop).settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+	if got := openHub(t, hub, eveID, laptop).settled(1); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
 		t.Fatalf("the hub, to the account: %+v", got)
 	}
 	// nobody else: ada's socket and stream are open and fed, and her token is good

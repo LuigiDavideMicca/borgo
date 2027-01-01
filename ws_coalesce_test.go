@@ -29,6 +29,17 @@ func (p *wsPeer) frames(quiet time.Duration) []string {
 	}
 }
 
+// framesOf is frames where n are on their way: those are waited for, however
+// slow the machine, and what is quiet for the given time is what comes after
+func (p *wsPeer) framesOf(n int, quiet time.Duration) []string {
+	p.t.Helper()
+	var out []string
+	for len(out) < n {
+		out = append(out, p.nextEvent(peerWait))
+	}
+	return append(out, p.frames(quiet)...)
+}
+
 func TestCoalesceIsRegisteredOnceAndNeverNil(t *testing.T) {
 	resetCoalesce(t)
 	mustPanic := func(what string, f func()) {
@@ -51,7 +62,7 @@ func TestCoalesceIsRegisteredOnceAndNeverNil(t *testing.T) {
 func TestCoalescedEventsReachTheNewClientAndTheOldOne(t *testing.T) {
 	resetTopicChecks(t)
 	resetCoalesce(t)
-	const window = 300 * time.Millisecond
+	const window = coalesceMost
 	Coalesce(func(topic, event string) time.Duration {
 		if topic == "room" && event == "message" {
 			return window
@@ -71,21 +82,31 @@ func TestCoalescedEventsReachTheNewClientAndTheOldOne(t *testing.T) {
 		}
 	}
 	for name, p := range map[string]*wsPeer{"old": old, "new": takes} {
-		if got := p.nextEvent(window / 2); got != one(0) {
-			t.Fatalf("the %s client's first event, before the window ends: %s", name, got)
+		if got := p.nextEvent(peerWait); got != one(0) {
+			t.Fatalf("the %s client's first event: %s", name, got)
 		}
 	}
-	// some of the window has passed for both by now; the rest arrives together
-	if got, want := takes.frames(2*window), "["+one(1)+","+one(2)+","+one(3)+"]"; len(got) != 1 || got[0] != want {
+	// read by both, and the window still runs with the rest in it
+	relay.mu.Lock()
+	waiting := 0
+	if w := relay.windows["room"]; w != nil {
+		waiting = len(w.waiting)
+	}
+	relay.mu.Unlock()
+	if waiting != 3 {
+		t.Fatalf("the first event was read with %d waiting in the window, want the other 3", waiting)
+	}
+	// the rest arrives together
+	if got, want := takes.framesOf(1, 2*window), "["+one(1)+","+one(2)+","+one(3)+"]"; len(got) != 1 || got[0] != want {
 		t.Errorf("the client that takes batches: %q\nwant one frame %s", got, want)
 	}
-	if got := old.frames(2 * window); strings.Join(got, "") != one(1)+one(2)+one(3) || len(got) != 3 {
+	if got := old.framesOf(3, 2*window); strings.Join(got, "") != one(1)+one(2)+one(3) || len(got) != 3 {
 		t.Errorf("the client of the release before: %q, want three frames", got)
 	}
 	// a single event waiting is the plain frame it always was, for both
 	Push("room", "message", 4)
 	Push("room", "message", 5)
-	if got := takes.frames(2 * window); len(got) != 2 || got[0] != one(4) || got[1] != one(5) {
+	if got := takes.framesOf(2, 2*window); len(got) != 2 || got[0] != one(4) || got[1] != one(5) {
 		t.Errorf("one event alone in its window: %q", got)
 	}
 	relay.mu.Lock()
@@ -110,6 +131,7 @@ func TestAnEventWithNoWindowSendsWhatWaitsFirst(t *testing.T) {
 	withProcessRelay(t, relay)
 	p := joinRelay(t, base, "topics=room&batch=1")
 	p.awaitCount("room", 1, 2*time.Second)
+	start := time.Now()
 	Push("room", "message", 1)
 	Push("room", "message", 2)
 	Push("room", "message", 3)
@@ -121,9 +143,13 @@ func TestAnEventWithNoWindowSendsWhatWaitsFirst(t *testing.T) {
 		`{"topic":"room","event":"edited","data":2}`,
 	}
 	for _, w := range want {
-		if got := p.nextEvent(500 * time.Millisecond); got != w {
+		if got := p.nextEvent(peerWait); got != w {
 			t.Fatalf("got %s\nwant %s", got, w)
 		}
+	}
+	// the window of the first ends a second after it
+	if took := time.Since(start); took >= coalesceMost {
+		t.Fatalf("an event with no window was read %v after the first push: it waited for the window", took)
 	}
 	Push("room", "message", 4)
 	if got := p.nextEvent(coalesceMost + time.Second); got != `{"topic":"room","event":"message","data":4}` {
