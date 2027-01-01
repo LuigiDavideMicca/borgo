@@ -376,7 +376,7 @@ func TestTheBoundWith25000Waiting(t *testing.T) {
 			t.Logf("the job at place %d of 25,000 ran %v after the job it waited for was done, %v less the machine's (Reap %v)", pos, all.Round(time.Millisecond), late.Round(time.Millisecond), q.Reap)
 			worst = max(worst, late)
 		}
-		if worst > 3*q.Reap+5*time.Second {
+		if worst > 3*q.Reap+2*time.Second {
 			t.Errorf("late by %v: more than three Reaps and a pass", worst)
 		}
 		if n := ran.of("w1") + ran.of("w5000") + ran.of("w24000"); n != 0 {
