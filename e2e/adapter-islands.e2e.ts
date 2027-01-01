@@ -400,11 +400,11 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
         await fine.click();
         await expect(fine).toHaveText(/^fine [1-9]/, { timeout: 200 });
       }).toPass();
-      expect(served().log()).toContain("the island Broken failed on the server, and is left to the browser [BORGO_E4162]");
+      await expect.poll(() => served().log()).toContain("the island Broken failed on the server, and is left to the browser [BORGO_E4162]");
     });
 
     test("props a stranger shaped are data: no script, no markup, no attribute of theirs", async ({ page }) => {
-      test.setTimeout(120_000);
+      test.setTimeout(300_000);
       await shaped(page, served().base);
     });
 
@@ -442,7 +442,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
 
     test("a prop that is not data stops the page, and says which", async ({ request }) => {
       expect((await request.get(`${served().base}/function`)).status()).toBe(500);
-      expect(served().log()).toContain("props.text is a function");
+      await expect.poll(() => served().log()).toContain("props.text is a function");
     });
   });
 }
@@ -769,7 +769,7 @@ for (const flags of [[], ["--intarsio"]]) test.describe(["borgo dev", ...flags].
   });
 
   test("props a stranger shaped are data here too, and what is not given is said", async ({ page }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(300_000);
     await shaped(page, dev.base);
     const said: string[] = [];
     page.on("console", (m) => m.type() === "warning" && said.push(m.text()));

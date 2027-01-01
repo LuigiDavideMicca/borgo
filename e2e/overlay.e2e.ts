@@ -205,7 +205,7 @@ test.describe("under borgo dev's own policy", () => {
     await panel.locator("[data-borgo-dismiss]").click();
     await expect(page.locator("#borgo-overlay")).toHaveCount(0);
     await expect(page.locator("h1")).toHaveText("click");
-    expect(session!.said()).toContain("in the browser: Error: the click broke (pages/click.tsx:13) GET /click");
+    await expect.poll(() => session!.said()).toContain("in the browser: Error: the click broke (pages/click.tsx:13) GET /click");
   });
 
   test("a page that works on the server and breaks in the browser says so over the page and in the terminal", async ({ page }) => {
@@ -220,8 +220,8 @@ test.describe("under borgo dev's own policy", () => {
 
   test("a hook and a handler no browser is sent are named in the terminal, and once in a tab over the page", async ({ page }) => {
     const { base, said } = session!;
-    expect(said()).toMatch(/pages\/still\.tsx:6:21 Still calls useState\(\), and it never runs: this page says hydrate = false.*\[BORGO_E4180\]/);
-    expect(said()).toContain("pages/still.tsx:10:15 Still has onClick on <button>");
+    await expect.poll(() => said()).toMatch(/pages\/still\.tsx:6:21 Still calls useState\(\), and it never runs: this page says hydrate = false.*\[BORGO_E4180\]/);
+    await expect.poll(() => said()).toContain("pages/still.tsx:10:15 Still has onClick on <button>");
     const answered = () => page.waitForResponse((res) => res.url().includes("/__borgo/dev/unsent.json"));
     let answer = answered();
     await page.goto(`${base}/still`);

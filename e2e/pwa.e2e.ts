@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { remove } from "./page";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/pwa, an app with a pwa.ts, built and served on ports of its
 // own: the manifest as chromium reads it, the tags and the head script under
@@ -106,7 +106,8 @@ test("chromium reads the manifest without a word, and offers to install the app"
     const manifest = await cdp.send("Page.getAppManifest");
     expect(manifest.url).toBe(`${base}/manifest.webmanifest`);
     expect(manifest.errors).toEqual([]);
-    expect((await cdp.send("Page.getInstallabilityErrors")).installabilityErrors).toEqual([]);
+    // (the browser may still be fetching the icons)
+    await expect.poll(async () => (await cdp.send("Page.getInstallabilityErrors")).installabilityErrors).toEqual([]);
     // the real event, kept by the head script and told to useInstall
     await expect(page.locator("#way")).toHaveText("prompt");
     await expect(page.locator("#install")).toBeVisible();
@@ -121,6 +122,7 @@ test("a launch comes into the open window, and what the page holds stays", async
   const errors = watch(page);
   await withLaunchQueue(page);
   await page.goto(base);
+  await hydrated(page);
   await page.locator("#keep").click();
   await launch(page, "/notes/new");
   await expect(page.locator("h1")).toHaveText("Note new");
@@ -196,6 +198,7 @@ test("a phone: its edges, its icon, its first screen and its colours", async ({ 
   expect(await colors()).toEqual(["#0f1430"]);
   await page.emulateMedia({ colorScheme: "light" });
   expect(await colors()).toEqual(["#7fb9d6"]);
+  await hydrated(page);
   await page.locator("#dark").click();
   await expect.poll(colors).toEqual(["#0f1430"]);
   expect(errors).toEqual([]);

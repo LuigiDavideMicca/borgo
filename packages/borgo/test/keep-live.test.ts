@@ -197,8 +197,9 @@ describe.skipIf(!able)("kept components, served", () => {
       // the renderer of each process is loaded by its first page
       await many();
       await Bun.sleep(1_500);
-      await many();
-      const before = await many();
+      let before = await many();
+      // each of the three has answered, and has its copy: a round with no number that was not there
+      for (let now = await many(), i = 0; i < 20 && (!now.every((main) => before.includes(main)) || new Set(before.map((main) => at(main))).size < 3); i++, now = await many()) before = [...new Set([...before, ...now])];
       // each process has one of its own
       expect(new Set(before.map((main) => at(main))).size).toBeLessThanOrEqual(3);
       expect(await many()).toEqual(expect.arrayContaining(before));

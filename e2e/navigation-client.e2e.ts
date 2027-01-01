@@ -483,7 +483,7 @@ test("islands, by the entry a build writes: each works where it stands, in a chi
     // (no row says it: it is the page's own text, whatever it calls itself)
     const forged = ["f", ["h", "div", { "data-borgo-island": "Clock", "data-borgo-iid": "x", "data-borgo-client": "load", "data-borgo-props": '{"label":"evil"}' }], ["r", "p", {}, '<div data-borgo-island="Clock" data-borgo-iid="a" data-borgo-props="{}"></div>']];
     // (the button is the server's, there before the islands' file: it is pressed once its island has said it is up)
-    const press = async (id) => { for (let i = 0; i < 400 && !self.log.includes("up " + id); i++) await new Promise((r) => setTimeout(r, 5)); document.getElementById(id).click(); await settle(here); };
+    const press = async (id) => { for (let i = 0; i < 2_000 && !self.log.includes("up " + id); i++) await new Promise((r) => setTimeout(r, 5)); document.getElementById(id).click(); await settle(here); };
     const a = byLine({ islands: "i.js", files: { ...files, "i.js": "/file/islands.js" } });
     await a.feed(first()); await a.feed(rows("a", "b"));
     await a.feed(["n", T, ["f", forged, island("a"), ["c", ${TOGGLE}, null, {}, [[1, ["children"], 0, island("b")]]], ["w", 1, "wait"]]]);
@@ -504,10 +504,10 @@ test("the first island of a tab may come in a late part: its entry is asked for 
     const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-iid": label }, ["h", "button", { id: label }, label + " 0"]];
     const a = byLine({ islands: "i.js", files: { ...files, "i.js": "/file/islands.js" } });
     await a.feed(first()); await a.feed(["n", T, ["w", 1, "wait"]]); await settle(here);
-    for (let i = 0; i < 400 && here().textContent !== "wait"; i++) await new Promise((r) => setTimeout(r, 5));
+    for (let i = 0; i < 2_000 && here().textContent !== "wait"; i++) await new Promise((r) => setTimeout(r, 5));
     const before = here().textContent;
     await a.feed(["i", T, "", [], { c: ["Clock", "load", { label: "c" }] }]); await a.feed(["w", T, 1, island("c")]); await a.feed(["z", T, 4]); await a.end(); await settle(here);
-    for (let i = 0; i < 400 && !self.log.includes("up c"); i++) await new Promise((r) => setTimeout(r, 5));
+    for (let i = 0; i < 2_000 && !self.log.includes("up c"); i++) await new Promise((r) => setTimeout(r, 5));
     document.getElementById("c").click(); await settle(here);
     return [before, a.said, here().textContent, self.log];`);
   expect(got).toEqual(["wait", [], "c 1", ["up c"]]);

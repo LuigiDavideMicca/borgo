@@ -4,7 +4,7 @@ import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { remove } from "./page";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/theme: a theme.ts with a theme of its own, dark from 20 to 5,
 // and two axes, built by borgo and served by the go front and the render
@@ -126,6 +126,7 @@ test("turns while the page is open, and useTheme hears it", async ({ page }) => 
 test("a choice, an axis, and the way back to the default", async ({ page, context }) => {
   await page.clock.setFixedTime(night);
   await page.goto(base + "/");
+  await hydrated(page);
   await page.locator('button[value="light"]').click();
   await expect(page.locator("output")).toHaveText("light light comfortable");
   await page.locator("#compact").click();
@@ -190,7 +191,9 @@ test("a page taken back from the back-forward cache is in the theme chosen since
       // chosen in another tab
       const other = await context.newPage();
       await other.goto(origin + "/");
+      await hydrated(other);
       await other.locator('button[value="dark"]').click();
+      await expect(html(other)).toHaveAttribute("data-resolved", "dark");
       await other.close();
       // a restored page fires no load, which goBack() waits for
       await page.evaluate(() => history.back());

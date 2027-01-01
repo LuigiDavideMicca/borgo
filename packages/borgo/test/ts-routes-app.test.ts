@@ -3,6 +3,7 @@ import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSyn
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { freePorts } from "../src/util";
+import { until } from "./patience";
 
 // e2e/fixtures/ts-routes, whose API is written once in Go and once in
 // TypeScript, built and served as in production: what stands in front of a Go
@@ -184,8 +185,7 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
     expect([res.status, res.text]).toEqual([500, '{"error":"internal server error"}']);
     const refused = await ask("/api/ts/boom", { method: "POST", body: `{"title":"gone"}` });
     expect([refused.status, refused.text]).toEqual([410, '{"error":"no longer here"}']);
-    await Bun.sleep(200);
-    expect(said).toContain("REPORTED /api/ts/boom insert");
+    await until("the report", () => said.includes("REPORTED /api/ts/boom insert"));
   });
 
   test("the internal address: not from outside, not without the key, and nothing but routes", async () => {
@@ -220,12 +220,13 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
   });
 
   test("slow TypeScript routes hold their own places: pages and Go routes go on", async () => {
-    const slow = Array.from({ length: 12 }, () => ask("/api/ts/slow"));
+    let ended = 0;
+    const slow = Array.from({ length: 12 }, () => ask("/api/ts/slow").then((one) => (one.status === 200 && ended++, one)));
     await Bun.sleep(300);
-    const started = Date.now();
     const beside = await Promise.all([ask("/"), ask("/?again"), ask("/api/go/tenant")]);
     expect(beside.map((one) => one.status)).toEqual([200, 200, 200]);
-    expect(Date.now() - started).toBeLessThan(1_000);
+    // (two at a time, a second and a half each: pages that waited for them would have seen all of them go)
+    expect(ended).toBeLessThan(4);
     const got = (await Promise.all(slow)).map((one) => one.status);
     // two places of four renders: the rest wait for one, and some of them in vain
     expect(new Set(got)).toEqual(new Set([200, 503]));
@@ -246,8 +247,7 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
     const metrics = (await (await fetch(base() + "/metrics", { headers: { Host: "acme.localhost" } })).text()).split("\n");
     expect(metrics.find((line) => line.startsWith('borgo_http_requests_total{route="GET /api/ts/tenant",status="200"'))).toContain('runtime="ts"');
     expect(metrics.find((line) => line.startsWith('borgo_http_requests_total{route="GET /api/go/tenant",status="200"'))).not.toContain("runtime");
-    await Bun.sleep(200);
-    expect(said).toMatch(/\/api\/ts\/tenant/);
+    await until("the line of the log", () => said.includes("/api/ts/tenant"));
   });
 
   test("the build wrote one bridge, and the browser has the calls and no more", () => {

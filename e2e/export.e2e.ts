@@ -138,7 +138,7 @@ test.beforeAll(async () => {
       res.writeHead(200, { "content-type": types[extname(path)] ?? "application/octet-stream" });
       createReadStream(path).pipe(res);
     })
-    .listen(port);
+    .listen(port, "127.0.0.1");
 });
 
 test.afterAll(async () => {

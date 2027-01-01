@@ -124,6 +124,8 @@ describe.skipIf(!able)("TypeScript routes, served and exported", () => {
       expect(await get(base + "/api/stray")).toEqual({ status: 200, text: "1" });
       expect((await get(base + "/stray")).text).toContain("loaded");
       expect((await get(base + "/stray", { method: "POST", headers: { Origin: base, "Content-Type": "application/x-www-form-urlencoded" }, body: "a=1" })).status).toBeLessThan(500);
+      await until("what is told of each", () => ["a route", "an action", "a loader"].every((what) => app.said.slice(before).includes(`TOLD mail of ${what}`)), () => app.said);
+      // (and for no more than that)
       await Bun.sleep(500);
       const said = app.said.slice(before);
       for (const what of ["route", "action"]) expect([what, said.split(`TOLD mail of ${/^[aeiou]/.test(what) ? "an" : "a"} ${what}`).length - 1]).toEqual([what, 1]);

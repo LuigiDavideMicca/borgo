@@ -687,8 +687,9 @@ test("a sign-out by apiFetch in this tab, from a client component, an island or 
   const sign = async (press: () => Promise<unknown>) => {
     const answered = page.waitForResponse(/api\/none/);
     await press();
-    await answered;
-    await page.waitForTimeout(30);
+    // (and what apiFetch does with it is done: by the page's own clock)
+    await (await answered).finished();
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
     // (whoever is here now, and the page is asked for again)
     await user(`user${String.fromCharCode(97 + seen)}`);
     await tab.click("/who");

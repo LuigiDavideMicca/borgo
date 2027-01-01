@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync, inflateSync } from "node:zlib";
 import { FALLBACK_FACES, fallbackOverrides, fontFormat, readFontMetrics } from "../src/font-metrics";
+import { best } from "./patience";
 
 const FIXTURES = join(import.meta.dir, "fixtures/fonts");
 const bytesOf = (path: string) => new Uint8Array(readFileSync(path));
@@ -203,14 +204,12 @@ function woffOf(entries: { tag: string; data: Uint8Array; original: number }[]):
 }
 
 describe("a font that asks for more than it is", () => {
-  test("a woff's tables are bounded in total before anything is inflated", () => {
+  test("a woff's tables are bounded in total before anything is inflated", async () => {
     const { deflateSync } = require("node:zlib") as typeof import("node:zlib");
     const zeros = new Uint8Array(deflateSync(new Uint8Array(64 * 1024 * 1024)));
     const bomb = woffOf(["head", "hhea", "OS/2"].map((tag) => ({ tag, data: zeros, original: 64 * 1024 * 1024 })));
-    const started = performance.now();
-    expect(() => readFontMetrics(bomb)).toThrow(/more than 134217728 bytes once inflated/);
-    // refused from the directory: nothing inflated, so no machine is slow enough to miss this
-    expect(performance.now() - started).toBeLessThan(200);
+    // refused from the directory: nothing inflated
+    expect(await best(200, () => expect(() => readFontMetrics(bomb)).toThrow(/more than 134217728 bytes once inflated/))).toBeLessThan(200);
     // asked of the directory before the first table: tables that would not even
     // inflate are refused for their declared total, not for their bytes
     const junk = new Uint8Array(64).fill(7);

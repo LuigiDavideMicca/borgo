@@ -22,6 +22,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defineI18n } from "../src/i18n";
 import type { StaticImage } from "../src/image-types";
+import { timedCall } from "./patience";
 
 const made: string[] = [];
 afterAll(() => {
@@ -436,10 +437,10 @@ describe("content, read by a loader", () => {
     expect(content.feed("blog", { lang: "en", limit: 1, origin: "https://example.com/" })).toHaveLength(1);
     expect(content.llms("blog", { lang: "it" })).toEqual([{ title: "A it", url: "/it/blog/a", description: "Uno.", content: "Uno." }]);
     expect(() => content.feed("blog", { origin: "example.com" })).toThrow("content.feed: origin");
-    // (a pattern took fourteen seconds of it)
+    // (a pattern took fourteen seconds of it: three are far from those, and far from what a stall adds)
     const began = performance.now();
     expect(() => content.feed("blog", { origin: "https://a.example" + "/".repeat(100_000) + "x" })).toThrow("content.feed: origin");
-    expect(performance.now() - began).toBeLessThan(500);
+    expect(performance.now() - began).toBeLessThan(3_000);
   });
 
   test("a feed's html has the site's paths under the origin, and nothing else moved", () => {
@@ -472,11 +473,10 @@ describe("what content may not do", () => {
     expect(sanitizeHtml("<p>a<br>b</br></p>", all)).toBe("<p>a<br>b</p>");
   });
 
-  test("the sanitiser is linear: a megabyte of unclosed tags takes well under a second", () => {
+  test("the sanitiser is linear: a megabyte of unclosed tags takes well under a second", async () => {
     const hostile = "<div " + "<a x ".repeat(200_000);
-    const started = performance.now();
-    const out = sanitizeHtml(hostile, new Set(DEFAULT_HTML_TAGS));
-    expect(performance.now() - started).toBeLessThan(1000);
+    const { said: out, took } = await timedCall<string>(1000, "../src/content-build", "sanitizeHtml", hostile, new Set(DEFAULT_HTML_TAGS));
+    expect(took).toBeLessThan(1000);
     expect(out).not.toContain("<a");
   });
 

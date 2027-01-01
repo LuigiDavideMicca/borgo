@@ -4,7 +4,7 @@ import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { remove } from "./page";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/sites: three sites from one process, modelled on the
 // smart-state family - the family's and two of one framework each - built by
@@ -193,6 +193,7 @@ test("useSite hydrates, and a client navigation stays on the site", async ({ pag
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   await page.goto(base + "/");
   await expect(page.locator("h1")).toHaveText("React");
+  await hydrated(page);
   await page.locator("#hydrated").click();
   await expect(page.locator("#hydrated")).toHaveText("clicked 1");
   await page.locator("#to-docs").click();

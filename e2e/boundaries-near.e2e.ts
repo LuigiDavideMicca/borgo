@@ -1,3 +1,4 @@
+import { aheadOn, freePort } from "./page";
 // `export const hydrate = "visible"` in the "use client" components of a server page (docs/client-navigation.md): what a
 // page whose components all say so asks for, and when; what a visitor may do before; and that the page is then the one
 // tree it is without. An app of its own, built and served as it is deployed, its documents by borgo's renderer and
@@ -9,7 +10,6 @@ import { createServer as createFiles } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, extname, join } from "node:path";
 import { chromium, expect, firefox, test, webkit, type Browser, type Page } from "@playwright/test";
-import { freePort } from "./page";
 
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
@@ -150,7 +150,9 @@ function makeApp(name: string, more: Record<string, string>): App {
 }
 
 // the scripts a page asked for: each file's name, its bytes on the wire, and whether React is in it
+const aheads = new WeakMap<Page, ReturnType<typeof aheadOn>>();
 async function asks(page: Page) {
+  aheads.set(page, aheadOn(page));
   const files: { name: string; bytes: number; react: boolean }[] = [];
   const wrong: string[] = [];
   page.on("pageerror", (error) => wrong.push(String(error)));
@@ -163,6 +165,7 @@ async function asks(page: Page) {
   });
   return { files, wrong, sum: () => files.reduce((all, one) => all + one.bytes, 0), react: () => files.some((one) => one.react) };
 }
+test.describe.configure({ timeout: 180_000 });
 const settle = (page: Page) => page.waitForLoadState("networkidle").then(() => page.waitForTimeout(300));
 const isLive = (page: Page, id: string) => page.locator(`#${id}`).evaluate((el) => Object.keys(el).some((key) => key.startsWith("__react")));
 const works = async (page: Page, id: string) => {
@@ -393,6 +396,9 @@ test.describe("a build", () => {
       expect([path, seen.react()]).toEqual([path, false]);
       await page.evaluate(() => scrollTo(0, innerHeight * 3.7));
       await here();
+      // (what a file holds is read once it has come: this page's are told of before the next one's are)
+      await expect.poll(() => seen.react()).toBe(true);
+      await settle(page);
       seen.files.length = 0;
     }
     expect(seen.wrong).toEqual([]);
@@ -692,11 +698,11 @@ test.describe("a build", () => {
     await page.waitForTimeout(200);
     fail();
     await expect.poll(() => asked).toBe(2);
+    const failed = Date.now();
     fail();
-    await page.waitForTimeout(500);
     // (said a second later: it may be that the visitor is leaving)
-    expect([asked, wrong.length]).toEqual([2, 0]);
-    await expect.poll(() => wrong.length).toBe(1);
+    await expect.poll(() => wrong.length, { intervals: [50] }).toBe(1);
+    expect(Date.now() - failed).toBeGreaterThan(900);
     expect(asked).toBe(2);
     await page.locator("#two").hover();
     await page.mouse.down();
@@ -782,8 +788,7 @@ test.describe("navigation by data", () => {
   // (a link that is come to before it is clicked goes by data; one that is clicked at once loads its document:
   // docs/client-navigation.md)
   const follow = async (page: Page, id: string) => {
-    await page.locator(`#${id}`).hover();
-    await page.waitForTimeout(500);
+    await aheads.get(page)!(page.locator(`#${id}`));
     await page.locator(`#${id}`).click();
   };
 

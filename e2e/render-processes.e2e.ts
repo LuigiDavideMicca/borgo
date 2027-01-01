@@ -104,7 +104,7 @@ test.afterAll(async () => {
 test.describe.configure({ timeout: 240_000 });
 test("three render processes answer as one, and one that dies takes the app with it", async ({ page }) => {
   const app = await start({ BORGO_RENDER_PROCESSES: "3" });
-  expect(app.log()).toContain("and 2 more");
+  await expect.poll(app.log).toContain("and 2 more");
   const renders = childrenOf(app.child.pid!, "render-process");
   expect(renders).toHaveLength(2);
 
@@ -127,7 +127,7 @@ test("three render processes answer as one, and one that dies takes the app with
 
   process.kill(renders[0]!, "SIGKILL");
   expect(await app.exited).not.toBe(0);
-  expect(app.log()).toContain("a render process exited");
+  await expect.poll(app.log).toContain("a render process exited");
   await expect.poll(() => alive(renders[1]!), { timeout: 30_000 }).toBe(false);
 });
 

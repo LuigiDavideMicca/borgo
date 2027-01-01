@@ -140,7 +140,7 @@ test("a tab open over a reload goes on by data, or by one document, and never by
 
   // the files of the build before are there for whoever asks for them now
   give();
-  await slow.waitForFunction(() => (self as any).__bt?.on, undefined, { timeout: 10_000 }).catch(() => {});
+  await slow.waitForFunction(() => (self as any).__bt?.on, undefined, { timeout: 30_000 });
   await goes(slow, "/two", "two second charlie");
   expect(late.splice(0)).toEqual(["/", "/two"]);
   await goes(slow, "/", "home second charlie");

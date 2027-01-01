@@ -117,20 +117,26 @@ describe.skipIf(!canServe)("what a client learns is told to its own request", ()
       }, 120_000);
       afterAll(() => web?.stop(), 30_000);
 
+      // asked again until the page that waits is there: one that came to its wait late would wait for ever
+      const meanwhile = async (waits: Promise<string>, who: string) => {
+        let over = false;
+        const answer = waits.finally(() => (over = true));
+        const his = new Set<string>();
+        for (let i = 0; i < 40 && !over; i++) {
+          await Bun.sleep(i ? 100 : 400);
+          his.add(await main("/may", who));
+        }
+        return [await answer, [...his].join()];
+      };
       for (const [path, init] of [["/renews", {}], ["/renews-loader", {}], ["/renews-action", { method: "POST", body: new URLSearchParams({ a: "1" }) }]] as [string, RequestInit][])
         test(`${path}: whoever runs the question of another keeps his own yes and no`, async () => {
           for (const [waits, settles, said] of [[ada, bob, ["ada true", "false"]], [bob, ada, ["bob false", "true"]]] as const) {
-            const asked = main(path, waits, init);
-            await Bun.sleep(400);
-            const his = await main("/may", settles);
-            expect([await asked, his]).toEqual([...said]);
+            expect(await meanwhile(main(path, waits, init), settles)).toEqual([...said]);
           }
         });
       test("what the answer changes is known to the questions of the page that asked", async () => {
         for (const [path, init] of [["/becomes", {}], ["/becomes-action", { method: "POST", body: new URLSearchParams({ a: "1" }) }]] as [string, RequestInit][]) {
-          const asked = main(path, bob, init);
-          await Bun.sleep(400);
-          expect([path, await main("/may", bob), await asked]).toEqual([path, "false", "true"]);
+          expect([path, ...(await meanwhile(main(path, bob, init), bob))]).toEqual([path, "true", "false"]);
         }
       });
     });

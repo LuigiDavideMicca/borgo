@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { request } from "node:http";
+import { hydrated } from "./page";
 
 // examples/tasks/redirects.ts, answered by the go front of the production build
 
@@ -29,6 +30,7 @@ test("a browser lands on the new address", async ({ page }) => {
 
 test("a client navigation to a redirected address follows it without reloading the page", async ({ page }) => {
   await page.goto("/en");
+  await hydrated(page);
   await page.evaluate(() => {
     (window as unknown as { __kept: boolean }).__kept = true;
     const a = document.createElement("a");

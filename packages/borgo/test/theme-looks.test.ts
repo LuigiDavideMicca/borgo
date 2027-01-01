@@ -9,6 +9,7 @@ import { adoptChosenTheme, configureTheme, pageShown, registerCsrf, withTheme } 
 import { pageRoutesTypes } from "../src/build";
 import { MAX_LOOKS, THEME_CHANNEL, defineTheme, holdSettings, lookFromCookie, themeRules, themeScript } from "../src/theme";
 import { withHtmlTheme } from "../src/util";
+import { until } from "./patience";
 
 const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask, BroadcastChannel: globalThis.BroadcastChannel };
 GlobalRegistrator.register({ url: "https://app.test/" });
@@ -148,19 +149,20 @@ describe("setTheme", () => {
     try {
       configureTheme({ sync: true });
       other.postMessage("dark");
-      other.postMessage({ density: "compact" });
       other.postMessage({ density: "huge" });
       other.postMessage(["dark"]);
-      await Bun.sleep(20);
+      // (the last, so that what came before it was heard)
+      other.postMessage({ density: "compact" });
+      await until("the density of the other tab", () => root().getAttribute("data-density") === "compact");
       expect(root().getAttribute("data-theme")).toBe("dark");
       expect(root().getAttribute("data-density")).toBe("compact");
       other.postMessage(null);
-      await Bun.sleep(20);
+      await until("the choice taken back", () => root().getAttribute("data-theme") === "hour");
       expect(root().getAttribute("data-theme")).toBe("hour");
       expect(heard).toEqual([]);
       choose(null);
       choose({ contrast: "more" });
-      await Bun.sleep(20);
+      await until("both, in the other tab", () => heard.length > 1);
       expect(heard).toEqual([null, { contrast: "more" }]);
     } finally {
       other.close();

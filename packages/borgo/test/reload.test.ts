@@ -25,12 +25,12 @@ afterEach(() => {
   process.chdir(cwd);
   rmSync(dir, { recursive: true, force: true });
 });
-const speak = async (text: string, wait = 300) => {
+const speak = async (text: string, wait = 5_000) => {
   let said = "";
   let ended = false;
   const socket = await Bun.connect({ unix: CONTROL_SOCKET, socket: { data: (_, bytes) => void (said += bytes), close: () => void (ended = true), error() {} } });
   socket.write(text);
-  await Bun.sleep(wait);
+  for (const end = Date.now() + wait; !ended && Date.now() < end; ) await Bun.sleep(5);
   const answer = { said, ended };
   socket.end();
   return answer;

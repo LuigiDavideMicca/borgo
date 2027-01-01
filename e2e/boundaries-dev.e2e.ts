@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { hydrated, quiet } from "./page";
 
 // The pages of e2e/fixtures/boundaries-pages under `borgo dev` with BORGO_SSR=react: the document of a server page
 // is react-dom/server's, with the same records and markers (boundaries-react.ts), and the bundles are React's
@@ -73,12 +74,13 @@ async function visit(page: Page, path: string, clicks: string[]): Promise<Seen> 
   page.on("console", told);
   await page.goto(base + path, { waitUntil: "load" });
   await page.waitForFunction(() => (window as unknown as { __LOG?: string[] }).__LOG !== undefined || document.querySelector("button") !== null, null, { timeout: 30_000 });
-  await page.waitForTimeout(500);
+  for (const selector of new Set(clicks)) await hydrated(page.locator(selector));
   for (const selector of clicks) {
     await page.locator(selector).first().click({ timeout: 5_000 });
-    await page.waitForTimeout(80);
+    await quiet(page);
   }
   await page.waitForTimeout(300);
+  await quiet(page);
   const seen = await page.evaluate(() => {
     const write = (node: Node): string => {
       if (node.nodeType === 3) return node.nodeValue || "";

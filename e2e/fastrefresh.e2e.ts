@@ -122,6 +122,7 @@ test.afterAll(async () => {
 });
 
 test("component edits fast-refresh and keep state", async ({ page }) => {
+  test.setTimeout(180_000);
   await page.goto(base + "/hydration");
   await page.evaluate(() => ((window as any).__stayed = true));
 
@@ -142,6 +143,7 @@ test("component edits fast-refresh and keep state", async ({ page }) => {
 });
 
 test("css edits hot-swap without a reload", async ({ page }) => {
+  test.setTimeout(180_000);
   await page.goto(base + "/hydration");
   await page.evaluate(() => ((window as any).__stayed = true));
   // (an edit made before the channel is open is lost)
@@ -316,6 +318,7 @@ test("a go syntax error mid-edit keeps the previous api serving, a fix recovers"
 });
 
 test("a layout edit is on screen without a page load", async ({ page }) => {
+  test.setTimeout(180_000);
   await page.goto(base + "/");
   await page.waitForFunction(() => (window as any).__borgoDevConnected, undefined, { timeout: 30_000 });
   await page.evaluate(() => ((window as any).__stayed = true));

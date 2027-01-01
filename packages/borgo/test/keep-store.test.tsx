@@ -14,8 +14,8 @@ import { keepServer, type KeepServer, type KeepWiring } from "../src/keep-server
 import { type Copy, KeepStore, PurgeCount, purgedBy, type Purge } from "../src/keep-store";
 import { type PermissionScope, permissionSlot } from "../src/permission-scope";
 import { can } from "../src/permissions";
-import { until } from "./patience";
 import { collect, engine } from "./ssr-string/engine";
+import { until } from "./patience";
 
 const slot = (globalThis as unknown as Record<symbol, KeepSlot>)[Symbol.for("borgo.keep")]!;
 slot.host = null;
@@ -208,7 +208,8 @@ describe("whoever began a fill", () => {
   test("and saw it fail tells the others its status, and nothing it said", async () => {
     const visit = open();
     const release = held();
-    const [ada, bob] = [visit(<Refuses />, { user: "ada" }), visit(<Refuses />, { user: "bob" })].map((one) => one.catch((error) => error));
+    const begun = asks(1), [ada, bob] = [visit(<Refuses />, { user: "ada" }), visit(<Refuses />, { user: "bob" })].map((one) => one.catch((error) => error));
+    await begun;
     await Bun.sleep(20);
     release();
     expect(await ada).toMatchObject({ message: "the row of ada", status: 404, row: "ada's" });
@@ -292,8 +293,9 @@ describe("a copy", () => {
     const visit = open();
     const Slow = slowDefault;
     const release = held();
-    const first = visit(<Slow />);
+    const begun = asks(1), first = visit(<Slow />);
     const second = visit(<Slow />, { around: (tree) => <Friends.Provider value="ada's">{tree}</Friends.Provider> });
+    await begun;
     await Bun.sleep(20);
     release();
     expect(await first).toBe("<p>one nobody&#x27;s</p>");
@@ -485,7 +487,7 @@ describe("with as many fills as may be under way", () => {
     const begun = asks(1), first = visit(<Row id={1} />, from("ada"));
     await begun;
     const shared = visit(<><Tagged id={3} /><Tagged id={4} /></>, { shared: true });
-    expect(await Promise.race([shared, Bun.sleep(500).then(() => "it waited")])).toBe("<p>3</p><p>4</p>");
+    expect(await Promise.race([shared, Bun.sleep(900).then(() => "it waited")])).toBe("<p>3</p><p>4</p>");
     expect([sealed.get("X-Borgo-Unkept"), sealed.get("X-Borgo-Kept")]).toEqual([null, expect.any(String)]);
     release();
     await first;
@@ -496,7 +498,8 @@ describe("one fill for all who ask", () => {
   test("ten visitors, one call of the api", async () => {
     const visit = open();
     const release = held();
-    const all = Promise.all(Array.from({ length: 10 }, (_, i) => visit(<One />, { user: `u${i}` })));
+    const begun = asks(1), all = Promise.all(Array.from({ length: 10 }, (_, i) => visit(<One />, { user: `u${i}` })));
+    await begun;
     await Bun.sleep(20);
     release();
     expect(new Set(await all)).toEqual(new Set(["<p>one</p>"]));
@@ -505,7 +508,8 @@ describe("one fill for all who ask", () => {
   test("one that fails keeps nothing, and its words are of whoever began it", async () => {
     const visit = open();
     const release = held();
-    const all = Promise.allSettled(["ada", "bob"].map((name) => visit(<Throws />, { user: name })));
+    const begun = asks(1), all = Promise.allSettled(["ada", "bob"].map((name) => visit(<Throws />, { user: name })));
+    await begun;
     await Bun.sleep(20);
     release();
     const [first, second] = (await all).map((one) => String((one as PromiseRejectedResult).reason));

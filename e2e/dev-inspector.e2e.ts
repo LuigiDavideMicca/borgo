@@ -10,7 +10,7 @@ import { openRoots, startDev, type DevSession } from "./dev-session";
 let dev: DevSession;
 const shots = process.env.BORGO_SHOTS;
 // (a rebuild is waited for thirty seconds, and a session that begins again for longer)
-test.describe.configure({ timeout: 240_000 });
+test.describe.configure({ mode: "serial", timeout: 240_000 });
 test.beforeAll(async () => {
   test.setTimeout(240_000);
   dev = await startDev("dev-frames", { BORGO_ENGINE: "2" });

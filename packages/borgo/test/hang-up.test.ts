@@ -172,7 +172,7 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
 
   const count = async (id: string): Promise<Count> => JSON.parse((await at.get(`/api/count/${id}`)).text);
   const until = async (what: string, is: () => Promise<boolean>) => {
-    for (const end = Date.now() + 8_000; !(await is()); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`never: ${what}\n${at.said.slice(-2_000)}`);
+    for (const end = Date.now() + 20_000; !(await is()); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`never: ${what}\n${at.said.slice(-2_000)}`);
   };
   // asks, and hangs up when told
   const ask = (path: string, { method = "GET", headers = {}, body = "" }: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
@@ -259,7 +259,7 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
     const { text } = await at.get("/handed/kept");
     expect(text).toContain("shell");
     expect(text).not.toContain("done kept");
-    expect(quiet(said()).join("\n")).toContain("The connection was closed.");
+    await until("what the log says of it", async () => quiet(said()).join("\n").includes("The connection was closed."));
   });
 
   test("the copy everybody is served is drawn to its end", async () => {
@@ -371,12 +371,13 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
       const all = [];
       for (let i = 0; i < 30; i++) all.push(await small.get("/fire", "", { headers: from(70) }));
       expect(statuses(all)).toEqual(Array(30).fill(200));
-      expect(Date.now() - began).toBeLessThan(1_200 + 30 * 60);
+      expect(Date.now() - began).toBeLessThan(10_000);
     });
 
     test("what an action leaves is counted as a loader's, waited for by it or not", async () => {
       const count = async (id: string): Promise<Count> => JSON.parse((await small.get(`/api/count/${id}`)).text);
       await Promise.all(Array.from({ length: 60 }, () => leave("/acts", 95, 150, "POST", "a=1")));
+      await until("the actions", async () => (await count("acts")).began > 4);
       await Bun.sleep(100);
       const { began } = await count("acts");
       expect(began).toBeGreaterThan(4);

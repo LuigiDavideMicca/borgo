@@ -120,12 +120,14 @@ test("a page load, its files, a hover, a click, a link, back, and a form, each a
   // a hover fetches the next page's props ahead, marked
   const ahead = asked(page, (u) => u.pathname === "/slow" && query(u, "__borgo") === "props");
   await page.hover('nav a[href="/slow"]');
-  expect(await recordOf(await ahead)).toMatchObject({ kind: "prefetch", path: "/slow", route: "/slow", status: 200 });
+  const fetchedAhead = await ahead;
 
   // the click renders them without asking again, and says it showed the page
   const viewed = asked(page, (u) => u.pathname === "/slow" && query(u, "__borgo") === "view");
   await page.click('nav a[href="/slow"]');
   await expect(page.locator("h1")).toHaveText("Streaming SSR");
+  // (read after the click, which has ten seconds to come in)
+  expect(await recordOf(fetchedAhead)).toMatchObject({ kind: "prefetch", path: "/slow", route: "/slow", status: 200 });
   const view = await viewed;
   expect(view.url()).toBe(base + "/slow?__borgo=view");
   expect(await recordOf(view)).toMatchObject({ kind: "view", method: "GET", path: "/slow", route: "/slow", status: 204 });

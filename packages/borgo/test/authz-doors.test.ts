@@ -19,6 +19,7 @@ import {
 } from "./fixtures/doors-app";
 import { freePorts } from "../src/util";
 import { WHO, permissionAppFiles, sitesPermissionFiles, type Who } from "./fixtures/permission-app";
+import { removed, until } from "./patience";
 
 // Every door of the render service, asked by a visitor who may not come in.
 //
@@ -99,7 +100,8 @@ async function launch(files: Record<string, string>, goCover?: { covers: string[
     return { dir, log, proc, base: `http://127.0.0.1:${where.port}`, key: where.key };
   } catch (error) {
     proc.kill();
-    rmSync(dir, { recursive: true, force: true });
+    await proc.exited;
+    await removed(dir);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -174,7 +176,7 @@ describe.skipIf(!able)("no door of the render service opens for a visitor who ma
   afterAll(async () => {
     proc?.kill();
     await proc?.exited;
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    await removed(dir);
   });
 
   // --- the doors are doors: with the cookie, each runs what is behind it ----------
@@ -397,7 +399,7 @@ describe.skipIf(!able)("a package mounted inside a closed subtree is behind the 
   afterAll(async () => {
     app?.proc.kill();
     await app?.proc.exited;
-    if (app) rmSync(app.dir, { recursive: true, force: true });
+    await removed(app?.dir);
   });
 
   test("what the app accepted says which of its layouts each package is behind", () => {
@@ -588,7 +590,7 @@ describe.skipIf(!able)("under pages/[lang], a closed page is closed from either 
   afterAll(async () => {
     app?.proc.kill();
     await app?.proc.exited;
-    if (app) rmSync(app.dir, { recursive: true, force: true });
+    await removed(app?.dir);
   });
 
   const FROMS = ["/en", "/en/", "/it", "/it/", "/", "/EN", "/fr", "/%65n", "/%69t", "/en?x=1", "/it#top", "/en/vault/7", "/it/vault/7", "/en/login", "/it/login", "/en/../it", "//it", "https://evil.test/it"];
@@ -941,6 +943,7 @@ for (const engine of ["", "2"]) {
       }
       // and who is told no is told no at the same doors
       for (const path of ["/props", "/server", "/held", "/slotted", "/caught"]) expect([path, (await ask("bob", path)).status, (await ask("ada", path)).status]).toEqual([path, 200, 200]);
+      await until("the log's line of /stream", () => /GET \/stream\) was denied, not decided/.test(app!.said()));
       expect(app!.said()).toMatch(/permission secret\.read \(GET \/stream\) was denied, not decided: the store is down/);
     }, 60_000);
 
@@ -949,6 +952,7 @@ for (const engine of ["", "2"]) {
         const late = await ask(who, "/api/flushed");
         expect([who, late.status, late.ran, late.decided]).toEqual([who, 200, [], []]);
       }
+      await until("the log's line of /api/flushed", () => /GET \/api\/flushed\) was denied, not decided/.test(app!.said()));
       expect(app!.said()).toMatch(/permission secret\.read \(GET \/api\/flushed\) was denied, not decided: the answer had already left/);
     });
 
@@ -956,7 +960,7 @@ for (const engine of ["", "2"]) {
       expect((await ask("ada", "/shared")).body).toContain("<h1>false</h1>");
       await Bun.sleep(300);
       expect((await ask("bob", "/shared")).body).toContain("<h1>false</h1>");
-      expect(app!.said()).toContain("the request it was asked in has ended");
+      await until("what the log says of it", () => app!.said().includes("the request it was asked in has ended"));
     });
 
     test("many at once: each is answered as itself", async () => {

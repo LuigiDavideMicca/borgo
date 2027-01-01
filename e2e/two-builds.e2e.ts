@@ -4,6 +4,7 @@ import { copyFileSync, cpSync, mkdtempSync, openSync, readFileSync, readdirSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { hydrated } from "./page";
 
 // e2e/fixtures/two-builds, built twice, the second time with one rule changed:
 // what the browser and the server say of a form, a tab that outlives a deploy,
@@ -97,6 +98,7 @@ test("the browser and the server say the same of a form, from one struct", async
   await start(dirs[0]!);
   await page.goto(base + "/");
   await expect(page.locator("#typing")).toHaveText("required");
+  await hydrated(page);
   await page.fill("#email", "nobody");
   await expect(page.locator("#typing")).toHaveText("notEmail");
   await fill(page, "nobody", "<b>far too long</b>");

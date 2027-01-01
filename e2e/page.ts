@@ -32,6 +32,21 @@ export async function hydrated(on: Page | Locator): Promise<void> {
 }
 
 /**
+ * Neither the page nor what its components put in __LOG has changed for a fifth of a second, as the page's own timers
+ * count it. For two pages that are compared, after what each of them waits for.
+ */
+export const quiet = (page: Page) =>
+  page.evaluate(async () => {
+    const now = () => JSON.stringify((window as unknown as { __LOG?: unknown[] }).__LOG ?? []) + document.body.innerHTML;
+    for (let last = "", same = 0; same < 4; ) {
+      await new Promise((done) => setTimeout(done, 50));
+      const is = now();
+      same = is === last ? same + 1 : 0;
+      last = is;
+    }
+  });
+
+/**
  * Presses a button until a press counts, and not once more. Whether it did is read in the page, in the task after the
  * click: what is up has answered by then, however busy the machine, and what is not has lost the click - so no press is
  * counted twice. For what has no sign of its own that it is up (an island of svelte, vue or solid).
@@ -105,7 +120,8 @@ export function aheadOn(page: Page) {
     if (request.resourceType() === "document") asked = [];
     if (request.headers()["x-borgo-prefetch"] === "1") asked.push(of(new URL(request.url())));
   });
-  return async (link: Locator, come: () => Promise<unknown> = () => link.hover()) => {
+  // (from elsewhere: a mouse that stands on the link already comes to nothing)
+  return async (link: Locator, come: () => Promise<unknown> = () => page.mouse.move(0, 0).then(() => link.hover())) => {
     const to = of(new URL(await link.evaluate((a: HTMLAnchorElement) => a.href)));
     await come();
     await expect.poll(() => asked, { message: "asked for ahead" }).toContain(to);

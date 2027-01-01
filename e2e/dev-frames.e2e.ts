@@ -7,6 +7,8 @@ import { expectStayed, openMarked, startDev, stayed, type DevSession } from "./d
 // layout, an island and what only they use are replaced in place, with the
 // state of the page kept - and what is on screen afterwards is the code that
 // was saved, never a module the browser ran before
+// (each begins with the files as the one before left them)
+test.describe.configure({ mode: "serial" });
 let dev: DevSession;
 test.beforeAll(async () => {
   test.setTimeout(240_000);

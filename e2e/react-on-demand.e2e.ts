@@ -1,3 +1,4 @@
+import { counts, freePort, remove } from "./page";
 // React comes when the first island of a page wants it (docs/client-navigation.md): what a `hydrate = false` page
 // asks for, and when. An app of its own, with islands of React and of Vue, rendered by react-dom/server and by
 // borgo's own engine, each built and served as it is deployed.
@@ -5,7 +6,6 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, firefox, test, webkit, type Page } from "@playwright/test";
-import { counts, freePort, remove } from "./page";
 
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
@@ -79,7 +79,8 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
     });
     return { files, wrong, sum: () => files.reduce((all, one) => all + one.bytes, 0), react: () => files.some((one) => one.react) };
   }
-  const settle = (page: Page) => page.waitForLoadState("networkidle").then(() => page.waitForTimeout(300));
+  test.describe.configure({ timeout: 180_000 });
+const settle = (page: Page) => page.waitForLoadState("networkidle").then(() => page.waitForTimeout(300));
   const works = (page: Page, text: string) => counts(page.locator(`#${text}`), `${text} 0`, `${text} 1`);
 
   test("islands far below the fold: the page downloads a loader, and React as the first comes near", async ({ page }) => {
@@ -111,7 +112,9 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
       await page.goto(base + path);
       await works(page, "one");
       await settle(page);
-      expect([path, seen.react(), seen.wrong]).toEqual([path, true, []]);
+      // (what a file holds is read once it has come, and said a moment later)
+      await expect.poll(() => seen.react(), path).toBe(true);
+      expect([path, seen.wrong]).toEqual([path, []]);
       // the document names every file only where React is wanted whatever the visitor does
       const html = await (await request.get(base + path)).text();
       const named = [...html.matchAll(/\/assets\/([\w.-]+\.js)"/g)].map((one) => one[1]!);
@@ -226,12 +229,12 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
     await settle(page);
     expect([seen.react(), seen.files.filter((one) => one.name.startsWith("islands-client")).length]).toEqual([false, 0]);
     await page.goto(`${base}/both`);
-    await page.locator(".vue").click();
-    await expect(page.locator(".vue")).toHaveText("vue 1");
+    await counts(page.locator(".vue"), "vue 0", "vue 1");
     await settle(page);
     expect(seen.react()).toBe(false);
     await page.locator("#one").scrollIntoViewIfNeeded();
     await works(page, "one");
-    expect([seen.react(), seen.wrong]).toEqual([true, []]);
+    await expect.poll(() => seen.react()).toBe(true);
+    expect(seen.wrong).toEqual([]);
   });
 });

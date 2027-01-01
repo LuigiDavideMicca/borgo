@@ -1,3 +1,4 @@
+import { quiet } from "./page";
 // borgo's renderer in a browser: for every case of the renderer's corpus
 // (packages/borgo/test/ssr-string/corpus.tsx)
 //   1. the DOM its HTML makes equals the DOM react-dom/server's HTML makes, after React's own inline
@@ -61,8 +62,14 @@ type Seen = { before: string; after: string; log: string[]; pending: boolean };
 async function visit(page: Page, name: string, r: "react" | "string" | "static", mode: "dom" | "hydrate", settle: number, early = false): Promise<Seen> {
   await page.goto(`${base}/page?case=${encodeURIComponent(name)}&r=${r}&mode=${mode}${early ? "&early=1" : ""}`, { waitUntil: "load" });
   await page.waitForFunction("window.__READY === true", null, { timeout: 15_000 });
-  // React reveals streamed boundaries in a batch up to ~300 ms after first paint
+  // React reveals streamed boundaries in a batch up to ~300 ms after first paint: none is pending any more
+  await page.waitForFunction(() => {
+    const comments = document.createTreeWalker(document.getElementById("root")!, NodeFilter.SHOW_COMMENT);
+    while (comments.nextNode()) if (comments.currentNode.nodeValue === "$?" || comments.currentNode.nodeValue === "$~") return false;
+    return true;
+  }, null, { timeout: 15_000 });
   await page.waitForTimeout(settle);
+  await quiet(page);
   return page.evaluate(() => ({
     before: (window as any).__BEFORE as string,
     after: document.getElementById("root")!.innerHTML,
@@ -82,7 +89,7 @@ for (const c of NAMES) {
     await page.route(/\.(png|jpg|webp|avif|css|mp4|vtt|swf|woff2|js)$/, (route) =>
       route.request().url().endsWith("/bundle.js") ? route.continue() : route.fulfill({ status: 204, body: "" }),
     );
-    const settle = c.async ? 900 : 150;
+    const settle = c.async ? 400 : 100;
     // streamed boundaries: react-dom/server also flushes partial segments where the renderer waits for the
     // whole boundary, so the instruction scripts differ and its text keeps its separators; the content must match
     const norm = (h: string) => (c.async ? h.replace(/<script[^>]*>[\s\S]*?<\/script>/g, "").replace(/<!-- -->/g, "") : h);
@@ -109,9 +116,9 @@ for (const c of NAMES.filter((c) => c.async && c.name !== "shell-suspends")) {
         .replace(/<script[^>]*>[\s\S]*?<\/script>/g, "")
         .replace(/<!-- -->/g, "")
         .replace(/<template[^>]*><\/template>/g, "");
-    const reactDom = await visit(page, c.name, "react", "hydrate", 1500, true);
+    const reactDom = await visit(page, c.name, "react", "hydrate", 400, true);
     for (const r of ["string", "static"] as const) {
-      const ours = await visit(page, c.name, r, "hydrate", 1500, true);
+      const ours = await visit(page, c.name, r, "hydrate", 400, true);
       expect(ours.log, `${r}: what React says`).toEqual(reactDom.log);
       expect(strip(ours.after), `${r}: DOM after hydration`).toBe(strip(reactDom.after));
     }

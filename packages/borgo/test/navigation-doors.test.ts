@@ -294,7 +294,7 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
     expect(new TextDecoder().decode((await reader.read()).value)).toContain('["n",');
     gone.abort();
     await reader.read().catch(() => {});
-    await Bun.sleep(1200);
+    await Bun.sleep(3_200);
     expect(lines().slice(before)).not.toContain("slow.last");
     const whole = await nav("/s/slow");
     expect([whole.ran, said(whole.body).map((line) => line[0]).filter((kind) => kind !== "d")]).toEqual([["slow.first", "slow.last"], ["borgo", "n", "w", "w", "z"]]);

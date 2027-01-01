@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated } from "./page";
 
 // a tab that was open when `borgo reload` moved the server to another build:
 // what it holds goes on, code it had not asked for yet is still there, and its
@@ -86,6 +87,7 @@ test("a tab of the build before goes on, and its next page is the new build's, w
   await page.goto(base + "/");
   await expect(page.locator("h1")).toHaveText("alpha alpha");
   // hydrated, and a navigation within one build keeps the document
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { kept: number }).kept = 1));
   await page.click("a");
   await expect(page.locator("h1")).toHaveText("Plain alpha alpha");

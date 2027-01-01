@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { remove } from "./page";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/i18n-detect: a site shaped like luigimicca.com, the Next.js
 // site being ported - every address carries its language, and one that does
@@ -116,6 +116,7 @@ test("the alternates of a page are every language's address, x-default the one w
 test("the switcher writes the cookie, and the next address with no language follows it", async ({ page, context }) => {
   await page.goto(base + "/en/about");
   expect((await context.cookies()).find((c) => c.name === "NEXT_LOCALE")).toBeUndefined();
+  await hydrated(page);
   await page.locator("#to-es").click();
   await expect(page.locator("#about")).toHaveText("Sobre mí");
   expect((await context.cookies()).find((c) => c.name === "NEXT_LOCALE")?.value).toBe("es");

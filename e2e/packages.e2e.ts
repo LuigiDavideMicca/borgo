@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { cpSync, mkdtempSync, openSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { remove } from "./page";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/packages: an app that lists the example package of
 // examples/analytics in packages.ts and mounts its Go half in main.go, built
@@ -110,6 +110,7 @@ test("the package's page is behind the app's guard, inside the app's layout and 
 test("a link reaches the package's page without a document, and its loader never ships", async ({ page }) => {
   await page.goto(base + "/");
   await expect(page.locator("#home")).toBeVisible();
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { __same?: boolean }).__same = true));
   await page.click("#to-views");
   await expect(page.locator("#analytics-title")).toBeVisible();

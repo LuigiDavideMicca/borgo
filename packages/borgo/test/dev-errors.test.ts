@@ -30,6 +30,7 @@ import {
 } from "../src/dev-errors";
 import { DEV_FILE, DEV_FILE_VERSION, writeDevFile } from "../src/dev";
 import { overlayHtml, overlayPanel } from "../src/overlay";
+import { best, timedCall } from "./patience";
 
 let root: string;
 let outside: string;
@@ -697,7 +698,7 @@ describe("the text for an agent says whose words it carries", () => {
 });
 
 describe("a stack that is an attack on the reader", () => {
-  test("lines no frame is as long as are not read, in time that does not grow with their square", () => {
+  test("lines no frame is as long as are not read, in time that does not grow with their square", async () => {
     const bad = [
       "at " + " (".repeat(32_000),
       "at " + "a:1:".repeat(16_000),
@@ -706,9 +707,9 @@ describe("a stack that is an attack on the reader", () => {
       "a@" + ":1".repeat(32_000) + "x",
     ];
     for (const line of bad) {
-      const started = performance.now();
-      expect(parseStack(`Error: x\n${line}\n    at Page (pages/index.tsx:9:3)`)).toEqual([{ file: "pages/index.tsx", line: 9, column: 3, fn: "Page" }]);
-      expect(performance.now() - started).toBeLessThan(250);
+      const { said, took } = await timedCall(250, "../src/dev-errors", "parseStack", `Error: x\n${line}\n    at Page (pages/index.tsx:9:3)`);
+      expect(said).toEqual([{ file: "pages/index.tsx", line: 9, column: 3, fn: "Page" }]);
+      expect(took).toBeLessThan(250);
     }
   });
 
@@ -716,9 +717,8 @@ describe("a stack that is an attack on the reader", () => {
     const frame = `    at helper (http://localhost:3000/assets/page.js:${builtLine}:${builtColumn})`;
     const stack = `Error: x\n${Array.from({ length: 30_000 }, () => frame).join("\n")}`.slice(0, 64_000);
     expect(parseStack(stack).length).toBeLessThanOrEqual(40);
-    const started = performance.now();
-    const e = describeError(root, { name: "Error", message: "x", stack }, { kind: "client", reportedBy: "browser" });
-    expect(performance.now() - started).toBeLessThan(1500);
+    let e!: ReturnType<typeof describeError>;
+    expect(await best(1500, () => void (e = describeError(root, { name: "Error", message: "x", stack }, { kind: "client", reportedBy: "browser" })))).toBeLessThan(1500);
     expect(e.frames).toHaveLength(40);
     expect(e.source).toMatchObject({ file: "lib/helper.ts", line: 2 });
   });

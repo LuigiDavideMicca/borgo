@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
+import { hydrated } from "./page";
 
 // pages/tasks/_layout.tsx has a loader: the list of tasks around the one that
 // is open. Piazza's F18 - a frame that is data had to be built into every
@@ -52,6 +53,7 @@ test("between two pages under the layout the frame stays mounted and its data fo
   try {
     await page.goto(`/tasks/${first}`);
     await expect(page.locator("h1")).toHaveText(`${stamp} one`);
+    await hydrated(page);
     await page.fill('aside input[aria-label="Scratch note"]', "still here");
     await page.evaluate(() => ((window as any).__stayed = true));
 

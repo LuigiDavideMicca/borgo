@@ -4,7 +4,7 @@ import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { hydrated, remove } from "./page";
+import { hydrated, quiet, remove } from "./page";
 
 // Server children as a client component reads them, in a real build: e2e/fixtures/boundaries-pages is built with
 // `borgo build` and served by `borgo start` (BORGO_ENGINE=2), and each tree of its lib/trees.tsx is opened twice
@@ -90,17 +90,7 @@ const PAGES: [name: string, clicks: string[]][] = [
 ];
 
 type Seen = { log: string[]; page: string; errors: string[] };
-// neither the page nor what its components said has changed for a fifth of a second of the page's own time
-const quiet = (page: Page) =>
-  page.evaluate(async () => {
-    const now = () => JSON.stringify((window as unknown as { __LOG?: string[] }).__LOG ?? []) + document.body.innerHTML;
-    for (let last = "", same = 0; same < 4; ) {
-      await new Promise((done) => setTimeout(done, 50));
-      const is = now();
-      same = is === last ? same + 1 : 0;
-      last = is;
-    }
-  });
+
 // `left`: what stays the server's by design, and is pressed to show that it does. `expected`: how many lines the other
 // tree said, which this one is given the time for; that it says no others is looked at once nothing moves any more
 async function visit(page: Page, path: string, clicks: string[], { left = [], expected = 0 }: { left?: string[]; expected?: number } = {}): Promise<Seen> {

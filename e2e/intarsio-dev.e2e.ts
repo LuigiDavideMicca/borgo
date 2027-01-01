@@ -7,6 +7,8 @@ import { expectStayed, openMarked, startDev, type DevSession } from "./dev-sessi
 // borgo dev --intarsio in a browser, on e2e/fixtures/intarsio-dev: Intarsio draws the pages, as borgo start will,
 // and react-dom draws each once more behind them for its warnings and to be compared (second-drawing.ts)
 let dev: DevSession;
+// (they count what one session said, and edit its files)
+test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   test.setTimeout(200_000);
   dev = await startDev("intarsio-dev", {}, () => {}, ["--intarsio"]);
@@ -48,7 +50,7 @@ test("a server page is Intarsio's, its client component and its island answer, a
   const [now] = await counts();
   expect(now - before).toBe(4);
   await expect(page.getByTestId("read")).toHaveText(`read ${before + 2}`);
-  expect(dev.said().match(/keep\(\): borgo dev keeps nothing/g)?.length).toBe(1);
+  await expect.poll(() => dev.said().match(/keep\(\): borgo dev keeps nothing/g)?.length).toBe(1);
   expect(dev.said()).not.toMatch(/BORGO_E4220|BORGO_E4154|BORGO_E4201/);
 });
 
@@ -61,7 +63,7 @@ test("a server page that streams is react-dom's, as borgo start has it, and says
     await page.getByTestId("clicks").click();
     await expect(page.getByTestId("clicks")).not.toHaveText("clicks 0", { timeout: 200 });
   }).toPass();
-  expect(dev.said().match(/BORGO_E4154/g)?.length).toBe(1);
+  await expect.poll(() => dev.said().match(/BORGO_E4154/g)?.length).toBe(1);
 });
 
 test("a page with live parts is drawn in its place by both, for who asks, and is no difference", async ({ page }) => {
@@ -96,7 +98,7 @@ test("what a page writes is written once, and its answer has the cookie it had",
   expect((await counts())[1]).toBe(before + 1);
   expect((await res!.headersArray()).filter((h) => h.name.toLowerCase() === "set-cookie").length).toBeLessThan(2);
   // (the loader gave it a function, which cannot be handed to another process)
-  expect(dev.said().match(/pages\/writes\.tsx is not drawn a second time by react-dom[^\n]*a function \(loaded\.api\)/g)?.length).toBe(1);
+  await expect.poll(() => dev.said().match(/pages\/writes\.tsx is not drawn a second time by react-dom[^\n]*a function \(loaded\.api\)/g)?.length).toBe(1);
 });
 
 test("a write a component sends by itself is sent once, and both drawings have its answer", async ({ page }) => {
@@ -116,8 +118,8 @@ test("react-dom's warnings are in the terminal with the line, a component's own 
   await page.goto(`${dev.base}/faults`);
   expect((await over).status()).toBe(204);
   await expect.poll(() => dev.said()).toContain('should have a unique "key" prop');
-  expect(dev.said()).toMatch(/    at pages\/faults\.tsx:[89]:\d+/);
-  expect(dev.said().match(/Says is drawn/g)?.length).toBe(1);
+  await expect.poll(() => dev.said()).toMatch(/    at pages\/faults\.tsx:[89]:\d+/);
+  await expect.poll(() => dev.said().match(/Says is drawn/g)?.length).toBe(1);
   expect(dev.said()).not.toContain("BORGO_E4220");
 });
 
@@ -128,7 +130,7 @@ test("a permission is asked once for the two drawings", async ({ page }) => {
   expect((await over).status()).toBe(204);
   await expect(page.locator("ol")).toHaveText("truefalse");
   // react-dom has drawn it to its end: it has said what it had to
-  expect(dev.said()).toMatch(/    at pages\/may\.tsx:\d+:\d+/);
+  await expect.poll(() => dev.said()).toMatch(/    at pages\/may\.tsx:\d+:\d+/);
   expect((await counts())[2]).toBe(before + 2);
 });
 
@@ -147,12 +149,12 @@ test("a page react-dom draws otherwise: the terminal and the overlay say where, 
   await expect(page.locator(".who")).toHaveText("Intarsio");
   await panel.locator("[data-borgo-dismiss]").click();
   await expect(panel).toHaveCount(0);
-  expect(dev.said()).toMatch(/pages\/who\.tsx: Intarsio does not draw main > p[^\n]*BORGO_E4220[^\n]*\n\s+\+ Intarsio +"Intarsio"\n\s+- react-dom +"react-dom"/);
+  await expect.poll(() => dev.said()).toMatch(/pages\/who\.tsx: Intarsio does not draw main > p[^\n]*BORGO_E4220[^\n]*\n\s+\+ Intarsio +"Intarsio"\n\s+- react-dom +"react-dom"/);
   // once
   const over = compared(page);
   await page.reload();
   expect((await over).status()).toBe(204);
-  expect(dev.said().match(/BORGO_E4220/g)?.length).toBe(1);
+  await expect.poll(() => dev.said().match(/BORGO_E4220/g)?.length).toBe(1);
 });
 
 test("what was compared is told to a page of the session and to nobody else", async () => {
@@ -197,7 +199,7 @@ test("a server component that is saved is on the screen", async ({ page }) => {
   dev.edit("components/Clicks.tsx", "{label} {n}", "{label}: {n}");
   await expect(page.getByTestId("clicks")).toHaveText("clicks: 0", { timeout: 30_000 });
   // (the session's render service was started again, and has said nothing twice)
-  expect(dev.said().match(/keep\(\): borgo dev keeps nothing/g)?.length).toBe(1);
+  await expect.poll(() => dev.said().match(/keep\(\): borgo dev keeps nothing/g)?.length).toBe(1);
 });
 
 test("package.json alone chooses the engine, BORGO_DEV_COMPARE=0 turns the second drawing off", async ({ page }) => {

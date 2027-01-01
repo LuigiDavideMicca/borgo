@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, openSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated, quiet } from "./page";
 
 // What the entry of a hydrated page registers, the entry of a server page's "use client" boundaries registers too:
 // e2e/fixtures/boundaries-registry draws one client component that reads all of it - the pictures of other sites and
@@ -85,14 +86,20 @@ async function visit(page: Page, path: string) {
   page.on("websocket", (ws) => sockets.push(new URL(ws.url()).search));
   await page.goto(base + path, { waitUntil: "load" });
   await expect.poll(() => sockets.length + errors.length).toBeGreaterThan(0);
-  await page.waitForTimeout(300);
-  const before = await shown(page);
   // (a page that failed has no button: what it said is compared all the same)
-  await page.locator(".press").click({ timeout: 2_000 }).catch(() => {});
-  await page.waitForTimeout(200);
+  const press = async (what: string) => {
+    if (!(await page.locator(what).count())) return;
+    await hydrated(page.locator(what));
+    await page.locator(what).click();
+    await page.waitForTimeout(200);
+    await quiet(page);
+  };
+  if (await page.locator(".press").count()) await hydrated(page.locator(".press"));
+  await quiet(page);
+  const before = await shown(page);
+  await press(".press");
   const after = await shown(page);
-  await page.locator('button[value="dark"]').click({ timeout: 2_000 }).catch(() => {});
-  await page.waitForTimeout(200);
+  await press('button[value="dark"]');
   return { before, after, dark: await shown(page), errors, sockets };
 }
 

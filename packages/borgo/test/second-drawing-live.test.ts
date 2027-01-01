@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { canServe, removeApp, writeApp } from "./served-app";
 import { freePorts } from "../src/util";
+import { until } from "./patience";
 
 const CLI = join(import.meta.dir, "../src/cli.ts");
 setDefaultTimeout(60_000);
@@ -160,6 +161,7 @@ describe.skipIf(!canServe)("borgo dev --intarsio, while the pages are drawn a se
   test("react-dom's warnings are said, with the line", async () => {
     await ask("/keys");
     expect(await over("/keys")).toBe(204);
+    await until("the warning, in the terminal", () => /unique "key" prop[^]*? {4}at pages\/keys\.tsx:\d+/.test(said()));
     expect(said()).toMatch(/unique "key" prop[^]*? {4}at pages\/keys\.tsx:\d+/);
   });
 
@@ -203,8 +205,7 @@ describe.skipIf(!canServe)("borgo dev --intarsio, while the pages are drawn a se
   test("a page that lets go of an answer still arriving does not wait for its end, nor is it read on", async () => {
     expect(await ask("/cancels")).toBe("200");
     expect(await ask("/head")).toBe("true");
-    await Bun.sleep(500);
-    expect(await (await fetch(`${base}/api/open`)).text()).toBe("0");
+    await until("the end of every answer that was let go of", async () => (await (await fetch(`${base}/api/open`)).text()) === "0");
   });
 
   test("what a component writes by itself is written once", async () => {
@@ -226,6 +227,7 @@ describe.skipIf(!canServe)("borgo dev --intarsio, while the pages are drawn a se
     // the server's own two, and none of the other process's, which loads the app as well
     expect(before).toBe(2);
     expect(readFileSync(join(app.dir, "boot.log"), "utf8")).toBe("x\n");
+    await until("why, in the terminal", () => said().includes("pages/mail.tsx is not drawn a second time"));
     expect(said()).toMatch(/pages\/mail\.tsx is not drawn a second time[^\n]*\(POST http:\/\/127\.0\.0\.1:\d+\/api\/sent\)/);
   });
   test("why a page has no second drawing is said without a word of what the app's error says", async () => {
@@ -233,6 +235,7 @@ describe.skipIf(!canServe)("borgo dev --intarsio, while the pages are drawn a se
       await ask("/secret");
       expect(await over("/secret")).toBe(204);
     }
+    await until("why, in the terminal", () => said().includes("pages/secret.tsx is not drawn a second time"));
     expect(said()).toContain("pages/secret.tsx is not drawn a second time by react-dom, so its warnings are not said: it throws there (Error)");
     expect(said()).not.toContain("LOADERSECRET");
   });
@@ -240,10 +243,11 @@ describe.skipIf(!canServe)("borgo dev --intarsio, while the pages are drawn a se
   test("a drawing that never gives the thread back holds up no page, and the next page has its own", async () => {
     expect(await ask("/turns")).toBe("round");
     await Bun.sleep(300);
-    const began = performance.now();
+    let stopped = false;
+    const turns = over("/turns").then((status) => ((stopped = true), status));
     expect(await ask("/writes")).toBe("written");
-    expect(performance.now() - began).toBeLessThan(2_000);
-    expect(await over("/turns")).toBe(204);
+    expect(stopped).toBe(false);
+    expect(await turns).toBe(204);
     await ask("/escape");
     expect(await over("/escape")).toBe(200);
   });

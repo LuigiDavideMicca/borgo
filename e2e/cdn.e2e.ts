@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { remove } from "./page";
+import { hydrated, remove } from "./page";
 
 // The example behind a CDN that is not there: a server of its own with
 // BORGO_ASSET_ORIGIN naming its own port under another name. The page is
@@ -91,6 +91,7 @@ test("the build's files come from the asset origin, and the page works", async (
   await expect(hero).toHaveAttribute("src", new RegExp(`^${assets}/assets/`));
   await expect.poll(() => hero.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
   // a client navigation: the entry and the next page's chunk run from the other origin
+  await hydrated(page);
   await page.evaluate(() => ((window as any).__stayed = true));
   await page.click('nav a[href="/hydration"]');
   await expect(page).toHaveURL(base + "/hydration");
@@ -125,6 +126,7 @@ test("a cached page tells a cdn it may keep it, with hashes in place of a nonce,
   await page.goto(base + "/where-cached");
   await expect(page.getByTestId("cached-country")).toBeVisible();
   expect(await page.evaluate(() => typeof (window as any).__PROPS__)).toBe("object");
+  await hydrated(page);
   await page.evaluate(() => ((window as any).__stayed = true));
   await page.click('nav a[href="/hydration"]');
   await expect(page).toHaveURL(base + "/hydration");

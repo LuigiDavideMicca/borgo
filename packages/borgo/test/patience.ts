@@ -21,13 +21,22 @@ export async function bestAnew(budget: number, run: () => unknown, code: string,
   let least = await best(budget, run, 1);
   const module = `let run;\n${code}\nconst began = performance.now();\nawait run();\nconsole.log("TOOK " + (performance.now() - began));`;
   for (let i = 1; i < times && least >= budget; i++) {
-    const child = Bun.spawnSync([process.execPath, "-e", module], { cwd: import.meta.dir, windowsHide: true, timeout: 60_000 });
+    const child = Bun.spawnSync([process.execPath, "run", "-"], { cwd: import.meta.dir, stdin: Buffer.from(module), windowsHide: true, timeout: 60_000 });
     const said = /^TOOK (\S+)/m.exec(child.stdout.toString());
     // (one that was stopped took longer than any budget)
     if (!said && child.exitCode !== null && child.exitCode !== 0) throw new Error(child.stderr.toString());
     if (said) least = Math.min(least, Number(said[1]));
   }
   return least;
+}
+
+// What one function of ../src says, and the best of its times: bestAnew() without its module written out.
+export async function timedCall<T>(budget: number, file: string, name: string, ...args: unknown[]): Promise<{ said: T; took: number }> {
+  const call = ((await import(file)) as Record<string, (...args: unknown[]) => T>)[name]!;
+  const sent = JSON.stringify(args, (_, value) => (value instanceof Set ? { set: [...value] } : value));
+  const code = `import { ${name} as call } from ${JSON.stringify(file)};\nconst args = JSON.parse(${JSON.stringify(sent)}, (_, value) => (value?.set ? new Set(value.set) : value));\nrun = () => call(...args);`;
+  let said!: T;
+  return { took: await bestAnew(budget, () => void (said = call(...args)), code), said };
 }
 
 /** Waits for something to be so, and says what never was. */
