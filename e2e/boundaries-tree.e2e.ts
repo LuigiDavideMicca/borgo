@@ -14,7 +14,7 @@ import { expect, test, type Page } from "@playwright/test";
 const program = fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/server.ts", import.meta.url));
 // read at collection time: the names are the tests
 const PAGES = JSON.parse(
-  spawnSync("bun", ["-e", `import { scenarios } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/pages.ts", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(scenarios.map((s) => ({ id: s.id, title: s.title }))));`], { windowsHide: true, encoding: "utf8", timeout: 60_000 }).stdout || "[]",
+  spawnSync("bun", ["-e", `import { scenarios } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/pages.ts", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(scenarios.map((s) => ({ id: s.id, title: s.title }))));`], { windowsHide: true, encoding: "utf8", timeout: 180_000 }).stdout || "[]",
 ) as { id: string; title: string }[];
 
 

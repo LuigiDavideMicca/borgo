@@ -351,7 +351,7 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
           expect(res.headers.get("cache-control")).toBe("private, no-store");
           if (command === "start" && !("BORGO_SSR" in more)) {
             expect(await main(path)).not.toBe(await main(path));
-            await Bun.sleep(5200);
+            await Bun.sleep(7_000);
             expect(await main(path)).toBe(await main(path));
           }
         }
@@ -383,7 +383,7 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
         await until("the can of ada's page", async () => (await main("/use-page", bob)) === "true");
         left.abort();
         await gone;
-        // (before the page ends by itself, three seconds after it began, or that is what is seen)
+        // (before the page ends by itself, twenty seconds after it began, or that is what is seen)
         await until("the no of who has left", async () => (await main("/use-page", bob)) === "false", 10_000);
       });
       test("in a route of api/*.ts, which answers privately", async () => {

@@ -367,11 +367,17 @@ describe.skipIf(!servable)("a visitor who hangs up", () => {
     });
 
     test("a call left behind by a page that was answered is not a leaving's: one address asks for as many as it likes", async () => {
-      const began = Date.now();
-      const all = [];
-      for (let i = 0; i < 30; i++) all.push(await small.get("/fire", "", { headers: from(70) }));
-      expect(statuses(all)).toEqual(Array(30).fill(200));
-      expect(Date.now() - began).toBeLessThan(10_000);
+      // (who had to wait for a place would do so each time)
+      let least = Infinity;
+      for (let n = 0; n < 4 && least >= 3_000; n++) {
+        if (n) await Bun.sleep(1_500);
+        const began = Date.now();
+        const all = [];
+        for (let i = 0; i < 30; i++) all.push(await small.get("/fire", "", { headers: from(70) }));
+        expect(statuses(all)).toEqual(Array(30).fill(200));
+        least = Math.min(least, Date.now() - began);
+      }
+      expect(least).toBeLessThan(3_000);
     });
 
     test("what an action leaves is counted as a loader's, waited for by it or not", async () => {

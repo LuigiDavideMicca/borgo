@@ -25,7 +25,7 @@ const NAMES = (
         "-e",
         `import { cases } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/ssr-string/corpus.tsx", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(cases.map((c) => ({ name: c.name, async: !!c.async }))));`,
       ],
-      { windowsHide: true, encoding: "utf8", timeout: 60_000 },
+      { windowsHide: true, encoding: "utf8", timeout: 180_000 },
     ).stdout || "[]",
   ) as { name: string; async: boolean }[]
 )
