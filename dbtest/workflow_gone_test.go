@@ -332,7 +332,7 @@ func rvheld(t *testing.T, db *sql.DB, b backend, other *jobs.Queue, key string) 
 const rvdone = `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null where id = $1 and claim = 'theirs'`
 
 // 2: 25,000 jobs wait and cannot move; one of them can, from a moment nobody
-// was told of. Reap = 200 ms: the docs say three Reaps and the pass.
+// was told of: the docs say three Reaps and the pass.
 func TestTheBoundWith25000Waiting(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		if b.name == "sqlite" && raceOn {
@@ -340,7 +340,10 @@ func TestTheBoundWith25000Waiting(t *testing.T) {
 		}
 		db := rvdb(t, b)
 		q := quick(db, b)
-		q.Reap = 200 * time.Millisecond
+		// of a second, and not less: a pass that reads a tenth of what it says
+		// takes up to twenty-five of them, and that must show past the time a
+		// loaded machine is given below
+		q.Reap = time.Second
 		var ran rvruns
 		q.Register(jobs.Kind{Name: "after", Concurrency: 4, Run: ran.run})
 		other := quick(db, b)
@@ -362,7 +365,7 @@ func TestTheBoundWith25000Waiting(t *testing.T) {
 			key := fmt.Sprintf("w%d", pos)
 			t0 := time.Now()
 			db.Exec(b.q(rvdone), deps[i])
-			for ran.of(key) == 0 && machine.without(t0) < 20*time.Second {
+			for ran.of(key) == 0 && machine.without(t0) < 40*time.Second {
 				time.Sleep(5 * time.Millisecond)
 				if i == 0 && !dumped && time.Since(t0) > 4*time.Second {
 					dumped = true

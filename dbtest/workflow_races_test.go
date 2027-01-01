@@ -563,10 +563,16 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 			}
 		}
 		// how long the whole chain takes is not what is held to: under the race
-		// detector on postgres it is some ten milliseconds a job
-		for deadline := time.Now().Add(90 * time.Second); count(db, "state = 'dead'") != n-1; time.Sleep(50 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("the chain is not cancelled to its end in ninety seconds: %d dead of %d", count(db, "state = 'dead'"), n-1)
+		// detector on postgres it is some ten milliseconds a job, and on sqlite
+		// with the machine at other work a hundred. That it goes on is
+		dead, moved := count(db, "state = 'dead'"), time.Now()
+		for dead != n-1 {
+			time.Sleep(50 * time.Millisecond)
+			if now := count(db, "state = 'dead'"); now != dead {
+				dead, moved = now, time.Now()
+			}
+			if time.Since(moved) > 30*time.Second {
+				t.Fatalf("the chain is not cancelled to its end: %d dead of %d, and none in thirty seconds", dead, n-1)
 			}
 		}
 		if w := count(db, "waiting = 1"); w != 0 {
