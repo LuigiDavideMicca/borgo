@@ -288,7 +288,8 @@ test("heavy: a page with markup a parser moves and records past 400 levels, kept
   }
   // (a copy written again is the page again: the same bytes but its render's token and the nonce)
   expect(butToken(fresh.html)).toBe(butToken(first.html));
-  expect(sameBut(again.html)).toBe(sameBut(fresh.html));
+  // (`fresh` is past its second too, so borgo may have written the page once more before `again` was asked)
+  expect(butToken(again.html)).toBe(butToken(fresh.html));
   expect(new Set([first, hit, stale, fresh, again].map((x) => x.state)).has("hit")).toBe(true);
   // (the page as the browser parsed it, its client components alive: plain React draws such a page anew, and is
   // not what it is held against)
