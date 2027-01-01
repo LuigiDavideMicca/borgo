@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { hydrated } from "./page";
 
 test("form action creates a task and post/redirect/gets home", async ({ page, request }) => {
   const title = `action test ${Date.now()}`;
@@ -26,6 +27,7 @@ test("action validation errors re-render with actionData", async ({ page }) => {
 test("enhanced submit re-renders in place, no full page load", async ({ page, request }) => {
   const title = `enhanced ${Date.now()}`;
   await page.goto("/");
+  await hydrated(page);
   await page.evaluate(() => {
     (window as unknown as { __stayed?: boolean }).__stayed = true;
   });
@@ -45,6 +47,7 @@ test("enhanced submit re-renders in place, no full page load", async ({ page, re
 
 test("a crashing action surfaces the error document, not a silent reload", async ({ page }) => {
   await page.goto("/");
+  await hydrated(page);
   // a title past the 1MB bind cap makes the go api answer 413, the action
   // throw, and the enhanced submit must swap in the 500 document
   await page.evaluate(() => {
@@ -117,9 +120,8 @@ test("a form posted from another origin is refused with no cookie at all", async
 test("a form reached by client navigation from a page without one still posts", async ({ page, request }) => {
   // the link goes into a <main> react owns: once it has hydrated, or the
   // hydration takes the link out again (as nav.e2e.ts says)
-  const hydrated = page.waitForResponse("**/api/session");
   await page.goto("/steps");
-  await hydrated;
+  await hydrated(page);
   expect((await page.context().cookies()).map((c) => c.name)).not.toContain("borgo_csrf");
   await page.evaluate(() => {
     const link = document.createElement("a");
@@ -145,6 +147,7 @@ test("a form reached by client navigation from a page without one still posts", 
 
 test("validation error render also keeps the page instance", async ({ page }) => {
   await page.goto("/");
+  await hydrated(page);
   await page.evaluate(() => {
     (window as unknown as { __stayed?: boolean }).__stayed = true;
   });

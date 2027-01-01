@@ -1,5 +1,6 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
+import { hydrated } from "./page";
 
 // the contact form of examples/tasks end to end: the page, its action, the
 // go route, the queue on Postgres and the letter it sends - to this spec,
@@ -95,6 +96,7 @@ test("with javascript the form is sent in place, and one letter reaches the site
   const page = await visitor(browser, "203.0.113.10", true);
   const marker = unique();
   await page.goto("/contact");
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { __stayed: boolean }).__stayed = true));
   await fill(page, { name: "Ada Lovelace", email: "ada@example.com", message: `Hello ${marker}` });
   await page.click("form button");
@@ -185,7 +187,8 @@ test("a line break in the name is refused, never a header", async ({ request }) 
 });
 
 test("past five messages an hour from one address the sixth is refused, and the page says so", async ({ request, browser }) => {
-  const address = "203.0.113.17";
+  // (an address of its own for each try: the five of an hour are spent)
+  const address = `203.0.113.${100 + 10 * test.info().repeatEachIndex + test.info().retry}`;
   for (let i = 0; i < 5; i++) {
     const res = await post(request, address, { name: "L", email: "l@example.com", message: unique(), website: "", submission: crypto.randomUUID() });
     expect(res.status()).toBe(202);

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { callExport } from "../src/go-call";
 import { join } from "node:path";
 import { LINK_API_ORIGIN, installLink, linkInstalled, linkOff, frontServesTLS, secureCookieAttrs, linkOwnerAllowed, claimSocket, keepSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode, renderBanner } from "../src/link";
+import { until } from "./patience";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const made: string[] = [];
@@ -199,7 +200,7 @@ describe("a render service whose front is gone", () => {
       await Bun.sleep(350);
       expect(down).toBe("");
       front.stop(true);
-      await Bun.sleep(500);
+      await until("the word that it is down", () => down !== "");
       expect(down).toContain("api.sock");
     } finally {
       clearInterval(watch);

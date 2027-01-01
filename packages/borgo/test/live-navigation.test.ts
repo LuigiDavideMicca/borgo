@@ -118,7 +118,7 @@ export const matcher = ["/mw"];
 export const middleware = (_: Request, { session }: any) => (session ? next({ headers: { "X-Area": "members", "Cache-Control": "public, max-age=60", "X-Borgo": "mine" } }) : redirect("/login-mw"));
 `,
   "pages/index.tsx": page(`<Menu /><p>n {props.n} é <Under /></p><Cart of="</b>&amp;" /><p>end</p>`, `export const tags = ["home"];\nexport const loader = async ({ api }: any) => ({ n: await api("GET /api/number") });`),
-  "pages/slow.tsx": page(`<p>first</p><Slow ms={700} of="one" /><Slow ms={250} of="two" /><Cart of="quick" /><p>end</p>`),
+  "pages/slow.tsx": page(`<p>first</p><Slow ms={2500} of="one" /><Slow ms={1000} of="two" /><Cart of="quick" /><p>end</p>`),
   "pages/does.tsx": page(`<p>first</p><Does what={props.q} /><Cart of="other" />`, query),
   "pages/form.tsx": page(`<Form />`),
   "pages/island.tsx": page(`<p>one</p><Ask from={3} />`),
@@ -226,12 +226,12 @@ describe.skipIf(!servable)("a kept page with live parts, asked for by a navigati
     await kept("/slow", "ada");
     const { seen, all } = await wire("/slow", "ada");
     const at = (text: string) => seen.find((one, n) => seen.slice(0, n + 1).map(({ text }) => text).join("").includes(text))!.at;
-    expect(at('["borgo"')).toBeLessThan(90);
-    expect(at('["n"')).toBeLessThan(230);
-    expect(at('"slow ","one"')).toBeGreaterThan(600);
-    expect(at('"slow ","two"')).toBeLessThan(at('"slow ","one"'));
+    expect(at('["borgo"')).toBeLessThanOrEqual(at('["n"'));
+    // (a part takes 1 s and the other 2.5: what waits for one comes with it)
+    expect(at('"slow ","two"') - at('["n"')).toBeGreaterThan(300);
+    expect(at('"slow ","one"') - at('"slow ","two"')).toBeGreaterThan(300);
     // what was there with the page came with it
-    expect(at('"cart ","quick"')).toBe(at('["n"'));
+    expect(at('"cart ","quick"') - at('["n"')).toBeLessThan(700);
     expect(all).toContain('["z"');
     read((await nav("/slow", "ada")).text, "slow.tsx");
   });

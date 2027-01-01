@@ -7,6 +7,7 @@ import { renderToString } from "react-dom/server";
 import { configureTheme, registerCsrf, renderedThemeOf } from "../src/internal";
 import { setTheme, useTheme } from "../src/index";
 import { THEME_CHANNEL, defineTheme, hasThemeCookie, storedTheme, themeClientSettings } from "../src/theme";
+import { until } from "./patience";
 
 // Both sites ported to theme.ts wrote the same few lines by hand: read the
 // localStorage entry the old toggle kept, carry it into the cookie, remove
@@ -201,7 +202,7 @@ describe("sync", () => {
 
       await React.act(async () => {
         other.postMessage("dark");
-        await Bun.sleep(20);
+        await until("the choice of the other tab", () => root().getAttribute("data-theme") === "dark");
       });
       expect(root().getAttribute("data-theme")).toBe("dark");
       expect(root().style.colorScheme).toBe("dark");
@@ -219,7 +220,7 @@ describe("sync", () => {
       // and a choice made here reaches the other tab, once
       await React.act(async () => {
         setTheme("light");
-        await Bun.sleep(20);
+        await until("it, in the other tab", () => heard.length > 0);
       });
       expect(heard).toEqual(["light"]);
       expect(renders).toBeGreaterThan(1);

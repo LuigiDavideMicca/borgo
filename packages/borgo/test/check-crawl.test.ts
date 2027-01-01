@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { runCheck } from "../src/check";
+import { until } from "./patience";
 
 const html = (body: string) =>
   new Response(
@@ -139,7 +140,9 @@ test("a slow page does not hold up the pages beside it", async () => {
       inFlight++;
       most = Math.max(most, inFlight);
       const slow = url.endsWith("/p0");
-      await Bun.sleep(slow ? 400 : 1);
+      // (the slow one is as slow as all the others together: one that held them up would never end)
+      if (slow) await until("the pages beside the slow one", () => beforeSlow > 38, 8_000).catch(() => {});
+      else await Bun.sleep(1);
       if (slow) slowDone = true;
       else if (!slowDone) beforeSlow++;
       inFlight--;

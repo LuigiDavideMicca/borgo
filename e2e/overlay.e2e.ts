@@ -1,8 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { freePort } from "./page";
 
 // borgo dev's error overlay in a browser, on e2e/fixtures/overlay: a render
 // that throws shows the line that threw, "copy for an agent" puts the text on
@@ -13,16 +13,6 @@ import { expect, test, type Page } from "@playwright/test";
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
 
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const port = (server.address() as AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-
 type Session = { said: () => string; dir: string; base: string; server: ChildProcess; broken: string; original: string };
 
 async function start(env: Record<string, string>): Promise<Session> {
@@ -30,7 +20,7 @@ async function start(env: Record<string, string>): Promise<Session> {
   const dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-overlay-"));
   cpSync(join(repo, "e2e", "fixtures", "overlay"), dir, { recursive: true });
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
-  const tidy = spawnSync("go", ["mod", "tidy"], { cwd: dir, encoding: "utf8", timeout: 120_000 });
+  const tidy = spawnSync("go", ["mod", "tidy"], { windowsHide: true, cwd: dir, encoding: "utf8", timeout: 120_000 });
   if (tidy.status !== 0) throw new Error(`go mod tidy failed:\n${tidy.stdout}\n${tidy.stderr}`);
   const [port, apiPort, renderPort] = [await freePort(), await freePort(), await freePort()];
   const base = `http://127.0.0.1:${port}`;
@@ -63,7 +53,7 @@ async function start(env: Record<string, string>): Promise<Session> {
 function stop(session: Session | undefined) {
   if (!session) return;
   if (session.server.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(session.server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(session.server.pid), "/T", "/F"], { windowsHide: true });
     else session.server.kill("SIGINT");
   }
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -71,7 +61,7 @@ function stop(session: Session | undefined) {
       rmSync(session.dir, { recursive: true, force: true });
       return;
     } catch {
-      spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"]);
+      spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"], { windowsHide: true });
     }
   }
 }
@@ -215,7 +205,7 @@ test.describe("under borgo dev's own policy", () => {
     await panel.locator("[data-borgo-dismiss]").click();
     await expect(page.locator("#borgo-overlay")).toHaveCount(0);
     await expect(page.locator("h1")).toHaveText("click");
-    expect(session!.said()).toContain("in the browser: Error: the click broke (pages/click.tsx:13) GET /click");
+    await expect.poll(() => session!.said()).toContain("in the browser: Error: the click broke (pages/click.tsx:13) GET /click");
   });
 
   test("a page that works on the server and breaks in the browser says so over the page and in the terminal", async ({ page }) => {
@@ -230,8 +220,8 @@ test.describe("under borgo dev's own policy", () => {
 
   test("a hook and a handler no browser is sent are named in the terminal, and once in a tab over the page", async ({ page }) => {
     const { base, said } = session!;
-    expect(said()).toMatch(/pages\/still\.tsx:6:21 Still calls useState\(\), and it never runs: this page says hydrate = false.*\[BORGO_E4180\]/);
-    expect(said()).toContain("pages/still.tsx:10:15 Still has onClick on <button>");
+    await expect.poll(() => said()).toMatch(/pages\/still\.tsx:6:21 Still calls useState\(\), and it never runs: this page says hydrate = false.*\[BORGO_E4180\]/);
+    await expect.poll(() => said()).toContain("pages/still.tsx:10:15 Still has onClick on <button>");
     const answered = () => page.waitForResponse((res) => res.url().includes("/__borgo/dev/unsent.json"));
     let answer = answered();
     await page.goto(`${base}/still`);

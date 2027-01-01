@@ -94,6 +94,8 @@ test("the box is reserved before a byte of the image arrives: nothing shifts", a
   await page.setViewportSize({ width: 800, height: 700 });
   await page.goto("/gallery", { waitUntil: "domcontentloaded" });
   // the font's swap is the font's business (e2e/fonts.e2e.ts): only what the images do is counted
+  // (nor is there a font to wait for before its stylesheet is there: the same file says so)
+  await page.waitForFunction(() => [...document.fonts].some((face) => face.family.replaceAll('"', "") === "Inter"));
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const before = await page.evaluate(() => (window as unknown as { shifts: string[] }).shifts.length);

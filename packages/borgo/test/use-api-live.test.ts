@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { isLeftOut, LeftOut } from "../src/api-context";
 import { readNavigation } from "../src/navigation-build";
 import { buildApp, canServe, removeApp, startApp, type ServedApp } from "./served-app";
+import { until } from "./patience";
 
 setDefaultTimeout(60_000);
 
@@ -358,24 +359,22 @@ describe.skipIf(!canServe)("useApi() asks as the visitor whose page it is", () =
       });
       test("while its page is being drawn it is that page's visitor's, and no longer when that one leaves", async () => {
         const open = main("/stash-open", ada);
-        await Bun.sleep(400);
         // (written in docs/typed-bridge.md: who holds it asks as ada)
-        expect(await main("/stashed", bob)).toBe("ada");
+        await until("the client of ada's page", async () => (await main("/stashed", bob)) === "ada");
         await main("/leave", bob);
         expect(await open).toBe("ada");
         const left = new AbortController();
         const gone = get("/stash-open", ada, { signal: left.signal }).catch(() => {});
-        await Bun.sleep(400);
+        await until("the client of ada's next page", async () => (await main("/stashed", bob)) === "ada");
         left.abort();
         await gone;
-        await Bun.sleep(300);
-        expect(await main("/stashed", bob)).toContain("its visitor had left");
+        await until("the renderer's word of it", async () => (await main("/stashed", bob)).includes("its visitor had left"));
         await main("/leave", bob);
       });
       if (!dev)
         test("a client kept from another visitor's page puts nobody in the copy for everybody", async () => {
           const open = main("/stash-open", ada);
-          await Bun.sleep(400);
+          await until("the client of ada's page", async () => (await main("/stashed", bob)) === "ada");
           for (let i = 0; i < 2; i++) await main("/copy-held", bob);
           expect(web.said()).toMatch(/\/copy-held asked GET \/api\/me with the client of another page.*not kept.*BORGO_E4217/);
           await main("/leave", bob);
@@ -457,36 +456,30 @@ describe.skipIf(!canServe)("an app without Intarsio, and borgo export", () => {
         const [mine, his] = await Promise.all([get(path, ada), get(path, bob)]);
         expect([path, mine.includes("<b>ada</b>"), mine.includes("<b>bob</b>"), his.includes("<b>bob</b>"), his.includes("<b>ada</b>")]).toEqual([path, true, false, true, false]);
       }
-      const waits = get("/hook", ada);
-      await Bun.sleep(250);
-      await get("/flush", bob);
-      expect(await waits).toContain("<b>ada</b>");
+      // (a page that comes to its wait late, or is drawn again, waits for another)
+      const flushed = async (asked: Promise<string>, by = "/flush") => {
+        let over = false;
+        const answer = asked.finally(() => (over = true));
+        for (let i = 0; i < 60 && !over; i++) {
+          await get(by, bob);
+          await Bun.sleep(100);
+        }
+        return answer;
+      };
+      expect(await flushed(get("/hook", ada))).toContain("<b>ada</b>");
       expect(await get("/late", ada)).toContain("called where no component is being drawn");
       // (nothing of this app has React followed)
       for (const said of (await get("/own", ada)).split(" | ")) expect(said).toMatch(/outside of a server page|in a render the app started itself/);
-      const own = get("/own-waits", ada);
-      await Bun.sleep(250);
-      for (let i = 0; i < 3; i++) await get("/flush-open", bob);
-      expect(await own).toContain("in a render the app started itself");
+      expect(await flushed(get("/own-waits", ada), "/flush-open")).toContain("in a render the app started itself");
       expect(await get("/jar", ada)).toMatch(/loaded(<!-- -->| )+of-ada/);
       expect(await get("/island", ada)).toContain("called in a client component or an island");
       expect(await get("/hydrated", ada)).toContain("outside of a server page");
       expect(await get("/writes", ada)).toContain("is no GET");
       // a copy for everybody that ada's request resumes, asking with the client her page left in a module
       const open = get("/stash-open", ada);
-      await Bun.sleep(250);
-      // (a page that is drawn again waits again)
-      const flushed = async (asked: Promise<string>) => {
-        let over = false;
-        const answer = asked.finally(() => (over = true));
-        for (let i = 0; i < 60 && !over; i++) {
-          await get("/flush", bob);
-          await Bun.sleep(100);
-        }
-        return answer;
-      };
+      await Bun.sleep(1_000);
       const copy = get("/copy-resumed", bob);
-      await Bun.sleep(250);
+      await Bun.sleep(1_000);
       await get("/leave", bob);
       await open;
       await flushed(copy);

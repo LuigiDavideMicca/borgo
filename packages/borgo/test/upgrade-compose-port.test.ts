@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { upgrade } from "../src/upgrade";
 import { portsOnEveryInterface } from "../src/upgrade/steps/2.0-45-compose-port";
+import { timedCall } from "./patience";
 
 const app = (files: Record<string, string>): string => {
   const root = mkdtempSync(join(tmpdir(), "borgo-upgrade-port-"));
@@ -142,11 +143,10 @@ describe("2.0/compose-port", () => {
     expect(portsOnEveryInterface("services:\n  app:\n    network_mode: bridge\n")).toEqual([]);
   });
 
-  test("a hostile line costs no more than its length", () => {
+  test("a hostile line costs no more than its length", async () => {
     for (const line of ["    ports: [" + "${".repeat(200_000) + "]", "    ports: [" + "{".repeat(200_000), "      - " + "${".repeat(200_000), " ".repeat(400_000) + "#", "    ports: " + "[".repeat(200_000)]) {
-      const began = performance.now();
-      const found = portsOnEveryInterface("services:\n  app:\n    ports:\n" + line + "\n");
-      expect(performance.now() - began).toBeLessThan(500);
+      const { said: found, took } = await timedCall<ReturnType<typeof portsOnEveryInterface>>(500, "../src/upgrade/steps/2.0-45-compose-port", "portsOnEveryInterface", "services:\n  app:\n    ports:\n" + line + "\n");
+      expect(took).toBeLessThan(500);
       // and a line too long to read is said, not skipped
       for (const p of found) expect(p.mapping.length).toBeLessThan(200);
     }

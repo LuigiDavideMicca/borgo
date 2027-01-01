@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { freePorts, startEnv } from "../src/util";
+import { until } from "./patience";
 
 const repo = resolve(import.meta.dir, "../../..");
 const CLI = join(repo, "packages/borgo/src/cli.ts");
@@ -142,7 +143,7 @@ export const Undeclared = keep("undeclared", { revalidate: 3600 }, async () => <
   "pages/leave.tsx": loads(`held.leave(); return { said: "ok" };`),
   ...Object.fromEntries(["Uses", "UsesFirst", "UsesCaught", "UsesCalled"].map((name) => [`pages/${name}.tsx`, drawn(`return <Kept />;`, `import { ${name} as Kept } from "../lib/kept";`)])),
   "pages/uses-shared.tsx": loads(`return { said: String(await held.page("admin.open")) };`, `export const revalidate = 3600;`),
-  "pages/slow.tsx": loads(`held.page = can; held.first = await can("admin.open"); await new Promise((done) => setTimeout(done, 3000)); return { said: "slow" };`),
+  "pages/slow.tsx": loads(`held.page = can; held.first = await can("admin.open"); await new Promise((done) => setTimeout(done, 20_000)); return { said: "slow" };`),
   "pages/use-page.tsx": loads(`return { said: String(await held.page("admin.open")) };`),
   "pages/routed.tsx": loads(`return { said: (await api("GET /api/may")).join(" ") };`),
   "pages/guarded.tsx": `${loads(`return { said: "in" };`)}export const guard = async ({ denied }) => (await called(() => denied("admin.open"))) ?? undefined;\n`,
@@ -287,7 +288,7 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
       // ada's page is open, and what it was handed is in a module: bob's copy may not be made of her answer
       const withAda = async (page: string, run: () => Promise<void>) => {
         const open = get(page, ada).then((res) => res.text());
-        await Bun.sleep(300);
+        await until("the can of ada's page", async () => (await main("/use-page", bob)) === "true");
         try {
           await run();
         } finally {
@@ -305,7 +306,7 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
             await res.text();
           });
           if (command === "start") for (const cookie of [bob, ""]) expect([path, await main(path, cookie)]).toEqual([path, "<p>false</p>"]);
-          if (command === "start" && !("BORGO_SSR" in more)) expect(log()).toMatch(new RegExp(`<${asks.replace(".", "\\.")}>.*asked can\\("admin\\.open"\\) with a can it was not given.*BORGO_E4210`));
+          if (command === "start" && !("BORGO_SSR" in more)) await until(`the log's line of <${asks}>`, () => new RegExp(`<${asks.replace(".", "\\.")}>.*asked can\\("admin\\.open"\\) with a can it was not given.*BORGO_E4210`).test(log()));
         }
       });
       test("and those who ask of their own meanwhile spoil no copy", async () => {
@@ -339,7 +340,8 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
         for (const [page, cookie, said] of [["/batched", ada, "true"], ["/batched", bob, "false"], ["/batched-again", ada, "true"]] as const) {
           const path = `/flusher?q=${page}${said}`;
           const waits = get(page, cookie);
-          await Bun.sleep(300);
+          // (one flush is the subject: nothing of the page says that it waits)
+          await Bun.sleep(1_500);
           const flushes = await get(path);
           const text = await flushes.text();
           // (of borgo dev: the error of the component's own page, and of no other)
@@ -349,15 +351,16 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
           expect(res.headers.get("cache-control")).toBe("private, no-store");
           if (command === "start" && !("BORGO_SSR" in more)) {
             expect(await main(path)).not.toBe(await main(path));
-            await Bun.sleep(5200);
+            await Bun.sleep(7_000);
             expect(await main(path)).toBe(await main(path));
           }
         }
       });
       test("nor in a page kept for everybody; in a callback another request runs, nobody can tell", async () => {
         const flushed = async (path: string, cookie = "") => {
-          const asked = main(path, cookie);
-          for (let i = 0; i < 4; i++) {
+          let over = false;
+          const asked = main(path, cookie).finally(() => (over = true));
+          for (let i = 0; i < 60 && !over; i++) {
             await Bun.sleep(150);
             await main("/flush", ada);
           }
@@ -377,12 +380,11 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
       test("once its visitor has left it is a no, whatever still runs", async () => {
         const left = new AbortController();
         const gone = fetch(`http://127.0.0.1:${port}/slow`, { headers: { cookie: ada }, signal: left.signal }).catch(() => {});
-        await Bun.sleep(500);
-        expect(await main("/use-page", bob)).toBe("true");
+        await until("the can of ada's page", async () => (await main("/use-page", bob)) === "true");
         left.abort();
         await gone;
-        await Bun.sleep(300);
-        expect(await main("/use-page", bob)).toBe("false");
+        // (before the page ends by itself, twenty seconds after it began, or that is what is seen)
+        await until("the no of who has left", async () => (await main("/use-page", bob)) === "false", 10_000);
       });
       test("in a route of api/*.ts, which answers privately", async () => {
         const ask = async (path: string, cookie = "") => (await get(path, cookie)).json();

@@ -94,7 +94,7 @@ const driverPath = join(ROOT, ".action-413-driver.mjs");
 
 const drive = async (mode: string, url = "") => {
   writeFileSync(driverPath, driver);
-  const proc = Bun.spawn(["node", driverPath, mode, url], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["node", driverPath, mode, url], { cwd: ROOT, stdout: "pipe", stderr: "pipe", windowsHide: true });
   const timer = setTimeout(() => proc.kill(), 45000);
   const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   clearTimeout(timer);
@@ -138,7 +138,7 @@ beforeAll(async () => {
       return answered ?? new Response("no action", { status: 405 });
     },
   });
-});
+}, 60_000);
 
 afterAll(() => {
   front?.stop(true);
@@ -157,5 +157,5 @@ describe("what Chrome shows for an oversized enhanced submit", () => {
     expect(seen.url).toBe(url);
     expect(seen.loadsDuringSubmit).toBe(0);
     expect(seen.inputValue).toBe(seen.typed);
-  });
+  }, 90_000);
 });

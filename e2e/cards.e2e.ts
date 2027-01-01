@@ -126,15 +126,17 @@ test("pages are answered while cards are drawn: the drawing has a thread of its 
   const slow = String.fromCharCode(0x915, 0x94d).repeat(990);
   const ids = await Promise.all(Array.from({ length: 6 }, (_, i) => createTask(request, `${i}${slow}`)));
   try {
-    const cards = Promise.all(ids.map((id) => request.get(`/og/tasks/${id}.png`)));
-    await new Promise((r) => setTimeout(r, 50));
-    const started = Date.now();
-    expect((await request.get("/about")).status()).toBe(200);
-    const page = Date.now() - started;
+    let drawing = true, pages = 0;
+    const cards = Promise.all(ids.map((id) => request.get(`/og/tasks/${id}.png`))).finally(() => (drawing = false));
+    while (drawing) {
+      expect((await request.get("/about")).status()).toBe(200);
+      if (drawing) pages++;
+    }
     const drawn = await cards;
     expect(drawn.map((r) => r.status())).toEqual(ids.map(() => 200));
-    // six of them take well over a second together; a page waiting behind them took that long
-    expect(page).toBeLessThan(750);
+    // six of them take well over a second together. Pages that waited behind them would come one between two cards at
+    // the most, whatever the machine; these come as they are asked for
+    expect(pages).toBeGreaterThan(2 * ids.length);
   } finally {
     await Promise.all(ids.map((id) => request.delete(`/api/tasks/${id}`)));
   }

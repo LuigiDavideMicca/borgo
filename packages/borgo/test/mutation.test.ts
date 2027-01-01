@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ClientPageModule, ClientRoute, MountOptions } from "../src/runtime";
+import { until } from "./patience";
 
 const native = {
   Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, FormData: globalThis.FormData, Blob: globalThis.Blob, File: globalThis.File,
@@ -486,7 +487,8 @@ describe("what is read again", () => {
       await settle();
       const held = calls[0]!.headers.get("X-Borgo-Held");
       calls[0]!.answer(200, {}, stale);
-      await Bun.sleep(150);
+      if (stale === "0") await until("the reload", () => went.length > 0);
+      else await Bun.sleep(150);
       registerNavigator(was);
       holdPages(pages);
       return [held, ...went];
@@ -1147,7 +1149,7 @@ describe("a reading nobody asked for", () => {
       await wait();
       expect(went).toEqual([]);
       calls[2]!.answer(200, {}, "none");
-      await wait();
+      for (let i = 0; i < 100 && !went.length; i++) await wait();
       expect(went).toEqual(["reload"]);
       outside.innerHTML = "";
     });
@@ -1287,7 +1289,7 @@ describe("a page of islands, with no navigation", () => {
       await Bun.sleep(150);
       expect(went).toEqual([]);
       calls[2]!.answer(200, {}, "none");
-      await Bun.sleep(150);
+      await until("the reload", () => went.length > 0);
       expect(went).toEqual(["reload"]);
     });
   });
@@ -1303,7 +1305,7 @@ describe("a page of islands, with no navigation", () => {
       void add.run({ body: { title: "a" } });
       await settle();
       calls[1]!.answer(201, {}, "-");
-      await Bun.sleep(150);
+      await until("the reload", () => went.length > 0);
       expect(went).toEqual(["reload"]);
     });
     console.warn = warn;
@@ -1320,7 +1322,7 @@ describe("a page of islands, with no navigation", () => {
       await Bun.sleep(400);
       expect([went, add.pending]).toEqual([[], false]);
       back(field);
-      await Bun.sleep(400);
+      await until("the reload", () => went.length > 0);
       expect(went).toEqual(["reload"]);
       outside.innerHTML = "";
     });
@@ -1356,7 +1358,7 @@ describe("a page of islands, with no navigation", () => {
       void add.run({ body: { title: "a" } });
       await settle();
       calls[0]!.answer(201, {}, "0");
-      await Bun.sleep(200);
+      await until("the reload", () => went.length > 0);
       expect(went).toEqual(["reload"]);
       outside.innerHTML = "";
     });
@@ -1380,7 +1382,7 @@ describe("a page of islands, with no navigation", () => {
         await Bun.sleep(400);
         expect(went).toEqual([]);
         ahead = 111_000;
-        await Bun.sleep(400);
+        await until("the reload", () => went.length > 0);
         expect(went).toEqual(["reload"]);
       });
     } finally {
@@ -1396,7 +1398,7 @@ describe("a page of islands, with no navigation", () => {
       await Bun.sleep(150);
       expect([calls.length, went]).toEqual([2, []]);
       calls[1]!.answer(200, {}, "none");
-      await Bun.sleep(150);
+      await until("the reload", () => went.length > 0);
       expect(went).toEqual(["reload"]);
     });
   });

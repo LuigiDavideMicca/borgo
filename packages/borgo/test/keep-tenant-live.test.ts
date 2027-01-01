@@ -46,7 +46,7 @@ var asked atomic.Int64
 
 //borgo:route GET /api/slow
 func slow(w http.ResponseWriter, r *http.Request) {
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(2 * time.Second)
 	borgo.JSON(w, http.StatusOK, asked.Add(1))
 }
 `,
@@ -112,9 +112,9 @@ describe.skipIf(!able)("a visitor who leaves", () => {
     await Bun.sleep(1_500);
     const leaves = new AbortController();
     const first = main("/", "acme", leaves.signal).catch(() => "left");
-    await Bun.sleep(150);
+    await Bun.sleep(800);
     const others = [main("/"), main("/")];
-    await Bun.sleep(150);
+    await Bun.sleep(800);
     leaves.abort();
     expect(await first).toBe("left");
     const [one, two] = await Promise.all(others);

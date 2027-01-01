@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { remove } from "./page";
 
 // e2e/fixtures/realtime-resume: a kept topic in a browser whose connection is
 // cut. The browser reaches the app through a relay of bytes this spec owns,
@@ -29,7 +30,7 @@ let cut = false;
 const held = new Set<Socket>();
 
 const run = (args: string[], cwd: string) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return done.stdout;
 };
@@ -43,6 +44,7 @@ const mendTheLine = () => {
   cut = false;
 };
 
+test.describe.configure({ timeout: 180_000 });
 test.beforeAll(async () => {
   test.setTimeout(300_000);
   dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-resume-"));
@@ -52,6 +54,7 @@ test.beforeAll(async () => {
   run(["bun", cli, "build"], dir);
   const log = openSync(join(tmpdir(), "borgo-resume-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", log, log],
     env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: port, API_PORT: apiPort, SESSION_SECRET: "resume-e2e-secret-0123456789abcdef" },
@@ -84,12 +87,12 @@ test.afterAll(async () => {
   cutTheLine();
   await new Promise<void>((resolve) => (relay ? relay.close(() => resolve()) : resolve()));
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
   // tried again: on Windows a file of a process just killed stays held for a moment
-  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  await remove(dir);
 });
 
 test.beforeEach(() => mendTheLine());

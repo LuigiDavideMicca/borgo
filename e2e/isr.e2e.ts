@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { remove } from "./page";
 
 // these tests run in their own serial project: every other spec that touches
 // tasks fires RevalidateTag("news") from the go api, and a parallel worker
@@ -192,6 +193,7 @@ test("a restarted server serves the persisted copy of the page", async ({}, test
 
   const boot = async (): Promise<ChildProcess> => {
     const child = spawn("bun", ["run", "start"], {
+      windowsHide: true,
       cwd: appDir,
       shell: process.platform === "win32",
       stdio: "ignore",
@@ -214,17 +216,19 @@ test("a restarted server serves the persisted copy of the page", async ({}, test
   };
 
   const down = async (child: ChildProcess) => {
+    const gone = child.exitCode === null && child.signalCode === null ? new Promise((done) => child.once("exit", done)) : null;
     if (child.pid) {
-      if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
+      if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
       else child.kill("SIGINT");
     }
-    // the port must actually free up before the second boot claims it
+    await Promise.race([gone, new Promise((done) => setTimeout(done, 30_000))]);
+    // the port must actually free up before the second boot claims it: refused, and not only slow to answer
     const deadline = Date.now() + 30_000;
     for (;;) {
       try {
         await fetch(base + "/news", { signal: AbortSignal.timeout(1_000) });
-      } catch {
-        return;
+      } catch (error) {
+        if ((error as Error).name !== "TimeoutError") return;
       }
       if (Date.now() > deadline) throw new Error("port 3420 never freed after the kill");
       await new Promise((r) => setTimeout(r, 250));
@@ -254,7 +258,6 @@ test("a restarted server serves the persisted copy of the page", async ({}, test
     expect(after.stamp).toBe(cached.stamp);
   } finally {
     await down(server);
-    rmSync(cacheDir, { recursive: true, force: true });
-    rmSync(join(appDir, "e2e-isr.db"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await remove(cacheDir, join(appDir, "e2e-isr.db"));
   }
 });

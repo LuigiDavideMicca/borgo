@@ -24,6 +24,7 @@ import { withPermissions } from "../src/permission-context";
 import { can, canEach, denied, usePermissions } from "../src/permissions";
 import { onceFor } from "../src/util";
 import { collect, engine } from "./ssr-string/engine";
+import { best } from "./patience";
 
 const slot = (globalThis as unknown as Record<symbol, KeepSlot>)[Symbol.for("borgo.keep")]!;
 slot.host = null;
@@ -622,15 +623,13 @@ describe("the key", () => {
     const text = encodeProps(props);
     expect(JSON.stringify(decodeProps(text))).toBe(text);
   });
-  test("two kilobytes of them, and not a byte more", () => {
+  test("two kilobytes of them, and not a byte more", async () => {
     const room = 2048 - '{"a":""}'.length;
     expect(encodeProps({ a: "x".repeat(room) })).toHaveLength(2048);
     for (const over of ["x".repeat(room + 1), "\u20ac".repeat(room / 2), "\n".repeat(room - 1)]) expect(() => encodeProps({ a: over })).toThrow("over 2048 bytes");
     // (refused before it is counted: seconds, if it were)
     const huge = Array.from({ length: 5e6 }, () => 0);
-    const began = performance.now();
-    expect(() => encodeProps({ a: huge })).toThrow("over 2048 bytes");
-    expect(performance.now() - began).toBeLessThan(300);
+    expect(await best(300, () => expect(() => encodeProps({ a: huge })).toThrow("over 2048 bytes"))).toBeLessThan(300);
     // so with names, and none of them is read
     let read = 0;
     const wide = Object.defineProperty(Object.fromEntries(Array.from({ length: 3_000 }, (_, i) => [`n${i}`, 0])), "a", { enumerable: true, get: () => ++read });

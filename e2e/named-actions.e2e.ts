@@ -1,10 +1,12 @@
 import { expect, test } from "@playwright/test";
+import { hold, hydrated } from "./page";
 
 // pages/notes.tsx: two named actions, a typed form whose errors come back per
 // field, and useActionPending - enhanced, and the same without JavaScript
 
 test("a named action runs, its errors come back per field, and the address stays the page's", async ({ page }) => {
   await page.goto("/notes");
+  await hydrated(page);
   await page.evaluate(() => {
     (window as unknown as { __stayed?: boolean }).__stayed = true;
   });
@@ -31,14 +33,18 @@ test("a named action runs, its errors come back per field, and the address stays
 
 test("useActionPending is true while the action runs, and the form says it is busy", async ({ page }) => {
   await page.goto("/notes");
+  await hydrated(page);
   const title = `slow note ${Date.now()}`;
   await page.fill('input[name="title"]', title);
   await page.selectOption('select[name="priority"]', "low");
   const button = page.getByTestId("add");
+  const answer = await hold(page, /\/notes\?\/add/);
   await button.click();
+  await answer.asked;
   await expect(button).toHaveText("Saving…");
   await expect(button).toBeDisabled();
   await expect(page.locator("#add-note")).toHaveAttribute("aria-busy", "true");
+  await answer.go();
   await expect(page.getByTestId("added")).toHaveText(`Added ${title}`);
   await expect(button).toHaveText("Add");
   await expect(button).toBeEnabled();

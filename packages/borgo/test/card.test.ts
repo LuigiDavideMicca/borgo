@@ -527,16 +527,18 @@ describe("drawCard", () => {
     await drawCard(card, {}, ctx2, where);
     const order: string[] = [];
     const drawing = drawCard(card, {}, ctx2, where).then(() => order.push("card"));
-    await new Promise((r) => setTimeout(r, 20)).then(() => order.push("timer"));
+    await new Promise((r) => setTimeout(r, 1)).then(() => order.push("timer"));
     await drawing;
     expect(order).toEqual(["timer", "card"]);
   });
 
   test("a card that will not finish is stopped, and the next one is drawn", async () => {
     const card = defineCard({ render: () => frame("Hello") as never, alt: "x", fonts: [inter] });
+    // (one that takes three hundred milliseconds, so that a worker that is warm is not done within the one)
+    const slow = defineCard({ render: () => frame(String.fromCharCode(0x915, 0x94d).repeat(CARD_LIMITS.text / 2)) as never, alt: "x", fonts: [inter] });
     setCardTimeout(1);
     try {
-      await expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/took over 0.001s to draw and was stopped/);
+      await expect(drawCard(slow, {}, ctx2, where)).rejects.toThrow(/took over 0.001s to draw and was stopped/);
       await Bun.sleep(50);
     } finally {
       setCardTimeout(8_000);
@@ -554,8 +556,8 @@ describe("drawCard", () => {
       // the load longer than the draw is allowed, and the draw given room for a
       // cold worker's first card on a slow machine: 200 ms stopped it in a
       // container, where the first draw alone took longer
-      setCardLoadDelay(1_500);
-      setCardTimeout(1_000);
+      setCardLoadDelay(5_500);
+      setCardTimeout(5_000);
       expect(pngSize(await drawCard(card, {}, ctx2, where))).toEqual([1200, 630]);
     } finally {
       setCardTimeout(8_000);

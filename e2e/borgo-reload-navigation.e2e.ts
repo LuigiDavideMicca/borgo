@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { aheadOn, hydrated } from "./page";
 
 // Pages by data (BORGO_NAVIGATION) and `borgo reload`: a tab that was open goes on by data where the new build has the same
 // templates and components, and is a document, once, where it has not; and so it is from a build that answers navigations to
@@ -80,17 +81,23 @@ test("a tab open over a reload goes on by data, or by one document, and never by
   };
   const documents: string[] = [], why: string[] = [];
   watch(page, documents, why);
+  const slow = await context.newPage();
+  const ahead = aheadOn(page), slowAhead = aheadOn(slow);
   const open = async (page: Page, path: string) => {
     await page.goto(base + path);
     await page.waitForFunction(() => (self as any).__bt?.on);
   };
   // come to, and clicked: by data where there is data to be had
   const goes = async (page: Page, to: string, heading: string) => {
-    await page.hover(`nav a[href="${to}"]`);
-    await page.waitForTimeout(250);
-    await page.click(`nav a[href="${to}"]`);
+    const link = page.locator(`nav a[href="${to}"]`);
+    // (a document of the build without navigation by data asks for nothing ahead)
+    const byData = await page.evaluate(() => !!(self as any).__BORGO_NAV__) && (await page.waitForFunction(() => (self as any).__bt?.on, undefined, { timeout: 10_000 }).then(() => true, () => false));
+    // (nor does a page for itself)
+    if (byData && new URL(page.url()).pathname !== to) await (page === slow ? slowAhead : ahead)(link);
+    await link.click();
     await expect(page.locator("h1")).toHaveText(heading);
     const name = heading.split(" ")[0]!;
+    await hydrated(page.locator(`[data-counter=${name}]`));
     await page.click(`[data-counter=${name}]`);
     await expect(page.locator(`[data-counter=${name}]`)).toHaveText(`${name} 1 ${heading.split(" ")[1]}`);
   };
@@ -103,7 +110,6 @@ test("a tab open over a reload goes on by data, or by one document, and never by
   expect([documents.splice(0), await typed(page)]).toEqual([["/"], "mine"]);
 
   // another tab, that has not asked for what goes to pages by data yet
-  const slow = await context.newPage();
   const late: string[] = [], lateWhy: string[] = [];
   watch(slow, late, lateWhy);
   let give = () => {};
@@ -135,7 +141,7 @@ test("a tab open over a reload goes on by data, or by one document, and never by
 
   // the files of the build before are there for whoever asks for them now
   give();
-  await slow.waitForFunction(() => (self as any).__bt?.on, undefined, { timeout: 10_000 }).catch(() => {});
+  await slow.waitForFunction(() => (self as any).__bt?.on, undefined, { timeout: 30_000 });
   await goes(slow, "/two", "two second charlie");
   expect(late.splice(0)).toEqual(["/", "/two"]);
   await goes(slow, "/", "home second charlie");

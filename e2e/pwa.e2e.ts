@@ -1,8 +1,9 @@
 import { chromium, expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/pwa, an app with a pwa.ts, built and served on ports of its
 // own: the manifest as chromium reads it, the tags and the head script under
@@ -23,7 +24,7 @@ let dir = "";
 let server: ChildProcess | null = null;
 
 const run = (args: string[], cwd: string) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
 };
 
@@ -38,6 +39,7 @@ const answers = async () => {
 const start = async () => {
   const log = openSync(join(tmpdir(), "borgo-pwa-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", log, log],
     env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: port, API_PORT: apiPort, SESSION_SECRET: "pwa-e2e-secret-0123456789abcdef012345" },
@@ -47,7 +49,7 @@ const start = async () => {
 
 const stop = async () => {
   if (!server?.pid) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
   else server.kill("SIGINT");
   server = null;
   await expect.poll(answers, { timeout: 15_000 }).toBe(false);
@@ -88,7 +90,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await stop();
-  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await remove(dir);
 });
 
 test("chromium reads the manifest without a word, and offers to install the app", async () => {
@@ -104,14 +106,15 @@ test("chromium reads the manifest without a word, and offers to install the app"
     const manifest = await cdp.send("Page.getAppManifest");
     expect(manifest.url).toBe(`${base}/manifest.webmanifest`);
     expect(manifest.errors).toEqual([]);
-    expect((await cdp.send("Page.getInstallabilityErrors")).installabilityErrors).toEqual([]);
+    // (the browser may still be fetching the icons)
+    await expect.poll(async () => (await cdp.send("Page.getInstallabilityErrors")).installabilityErrors).toEqual([]);
     // the real event, kept by the head script and told to useInstall
     await expect(page.locator("#way")).toHaveText("prompt");
     await expect(page.locator("#install")).toBeVisible();
     expect(errors).toEqual([]);
   } finally {
     await context?.close();
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await remove(profile);
   }
 });
 
@@ -119,6 +122,7 @@ test("a launch comes into the open window, and what the page holds stays", async
   const errors = watch(page);
   await withLaunchQueue(page);
   await page.goto(base);
+  await hydrated(page);
   await page.locator("#keep").click();
   await launch(page, "/notes/new");
   await expect(page.locator("h1")).toHaveText("Note new");
@@ -194,6 +198,7 @@ test("a phone: its edges, its icon, its first screen and its colours", async ({ 
   expect(await colors()).toEqual(["#0f1430"]);
   await page.emulateMedia({ colorScheme: "light" });
   expect(await colors()).toEqual(["#7fb9d6"]);
+  await hydrated(page);
   await page.locator("#dark").click();
   await expect.poll(colors).toEqual(["#0f1430"]);
   expect(errors).toEqual([]);

@@ -7,6 +7,7 @@ import { changedUrls, indexNow, parseIndexNowArgv, readLiveSitemap, STATE_FILE, 
 import { refuseSiteFileConflicts, siteFileRoutes, siteFilePaths } from "../src/metadata-routes";
 import { defineFeeds } from "../src/feeds";
 import { defineSitemap } from "../src/sitemap";
+import { timedCall } from "./patience";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const context = { api: {} as never, apiUrl: "http://127.0.0.1:1/api" };
@@ -212,9 +213,9 @@ describe("reading what the network sends", () => {
   test("many openers without a closer are read in linear time", async () => {
     const { blocks } = await import("../src/indexnow");
     const hostile = "<url>".repeat(200_000);
-    const started = performance.now();
-    expect(blocks(hostile, "url")).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(500);
+    const { said, took } = await timedCall(500, "../src/indexnow", "blocks", hostile, "url");
+    expect(said).toEqual([]);
+    expect(took).toBeLessThan(500);
     expect(blocks("<url><loc>a</loc></url><urlset><url x='1'><loc>b</loc></url>", "url")).toEqual(["<loc>a</loc>", "<loc>b</loc>"]);
     expect(blocks("<urls>x</urls>", "url")).toEqual([]);
   });

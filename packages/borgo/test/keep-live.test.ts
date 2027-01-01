@@ -79,7 +79,7 @@ export const Reader = keep("reader", { revalidate: 3600 }, (_: object, ctx) => <
   "pages/reader.tsx": page(`<Reader />`),
   "pages/asks.tsx": page(`<AsksGo /><AsksTs /><ListTs />`),
   // answered by one build while the next is served: it asks the api, late, and then draws
-  "pages/late.tsx": page(`<p>{WORD}</p><Tasks list="a" />`, `export const loader = async ({ api }: import("borgo-framework").LoaderContext) => (await Bun.sleep(6_000), await api("GET /api/tasks/{list}", { params: { list: "late" } }), {});`),
+  "pages/late.tsx": page(`<p>{WORD}</p><Tasks list="a" />`, `export const loader = async ({ api }: import("borgo-framework").LoaderContext) => { while (!(await Bun.file("late-may-ask").exists())) await Bun.sleep(50); await api("GET /api/tasks/{list}", { params: { list: "late" } }); return {}; };`),
   "lib/word.ts": `export const WORD = "old";\n`,
   "pages/word.tsx": page(`<p>{WORD}</p><Tasks list="a" />`),
   "pages/shared.tsx": page(`<Tasks list="a" />`, `export const revalidate = "manual";`),
@@ -197,8 +197,9 @@ describe.skipIf(!able)("kept components, served", () => {
       // the renderer of each process is loaded by its first page
       await many();
       await Bun.sleep(1_500);
-      await many();
-      const before = await many();
+      let before = await many();
+      // each of the three has answered, and has its copy: a round with no number that was not there
+      for (let now = await many(), i = 0; i < 20 && (!now.every((main) => before.includes(main)) || new Set(before.map((main) => at(main))).size < 3); i++, now = await many()) before = [...new Set([...before, ...now])];
       // each process has one of its own
       expect(new Set(before.map((main) => at(main))).size).toBeLessThanOrEqual(3);
       expect(await many()).toEqual(expect.arrayContaining(before));
@@ -263,7 +264,8 @@ describe.skipIf(!able)("kept components, served", () => {
       await app.purge("tasks");
       const fresh = (await app.get("/word")).main;
       expect(at(fresh)).toBeGreaterThan(at(warm.main));
-      // begun before the purge, in the build before; it asked the api after it
+      // begun before the purge, in the build before; it asks the api after it
+      writeFileSync(join(dir, "late-may-ask"), "");
       const left = (await late).main;
       expect(left).toContain("<p>old</p>");
       expect(at(left)).toBeGreaterThan(at(warm.main));

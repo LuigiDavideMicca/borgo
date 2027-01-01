@@ -16,6 +16,7 @@ import {
   type Area,
   type PackageDoor,
 } from "../packages/borgo/test/fixtures/doors-app";
+import { hydrated, remove } from "./page";
 
 // Every door of an app, asked through the Go front by a visitor who may not
 // come in. packages/borgo/test/authz-doors.test.ts asks the render service
@@ -38,7 +39,7 @@ let log = "";
 let server: ChildProcess | null = null;
 
 const run = (args: string[], cwd: string) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return done.stdout;
 };
@@ -59,6 +60,7 @@ test.beforeAll(async () => {
   run(["bun", cli, "build"], dir);
   const out = openSync(join(tmpdir(), "borgo-authz-doors-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", out, out],
     env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: port, API_PORT: apiPort, SESSION_SECRET: "authz-e2e-secret-0123456789abcdef", DOORS_LOG: log },
@@ -75,11 +77,11 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  await remove(dir);
 });
 
 // 5 subtrees through the front, the requests of the four tests after them,
@@ -250,7 +252,7 @@ test("in a browser: a link to a closed page ends at the sign-in, and the page is
   for (const area of ["g", "l", "m"] as const) {
     await page.goto(`${base}/pub`);
     await expect(page.locator("h1")).toHaveText("pub");
-    await page.waitForFunction(() => document.documentElement.dataset.borgoReady !== undefined || true);
+    await hydrated(page);
     await page.locator(`#to-${area}`).click();
     await expect(page).toHaveURL(/\/login$/);
     await expect(page.locator("h1")).toHaveText("sign in");
@@ -259,6 +261,7 @@ test("in a browser: a link to a closed page ends at the sign-in, and the page is
   // with the cookie the same click opens it over /pub
   await context.addCookies([{ name: "user", value: "ada", url: base }]);
   await page.goto(`${base}/pub`);
+  await hydrated(page);
   await page.locator("#to-g").click();
   await expect(page.locator('[role="dialog"]')).toContainText(`${SECRET} of g.page`);
   await expect(page).toHaveURL(/\/g\/7$/);

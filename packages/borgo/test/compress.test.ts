@@ -1597,7 +1597,7 @@ describe("hunting round 2: the pump survives an abort during backpressure", () =
       await reader.cancel("client gone");
     }
     // give every woken pump its turns to unwind
-    for (let t = 0; t < 20; t++) await new Promise((r) => setTimeout(r, 5));
+    for (let t = 0; t < 2_000 && activeGzipPumps() !== before; t++) await new Promise((r) => setTimeout(r, 5));
     expect(activeGzipPumps()).toBe(before);
   }, 30_000);
 });

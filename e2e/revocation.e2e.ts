@@ -30,6 +30,15 @@ test("logging out everywhere ends the other device's session on its next request
   try {
     const onLaptop = await laptop.newPage();
     const onPhone = await phone.newPage();
+    await onPhone.addInitScript(() => {
+      const Socket = WebSocket;
+      self.WebSocket = class extends Socket {
+        constructor(...of: ConstructorParameters<typeof Socket>) {
+          super(...of);
+          this.addEventListener("open", () => void ((self as unknown as { __open: boolean }).__open = true));
+        }
+      };
+    });
     await signIn(onLaptop, "/register", username);
     await signIn(onPhone, "/login", username);
     expect((await onPhone.request.get("/api/me")).status()).toBe(200);
@@ -37,6 +46,7 @@ test("logging out everywhere ends the other device's session on its next request
     // the phone's tab sits on /account, holding the user's own topic
     // (user:<id>, admitted by CanSubscribe for this session alone)
     await expect(onPhone).toHaveURL(/\/account$/);
+    await onPhone.waitForFunction(() => (self as unknown as { __open?: boolean }).__open);
     const res = await onLaptop.request.post("/api/logout-everywhere", {
       headers: { "X-CSRF-Token": await csrfToken(laptop) },
     });

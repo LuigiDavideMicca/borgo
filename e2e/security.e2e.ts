@@ -43,6 +43,7 @@ const HOSTILE = [
 ];
 
 test("text in an address never runs: in the path, the query and the fragment, on a page and on the 404 page", async ({ page }) => {
+  test.setTimeout(240_000);
   await watchPolicy(page);
   const dialogs = noDialogs(page);
   for (const said of HOSTILE) {

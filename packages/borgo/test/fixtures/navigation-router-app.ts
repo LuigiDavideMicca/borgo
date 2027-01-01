@@ -2,7 +2,13 @@
 // of the browser's, islands, languages, parts that wait, pages that send elsewhere and pages that load a document. One
 // layout has the links to all of them, so that every way between two of them is a click.
 const data = "export const hydrate = false;\n";
-const after = "const after = (ms: number) => new Promise((done) => setTimeout(done, ms));\n";
+// (and not while the file BORGO_E2E_HOLD names is there: a test looks at what is on screen meanwhile for as long as that takes)
+export const after = `const after = async (ms: number) => {
+  await new Promise((done) => setTimeout(done, ms));
+  const hold = process.env.BORGO_E2E_HOLD;
+  for (let i = 0; hold && i < 1000 && (await Bun.file(hold).exists()); i++) await new Promise((done) => setTimeout(done, 20));
+};
+`;
 const live = 'import { Counter } from "../components/Counter";\n';
 const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 

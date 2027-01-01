@@ -1,9 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { openRoots } from "./dev-session";
+import { freePort } from "./page";
 
 // e2e/fixtures/packages-extra: an app with a package of its own folder, in a
 // browser. Built and started - the package's pages in a layout of its own
@@ -17,23 +17,13 @@ const cli = join(repo, "packages", "borgo", "src", "cli.ts");
 
 test.beforeEach(({ page }) => openRoots(page));
 
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const port = (server.address() as AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-
 let dir = "";
 let built = "";
 let base = "";
 let server: ChildProcess | null = null;
 
 const run = (args: string[], ok = true) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd: dir, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" }, timeout: 300_000 });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd: dir, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" }, timeout: 300_000 });
   if (ok && done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return `${done.stdout}${done.stderr}`;
 };
@@ -42,6 +32,7 @@ async function serve(command: "start" | "dev", env: Record<string, string> = {})
   const [port, apiPort, renderPort] = [await freePort(), await freePort(), await freePort()];
   base = `http://127.0.0.1:${port}`;
   server = spawn("bun", [cli, command], {
+    windowsHide: true,
     cwd: dir,
     shell: process.platform === "win32",
     stdio: "ignore",
@@ -61,7 +52,7 @@ async function halt() {
   const running = server;
   server = null;
   if (!running?.pid) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(running.pid), "/T", "/F"]);
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(running.pid), "/T", "/F"], { windowsHide: true });
   else running.kill("SIGINT");
   if (running.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), running.once("exit", () => resolve())));
 }
@@ -88,7 +79,7 @@ test.afterAll(async () => {
       rmSync(dir, { recursive: true, force: true });
       break;
     } catch {
-      spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"]);
+      spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"], { windowsHide: true });
     }
   }
 });

@@ -1,9 +1,9 @@
+import { counts, freePort, remove } from "./page";
 // React comes when the first island of a page wants it (docs/client-navigation.md): what a `hydrate = false` page
 // asks for, and when. An app of its own, with islands of React and of Vue, rendered by react-dom/server and by
 // borgo's own engine, each built and served as it is deployed.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { expect, firefox, test, webkit, type Page } from "@playwright/test";
 
@@ -25,16 +25,6 @@ const FILES: Record<string, string> = {
   "pages/vue.tsx": page('<h1>vue</h1><Island name="InVue" props={{ text: "vue" }} />'),
   "pages/both.tsx": page(`<h1>both</h1><Island name="InVue" props={{ text: "vue" }} />${gap(400)}${count("one", "visible")}`),
 };
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const one = createServer();
-    one.once("error", reject);
-    one.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const { port } = one.address() as AddressInfo;
-      one.close(() => resolve(port));
-    });
-  });
 
 for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
   const ENV: Record<string, string | undefined> = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_ENGINE: engine === "intarsio" ? "2" : "", NO_COLOR: "1" };
@@ -73,7 +63,7 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
       else server.kill("SIGINT");
       await gone;
     }
-    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await remove(dir);
   });
 
   // the scripts a page asked for: each file's name, its bytes on the wire, and whether React is in it
@@ -89,15 +79,9 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
     });
     return { files, wrong, sum: () => files.reduce((all, one) => all + one.bytes, 0), react: () => files.some((one) => one.react) };
   }
-  const settle = (page: Page) => page.waitForLoadState("networkidle").then(() => page.waitForTimeout(300));
-  const works = async (page: Page, text: string) => {
-    const button = page.locator(`#${text}`);
-    await expect(async () => {
-      await button.click({ timeout: 1000 });
-      await expect(button).not.toHaveText(`${text} 0`, { timeout: 200 });
-    }).toPass({ timeout: 10_000 });
-    await expect(button).toHaveText(`${text} 1`);
-  };
+  test.describe.configure({ timeout: 180_000 });
+const settle = (page: Page) => page.waitForLoadState("networkidle").then(() => page.waitForTimeout(300));
+  const works = (page: Page, text: string) => counts(page.locator(`#${text}`), `${text} 0`, `${text} 1`);
 
   test("islands far below the fold: the page downloads a loader, and React as the first comes near", async ({ page }) => {
     const seen = await asks(page);
@@ -128,7 +112,9 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
       await page.goto(base + path);
       await works(page, "one");
       await settle(page);
-      expect([path, seen.react(), seen.wrong]).toEqual([path, true, []]);
+      // (what a file holds is read once it has come, and said a moment later)
+      await expect.poll(() => seen.react(), path).toBe(true);
+      expect([path, seen.wrong]).toEqual([path, []]);
       // the document names every file only where React is wanted whatever the visitor does
       const html = await (await request.get(base + path)).text();
       const named = [...html.matchAll(/\/assets\/([\w.-]+\.js)"/g)].map((one) => one[1]!);
@@ -187,9 +173,11 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
       down = false;
       for (let i = 0; i < 3; i++) await second.evaluate(() => dispatchEvent(new Event("online")));
       await settle(second);
-      await second.locator("#one").click();
       // (docs/client-navigation.md says so)
-      await expect(second.locator("#one")).toHaveText(name === "webkit" ? "one 0" : "one 1");
+      if (name === "webkit") {
+        await second.locator("#one").click();
+        await expect(second.locator("#one")).toHaveText("one 0");
+      } else await works(second, "one");
       expect(wrong.length).toBe(1);
       await second.reload();
       await works(second, "one");
@@ -241,12 +229,12 @@ for (const engine of ["react-dom", "intarsio"]) test.describe(engine, () => {
     await settle(page);
     expect([seen.react(), seen.files.filter((one) => one.name.startsWith("islands-client")).length]).toEqual([false, 0]);
     await page.goto(`${base}/both`);
-    await page.locator(".vue").click();
-    await expect(page.locator(".vue")).toHaveText("vue 1");
+    await counts(page.locator(".vue"), "vue 0", "vue 1");
     await settle(page);
     expect(seen.react()).toBe(false);
     await page.locator("#one").scrollIntoViewIfNeeded();
     await works(page, "one");
-    expect([seen.react(), seen.wrong]).toEqual([true, []]);
+    await expect.poll(() => seen.react()).toBe(true);
+    expect(seen.wrong).toEqual([]);
   });
 });

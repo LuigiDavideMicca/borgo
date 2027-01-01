@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { remove } from "./page";
 
 // The site template of create-borgo, scaffolded, installed against this
 // checkout (the package packed as npm would ship it, the go module
@@ -13,7 +14,7 @@ import { join } from "node:path";
 
 const repo = process.cwd();
 const run = (cmd: string[], cwd: string, env: Record<string, string> = {}) => {
-  const proc = spawnSync(cmd[0]!, cmd.slice(1), { cwd, encoding: "utf8", shell: process.platform === "win32", env: { ...process.env, ...env }, timeout: 600_000 });
+  const proc = spawnSync(cmd[0]!, cmd.slice(1), { windowsHide: true, cwd, encoding: "utf8", shell: process.platform === "win32", env: { ...process.env, ...env }, timeout: 600_000 });
   if (proc.status !== 0) throw new Error(`${cmd.join(" ")} in ${cwd} exited ${proc.status}:\n${proc.stdout}\n${proc.stderr}`);
   return proc.stdout;
 };
@@ -67,11 +68,11 @@ for (const [engine, port] of [["intarsio", 3470], ["react", 3472]] as const) {
 
     test.afterAll(async () => {
       if (server?.pid) {
-        if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+        if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
         else server.kill("SIGTERM");
         await new Promise((r) => setTimeout(r, 1_000));
       }
-      if (work) rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+      await remove(work);
     });
 
     test("the home page renders painted in the default, with no script in the head", async ({ request }) => {
