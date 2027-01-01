@@ -165,6 +165,42 @@ test("a server that cannot be reloaded says why", async () => {
   expect(existsSync(".borgo/control")).toBe(false);
 });
 
+// a container with a read-only root is right to have one: .borgo there is the image's, and is replaced with it.
+// The file system is played by a module of its own, in a process of its own: the rest of this one writes
+test("files that are read-only: borgo start says nothing of it, borgo reload says why it cannot be, and any other error keeps its words", async () => {
+  const script = (code: string) => `
+    import { mock } from "bun:test";
+    import * as fs from "node:fs";
+    const real = { ...fs };
+    // the way in is made by the system's own call on Windows, which has no such container
+    Object.defineProperty(process, "platform", { value: "linux" });
+    const no = (name) => (path, ...rest) => {
+      if (String(path).startsWith(".borgo")) throw Object.assign(new Error(${JSON.stringify(code)} + ": " + name + " '" + path + "'"), { code: ${JSON.stringify(code)} });
+      return real[name](path, ...rest);
+    };
+    mock.module("node:fs", () => ({ ...real, ...Object.fromEntries(["mkdirSync", "openSync", "rmSync", "rmdirSync", "unlinkSync", "accessSync"].map((name) => [name, no(name)])) }));
+    const { holdReload } = await import(${JSON.stringify(join(import.meta.dir, "../src/reload.ts"))});
+    const { sendOrder } = await import(${JSON.stringify(join(import.meta.dir, "../src/control.ts"))});
+    const front = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ build: "b1", draining: 0 }) });
+    await holdReload({ boot: 1, bin: "dist/api", since: Date.now(), api: "http://127.0.0.1:" + front.port, key: "k", processes: 1, server: front, renders: [], stopping: () => false, env: {} }).catch((error) => console.log("START " + error.message));
+    await sendOrder(() => {}).catch((error) => console.log("RELOAD " + error.message));
+    process.exit(0);
+  `;
+  mkdirSync("dist");
+  writeFileSync("dist/api", "the program");
+  const said = async (code: string) => {
+    writeFileSync("play.ts", script(code));
+    const child = Bun.spawn([process.execPath, "test", "./play.ts"], { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, env: { ...process.env, NO_COLOR: "1" } });
+    const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return `${out.replace(/^bun test .*$/m, "").trim()}\n${err.includes("error:") ? err : ""}`.trim();
+  };
+  expect(await said("EROFS")).toBe("RELOAD the files here are read-only, so the server has no way in for borgo reload and no build can take the place of its own: start the new build as a container (or a folder) of its own, in the place of this one. Where a reload is wanted, .borgo has to be writable");
+  const denied = await said("EACCES");
+  expect(denied).toContain(".borgo/served.json could not be written (EACCES: ");
+  expect(denied).toContain("START EACCES: ");
+  expect(denied).toContain("RELOAD no borgo start is serving this folder");
+}, 60_000);
+
 test("a front that is slow to listen is waited for", async () => {
   mkdirSync("dist");
   writeFileSync("dist/api", "the program");

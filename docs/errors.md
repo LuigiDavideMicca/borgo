@@ -528,7 +528,7 @@ Two things borgo cannot see, and does not refuse, because JavaScript and React g
 
 ## BORGO_E5007
 
-`borgo reload` found no server to ask, and exits `1`. A `borgo start` that serves this folder listens on `.borgo/control/reload.sock`: run the command in the app's root, on the machine or in the container that serves it. If the server is up and there is no socket, the reason is in its log at startup. If another server on the same folder has just ended, the one that is left takes the socket within 15 seconds, and says so in its log.
+`borgo reload` found no server to ask, and exits `1`. A `borgo start` that serves this folder listens on `.borgo/control/reload.sock`: run the command in the app's root, on the machine or in the container that serves it. If the server is up and there is no socket, the reason is in its log at startup, or the files are read-only, which the message says. If another server on the same folder has just ended, the one that is left takes the socket within 15 seconds, and says so in its log.
 
 When the message says the folder belongs to somebody else, or is open to other users, nothing was sent. The folder is made by `borgo start` for its own user alone; run `borgo reload` as that user (`sudo -u www-data bunx borgo reload`), or as root. [Who may reload](deploy.md#who-may-reload).
 

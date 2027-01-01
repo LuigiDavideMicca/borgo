@@ -10,7 +10,7 @@ import { builtBridge } from "./bridge";
 import { buildReasons, rebuildBeforeServing } from "./build";
 import { aBuildRuns } from "./build-running";
 import { c, fmtMs, g } from "./colors";
-import { keepControl } from "./control";
+import { keepControl, readOnly } from "./control";
 import { markServed, readBuildId } from "./generations";
 import { goBuildWasRefused } from "./go-build";
 import { freePorts, INTERNAL_KEY_HEADER } from "./util";
@@ -79,6 +79,8 @@ function recordServed(build: string, say: (line: string) => void): void {
   try {
     markServed(build);
   } catch (error) {
+    // nor can a build run here, to take files away
+    if (readOnly(error)) return;
     say(`.borgo/served.json could not be written (${(error as Error).message}): the next borgo build does not know that this build is being served, and may take its files away. Let the server's user write in .borgo, and start it again`);
   }
 }
@@ -226,5 +228,7 @@ export async function holdReload(s: Serving): Promise<void> {
     } finally {
       busy = false;
     }
-  }, s.stopping, logged);
+  }, s.stopping, logged).catch((error) => {
+    if (!readOnly(error)) throw error;
+  });
 }
