@@ -4,6 +4,7 @@
 // cannot read is a line a person adds.
 import { lineAt, type Finding, type Step } from "../../upgrade";
 import { PACKAGE_TYPES_INCLUDE, packageTypesUnread, tsconfigWithPackageTypes } from "../../packages-types";
+import { writesPackages } from "./2.0-35-tailwind-package";
 
 const step: Step = {
   id: "2.0/package-types",
@@ -12,7 +13,7 @@ const step: Step = {
   title: "tsconfig.json includes the types packages write",
   docs: "upgrading.md#packages",
   detect(app) {
-    if (!app.exists("packages.ts")) return [];
+    if (!app.exists("packages.ts") && !writesPackages(app)) return [];
     const text = app.read("tsconfig.json");
     if (text === null) return [];
     if (!packageTypesUnread(app.root, text)) return [];

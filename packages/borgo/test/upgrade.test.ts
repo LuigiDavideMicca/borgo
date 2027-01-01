@@ -347,6 +347,52 @@ describe("2.0/package-types", () => {
     }
   });
 
+  // the packages.ts the same run writes for a Tailwind app is there by then: the plan names both, and one run is enough
+  test("an app whose packages.ts is written by the same run gets both at once, and the plan says so", async () => {
+    const root = app({ "tsconfig.json": TSCONFIG, "style.css": '@import "tailwindcss";\n' });
+    try {
+      expect(await lines(root)).toEqual(["rewrite tsconfig.json:2"]);
+      const first = await upgrade(root, { to: "2.0.0", write: true });
+      expect(first.pending.rewrites).toBe(0);
+      expect(readFileSync(join(root, "packages.ts"), "utf8")).toBe(PACKAGES_TS);
+      const after = snapshot(root);
+      expect(after["tsconfig.json"]).toContain('".borgo/packages/**/*.d.ts"');
+      expect((await upgrade(root, { to: "2.0.0", write: true })).applied).toEqual([]);
+      expect(snapshot(root)).toEqual(after);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // as prettier writes a list: on its line while it fits in the app's width, and one to a line past it
+  test("the include is written as the app's formatter would: the rest of the file keeps its bytes", async () => {
+    const text = (include: string) => `{\r\n  // ours\r\n  "compilerOptions": { "types": [ "bun" ] },\r\n  "include": ${include},\r\n  "exclude": ["dist"]\r\n}\r\n`;
+    const LIST = ["**/*", ".borgo/api-types.d.ts", ".borgo/page-routes.d.ts"];
+    const ALL = [...LIST, ".borgo/packages/**/*.d.ts"];
+    const inline = (list: string[]) => `[${list.map((one) => JSON.stringify(one)).join(", ")}]`;
+    const broken = `[\r\n${ALL.map((one) => `    ${JSON.stringify(one)}`).join(",\r\n")}\r\n  ]`;
+    // the whole line, its comma too
+    const width = `  "include": ${inline(ALL)},`.length;
+    const prettier = JSON.stringify({ name: "a", dependencies: { "borgo-framework": "^1.7.0" }, devDependencies: { prettier: "^3.0.0" } });
+    for (const [files, want] of [
+      [{ ".prettierrc": `{ "printWidth": ${width} }` }, inline(ALL)],
+      [{ ".prettierrc": `{ "printWidth": ${width - 1} }` }, broken],
+      [{ "prettier.config.mjs": `export default { semi: false, printWidth: ${width - 1} };` }, broken],
+      [{ ".prettierrc.yaml": "semi: false\n" }, broken], // prettier's own 80
+      [{ "package.json": prettier }, broken],
+      [{ "package.json": prettier, ".editorconfig": `[*]\nmax_line_length = ${width}\n` }, inline(ALL)],
+      [{} as Record<string, string>, inline(ALL)], // nobody says how long a line is
+    ] as const) {
+      const root = app({ "packages.ts": PACKAGES_TS, "tsconfig.json": text(inline(LIST)), ...files });
+      try {
+        await upgrade(root, { to: "2.0.0", write: true });
+        expect(readFileSync(join(root, "tsconfig.json"), "utf8"), JSON.stringify(files)).toBe(text(want));
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
   test("an app without packages.ts is left alone, and an include it cannot add to is a person's", async () => {
     const none = app({ "tsconfig.json": TSCONFIG });
     const extended = app({ "tsconfig.json": `{ "extends": "./base.json" }\n`, "packages.ts": PACKAGES_TS });

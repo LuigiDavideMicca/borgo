@@ -3,7 +3,7 @@
 // build.ts, BORGO_E9015). The file is written when the app has none; the
 // postcss plugin the package compiles with is an install a person runs, and
 // a packages.ts that was the app's own file is a rename a person makes.
-import { eolOf, type Finding, type Step } from "../../upgrade";
+import { eolOf, type Finding, type Step, type UpgradeApp } from "../../upgrade";
 
 export const PACKAGES_TS = `// The packages of this app, in the order they apply. A package adds only what
 // it declares here, and \`borgo build\` prints it: docs/packages.md
@@ -30,6 +30,9 @@ export const PACKAGES_LOCK_JSON = `{
 
 const IMPORTS_TAILWIND = /^[ \t]*@import\s+(?:url\(\s*)?["']tailwindcss(?:\/[^"']*)?["']/m;
 const LISTS_TAILWIND = /["']borgo-framework\/tailwind["']/;
+
+/** Whether the step writes the app's packages.ts: the file is there for the steps after it, whose findings are made before. */
+export const writesPackages = (app: UpgradeApp): boolean => app.read("packages.ts") === null && IMPORTS_TAILWIND.test(app.read("style.css") ?? "");
 
 const step: Step = {
   id: "2.0/tailwind-package",

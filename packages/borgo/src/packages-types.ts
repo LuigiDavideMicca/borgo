@@ -2,7 +2,7 @@
 // tsconfig.json: a folder whose name starts with a dot is in no "**/*", so
 // the include names it - in the templates, by `borgo upgrade` for an app
 // that has a tsconfig of its own, and checked by `borgo doctor`.
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -173,7 +173,8 @@ const excludes = (exclude: readonly string[], file: string): boolean =>
 // one and the files are there, reads the files
 export function tsconfigWith(root: string, text: string, patterns: readonly string[], files: readonly string[]): string | null {
   const before = configOf(text);
-  const next = patterns.reduce<string | null>((now, one) => (now === null ? null : withIncluded(now, one)), text);
+  const width = lineWidth(root);
+  const next = patterns.reduce<string | null>((now, one) => (now === null ? null : withIncluded(now, one, width)), text);
   const after = next === null ? null : configOf(next);
   if (!before || !after || !Array.isArray(before.include)) return null;
   if (!isDeepStrictEqual(after, { ...before, include: [...before.include, ...patterns] })) return null;
@@ -183,12 +184,32 @@ export function tsconfigWith(root: string, text: string, patterns: readonly stri
   return read && missingGeneratedTypes(next!, there, read)!.length ? null : next;
 }
 
+// how long a line of the app's files may be, where its formatter says: what
+// prettier is told, its own 80 where it is told nothing of it, and no end in an
+// app that has none
+const FORMATTER = [".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.toml", ...["js", "mjs", "cjs", "ts", "mts", "cts"].flatMap((end) => [`.prettierrc.${end}`, `prettier.config.${end}`])];
+function lineWidth(root: string): number {
+  const read = (file: string): string => {
+    try {
+      return readFileSync(join(root, file), "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const pkg = read("package.json");
+  const config = FORMATTER.map(read).find(Boolean) ?? "";
+  if (!config && !pkg.includes('"prettier"')) return Infinity;
+  const said = /\bprintWidth\b["']?\s*[:=]\s*(\d+)/.exec(config || pkg) ?? /^\s*max_line_length\s*=\s*(\d+)/m.exec(read(".editorconfig"));
+  return said ? Number(said[1]) : 80;
+}
+
 // the text with the pattern added at the end of its include, in the file's
 // own hand: on a line of its own where the list is written so, after the last
-// one otherwise. null when the include is not a list this can add to
+// one otherwise - unless that line is then longer than `width`, where each has
+// a line of its own. null when the include is not a list this can add to
 export const withPackageTypes = (text: string): string | null => withIncluded(text, PACKAGE_TYPES_INCLUDE);
 
-export function withIncluded(text: string, pattern: string): string | null {
+export function withIncluded(text: string, pattern: string, width = Infinity): string | null {
   // the include of the file itself: a key of its root, past its comments and
   // strings, and of two the last, which is the one that is read
   let at = -1;
@@ -241,5 +262,11 @@ export function withIncluded(text: string, pattern: string): string | null {
   const indent = /^[ \t]*/.exec(text.slice(lineStart))![0];
   const ownLine = text.slice(lineStart, last).trimStart().startsWith('"') && text.slice(at, lineStart).includes("\n");
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  return ownLine ? `${text.slice(0, last)},${eol}${indent}${entry}${text.slice(last)}` : `${text.slice(0, last)}, ${entry}${text.slice(last)}`;
+  if (ownLine) return `${text.slice(0, last)},${eol}${indent}${entry}${text.slice(last)}`;
+  const inline = `${text.slice(0, last)}, ${entry}${text.slice(last)}`;
+  const list = text.slice(at, close);
+  const strings = list.match(/"(?:[^"\\]|\\.)*"/g) ?? [];
+  // a list that is not alone on its line, or has more in it than its strings, is left on it
+  if (inline.slice(lineStart).split(/\r?\n/, 1)[0]!.length <= width || !indent || !/^\s*"include"\s*:\s*\[$/.test(text.slice(lineStart, at)) || list.replace(/"(?:[^"\\]|\\.)*"/g, "").replace(/[\s,]/g, "")) return inline;
+  return `${text.slice(0, at)}${eol}${[...strings, entry].map((one) => `${indent}${indent}${one}`).join(`,${eol}`)}${eol}${indent}${text.slice(close)}`;
 }
