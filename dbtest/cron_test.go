@@ -223,6 +223,8 @@ type flaky struct {
 	before, after func(query string) error
 	// told each statement that reads, when it is set
 	asked func(query string)
+	// given the connection each of those is about to be sent on, when it is set
+	near func(ctx context.Context, c driver.Conn, query string)
 }
 
 func flakyOver(t *testing.T, b backend, db *sql.DB) (*flaky, *sql.DB) {
@@ -283,10 +285,13 @@ type flakyConn struct {
 
 func (c flakyConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.f.mu.Lock()
-	asked := c.f.asked
+	asked, near := c.f.asked, c.f.near
 	c.f.mu.Unlock()
 	if asked != nil {
 		asked(query)
+	}
+	if near != nil {
+		near(ctx, c.Conn, query)
 	}
 	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
 }

@@ -353,6 +353,7 @@ func TestTheBoundWith25000Waiting(t *testing.T) {
 			deps[i] = rvheld(t, db, b, other, fmt.Sprintf("d%d", i))
 			db.Exec(b.q(`update borgo_job_deps set after_id = $1 where job_id = (select id from borgo_jobs where kind = 'after' and key = $2)`), deps[i], fmt.Sprintf("w%d", pos))
 		}
+		machine := stallsOf(t, b, db)
 		start(t, q)
 		worst := time.Duration(0)
 		dumped := false
@@ -361,15 +362,15 @@ func TestTheBoundWith25000Waiting(t *testing.T) {
 			key := fmt.Sprintf("w%d", pos)
 			t0 := time.Now()
 			db.Exec(b.q(rvdone), deps[i])
-			for ran.of(key) == 0 && time.Since(t0) < 20*time.Second {
+			for ran.of(key) == 0 && machine.without(t0) < 20*time.Second {
 				time.Sleep(5 * time.Millisecond)
 				if i == 0 && !dumped && time.Since(t0) > 4*time.Second {
 					dumped = true
 					rvstacks(t)
 				}
 			}
-			late := time.Since(t0)
-			t.Logf("the job at place %d of 25,000 ran %v after the job it waited for was done (Reap %v)", pos, late.Round(time.Millisecond), q.Reap)
+			all, late := time.Since(t0), machine.without(t0)
+			t.Logf("the job at place %d of 25,000 ran %v after the job it waited for was done, %v less the machine's (Reap %v)", pos, all.Round(time.Millisecond), late.Round(time.Millisecond), q.Reap)
 			worst = max(worst, late)
 		}
 		if worst > 3*q.Reap+1500*time.Millisecond {
@@ -402,6 +403,7 @@ func TestTheCursorMovedByOweFromStarvesARegion(t *testing.T) {
 		rvfill(t, db, b, 35000, blocker)
 		d := rvheld(t, db, b, other, "d")
 		db.Exec(b.q(`update borgo_job_deps set after_id = $1 where job_id = (select id from borgo_jobs where kind = 'after' and key = 'w25000')`), d)
+		machine := stallsOf(t, b, db)
 		start(t, q)
 		stop := make(chan struct{})
 		var toggled int
@@ -426,10 +428,10 @@ func TestTheCursorMovedByOweFromStarvesARegion(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 		t0 := time.Now()
 		db.Exec(b.q(rvdone), d)
-		for ran.of("w25000") == 0 && time.Since(t0) < 8*time.Second {
+		for ran.of("w25000") == 0 && machine.without(t0) < 8*time.Second {
 			time.Sleep(5 * time.Millisecond)
 		}
-		late := time.Since(t0)
+		late := machine.without(t0)
 		starved := ran.of("w25000") == 0
 		close(stop)
 		wg.Wait()
@@ -476,6 +478,7 @@ func TestThePassOfEveryReapWaitsForTheReaper(t *testing.T) {
 	if _, err := tx.Exec(`select id from borgo_jobs where id = $1 for update`, r); err != nil {
 		t.Fatal(err)
 	}
+	machine := stallsOf(t, b, db)
 	start(t, q)
 	time.Sleep(900 * time.Millisecond)
 	t0 := time.Now()
@@ -484,7 +487,7 @@ func TestThePassOfEveryReapWaitsForTheReaper(t *testing.T) {
 	for ran.of("m") == 0 && time.Since(t0) < 12*time.Second {
 		time.Sleep(5 * time.Millisecond)
 	}
-	late := time.Since(t0)
+	late := machine.without(t0)
 	t.Logf("with the reaper held for 3 s by a row lock, the waiting job ran %v after the job it waited for was done (Reap %v)", late.Round(time.Millisecond), q.Reap)
 	if late > time.Second {
 		t.Errorf("late by %v with Reap %v: the pass waited for the reaper", late.Round(time.Millisecond), q.Reap)

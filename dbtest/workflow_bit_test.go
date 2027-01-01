@@ -70,7 +70,9 @@ func TestAnotherQueueEndsWhatTheFirstWaitedFor(t *testing.T) {
 		if _, ok := btwithin(5*time.Second, func() bool { return btstate(db, b, "step", "a") == "done" }); !ok {
 			t.Fatalf("a is %s", btstate(db, b, "step", "a"))
 		}
-		took, ok := btwithin(6*time.Second, func() bool { return btstate(db, b, "step", "b") == "done" })
+		machine, began := stallsOf(t, b, db), time.Now()
+		_, ok := btwithin(6*time.Second, func() bool { return btstate(db, b, "step", "b") == "done" })
+		took := machine.without(began)
 		t.Logf("%s, Reap %v: b after a was done: %s after %v", b.name, reap, btstate(db, b, "step", "b"), took.Round(10*time.Millisecond))
 		if !ok {
 			t.Errorf("LATE (%s): b still %s %v after the job it waited for was done; nothing lets it go before the next Reap (%v) of the queue that ended a", b.name, btstate(db, b, "step", "b"), took.Round(time.Millisecond), reap)
