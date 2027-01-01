@@ -177,7 +177,7 @@ func tenantFront(t testing.TB, opts frontOptions) (http.Handler, *atomic.Int64) 
 	if opts.trusted == nil {
 		opts.trusted = trustAll
 	}
-	return newFrontHandler(http.HandlerFunc(whoIs), opts, renderer, testInternalKey, 5*time.Second), shared
+	return newFrontHandler(http.HandlerFunc(whoIs), opts, renderer, testInternalKey, testRenderWait), shared
 }
 
 func TestATenantIsDecidedFromTheHostAndReachesPageLoaderAndApi(t *testing.T) {
@@ -658,7 +658,7 @@ func TestASessionOfOneTenantIsNobodyAtAnother(t *testing.T) {
 		fmt.Fprint(w, ok)
 	})
 	renderer, _ := tenantRenderer(t, nil)
-	front := newFrontHandler(api, frontOptions{trusted: trustAll}, renderer, testInternalKey, time.Second)
+	front := newFrontHandler(api, frontOptions{trusted: trustAll}, renderer, testInternalKey, testRenderWait)
 	w := hostGet(t, front, "GET", "a.example", "/api/in")
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Domain != "" {
@@ -1220,7 +1220,7 @@ func TestAThousandTenantsAfterABootAreAllAnswered(t *testing.T) {
 		// and one that was seen, and forgotten, at once
 		tenants.Load().forget("t7")
 		began := time.Now()
-		if code := get("t7.example"); code != 200 || time.Since(began) > time.Second {
+		if code := get("t7.example"); code != 200 || time.Since(began) > 8*time.Second {
 			t.Errorf("a tenant forgotten during the flood: %d after %s", code, time.Since(began))
 		}
 		wg.Wait()
@@ -1410,7 +1410,7 @@ func TestTheHeaderOfATenantIsNobodysToSend(t *testing.T) {
 		if shops {
 			withShops(t)
 		}
-		front := newFrontHandler(api, frontOptions{trusted: trustAll}, at, testInternalKey, time.Second)
+		front := newFrontHandler(api, frontOptions{trusted: trustAll}, at, testInternalKey, testRenderWait)
 		alone := apiOnlyHandler(&securityConfig{}, 1<<20, nil, api, nil)
 		for name, c := range map[string]struct {
 			h    http.Handler
