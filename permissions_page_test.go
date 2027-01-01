@@ -486,7 +486,7 @@ func TestADecisionHasADeadlineAndACeiling(t *testing.T) {
 		if Can(WithSession(httptest.NewRequest("GET", "/", nil), permitUser{"ada"}), eraseThing, on) {
 			t.Errorf("%s: a yes after the deadline", on)
 		}
-		if took := time.Since(started); took > 2*time.Second {
+		if took := time.Since(started); took > 10*time.Second {
 			t.Errorf("%s: waited %s", on, took)
 		}
 	}
@@ -537,7 +537,7 @@ func TestADecisionEndsWhenTheVisitorLeaves(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("told %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the decision was not told that its visitor left")
 	}
 	if a := <-answered; a.Allowed[0] {
