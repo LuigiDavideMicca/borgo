@@ -79,7 +79,7 @@ export const Reader = keep("reader", { revalidate: 3600 }, (_: object, ctx) => <
   "pages/reader.tsx": page(`<Reader />`),
   "pages/asks.tsx": page(`<AsksGo /><AsksTs /><ListTs />`),
   // answered by one build while the next is served: it asks the api, late, and then draws
-  "pages/late.tsx": page(`<p>{WORD}</p><Tasks list="a" />`, `export const loader = async ({ api }: import("borgo-framework").LoaderContext) => (await Bun.sleep(6_000), await api("GET /api/tasks/{list}", { params: { list: "late" } }), {});`),
+  "pages/late.tsx": page(`<p>{WORD}</p><Tasks list="a" />`, `export const loader = async ({ api }: import("borgo-framework").LoaderContext) => { while (!(await Bun.file("late-may-ask").exists())) await Bun.sleep(50); await api("GET /api/tasks/{list}", { params: { list: "late" } }); return {}; };`),
   "lib/word.ts": `export const WORD = "old";\n`,
   "pages/word.tsx": page(`<p>{WORD}</p><Tasks list="a" />`),
   "pages/shared.tsx": page(`<Tasks list="a" />`, `export const revalidate = "manual";`),
@@ -263,7 +263,8 @@ describe.skipIf(!able)("kept components, served", () => {
       await app.purge("tasks");
       const fresh = (await app.get("/word")).main;
       expect(at(fresh)).toBeGreaterThan(at(warm.main));
-      // begun before the purge, in the build before; it asked the api after it
+      // begun before the purge, in the build before; it asks the api after it
+      writeFileSync(join(dir, "late-may-ask"), "");
       const left = (await late).main;
       expect(left).toContain("<p>old</p>");
       expect(at(left)).toBeGreaterThan(at(warm.main));

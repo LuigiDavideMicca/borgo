@@ -14,6 +14,7 @@ import { keepServer, type KeepServer, type KeepWiring } from "../src/keep-server
 import { type Copy, KeepStore, PurgeCount, purgedBy, type Purge } from "../src/keep-store";
 import { type PermissionScope, permissionSlot } from "../src/permission-scope";
 import { can } from "../src/permissions";
+import { until } from "./patience";
 import { collect, engine } from "./ssr-string/engine";
 
 const slot = (globalThis as unknown as Record<symbol, KeepSlot>)[Symbol.for("borgo.keep")]!;
@@ -67,6 +68,9 @@ const held = () => {
   gate = new Promise((done) => (open = done));
   return () => (open(), (gate = null));
 };
+
+// until the api was asked so many times more than before
+const asks = (more: number, before = asked.length) => until("what a fill asks the api", () => asked.length >= before + more);
 
 // --- the components ------------------------------------------------------------
 type Any = (...args: unknown[]) => Promise<any>;
@@ -359,12 +363,12 @@ describe("time", () => {
     await visit(<Brief />);
     await Bun.sleep(60);
     data = "two";
-    const release = held();
+    const release = held(), renewal = asks(1);
     expect(await Promise.all([visit(<Brief />), visit(<Brief />)])).toEqual(["<p>one</p>", "<p>one</p>"]);
-    release();
-    await Bun.sleep(20);
+    await renewal;
     expect(drawn).toHaveLength(2);
-    expect(await visit(<Brief />)).toBe("<p>two</p>");
+    release();
+    await until("the new copy", async () => (await visit(<Brief />)) === "<p>two</p>");
   });
   test("it goes on after a fill that failed, which is not tried again at once", async () => {
     const visit = open();
@@ -373,6 +377,7 @@ describe("time", () => {
     fails = "the row of ada";
     for (let i = 0; i < 4; i++) {
       expect(await visit(<Brief />)).toBe("<p>one</p>");
+      if (!i) await until("the word of the fill that failed", () => lines.length > 0);
       await Bun.sleep(10);
     }
     expect(drawn).toHaveLength(2);
@@ -396,11 +401,11 @@ describe("time", () => {
     expect(await withTenants(<Brief />, { tenant: "a" })).toBe("<p>three</p>");
   });
   test("a fill that hangs ends, and holds its key no longer", async () => {
-    const visit = open({ fillMs: 50 });
+    const visit = open({ fillMs: 1_000 });
     const release = held();
     const both = await Promise.allSettled([visit(<One />), visit(<One />)]);
     expect(both.map((one) => one.status)).toEqual(["rejected", "rejected"]);
-    expect(String((both[0] as PromiseRejectedResult).reason)).toContain("was not drawn within 0.05 seconds");
+    expect(String((both[0] as PromiseRejectedResult).reason)).toContain("was not drawn within 1 seconds");
     release();
     data = "two";
     // nor is it stored when it comes to its end all the same
@@ -415,8 +420,8 @@ describe("with as many fills as may be under way", () => {
   test("one more waits a moment, and is then drawn in its place, for its visitor alone and with nothing remembered against it", async () => {
     const visit = open({ renders: 1 });
     const release = held();
-    const first = visit(<Row id={1} />, from("ada"));
-    await Bun.sleep(20);
+    const begun = asks(1), first = visit(<Row id={1} />, from("ada"));
+    await begun;
     const began = Date.now();
     const second = visit(<><Tagged id={2} /></>, from("bob"));
     expect(await second).toBe("<p>2</p>");
@@ -432,8 +437,8 @@ describe("with as many fills as may be under way", () => {
   test("one that waits is drawn when its turn comes, once for all who wait for it", async () => {
     const visit = open({ renders: 1 });
     const release = held();
-    const first = visit(<Row id={1} />, from("ada"));
-    await Bun.sleep(20);
+    const begun = asks(1), first = visit(<Row id={1} />, from("ada"));
+    await begun;
     const others = ["bob", "cat", "dan"].map((name) => visit(<Row id={2} />, from(name)));
     await Bun.sleep(20);
     release();
@@ -443,14 +448,15 @@ describe("with as many fills as may be under way", () => {
   test("past the line it is drawn in its place at once", async () => {
     const visit = open({ renders: 1 });
     const release = held();
-    const all = [visit(<Row id={1} />, from("ada"))];
-    await Bun.sleep(20);
+    const begun = asks(1), all = [visit(<Row id={1} />, from("ada"))];
+    await begun;
     // (one runs and four wait, three of them one client's)
     for (let id = 2; id < 6; id++) all.push(visit(<Row id={id} />, from(id < 5 ? "ada" : "cat")));
     await Bun.sleep(20);
     const began = Date.now();
     expect(await visit(<Tagged id={9} />, from("bob"))).toBe("<p>9</p>");
-    expect(Date.now() - began).toBeLessThan(500);
+    // (one that waits does for a second: see the first of these)
+    expect(Date.now() - began).toBeLessThan(900);
     release();
     await Promise.all(all);
     expect(lines).toEqual([]);
@@ -459,7 +465,8 @@ describe("with as many fills as may be under way", () => {
     const visit = open({ renders: 1 });
     expect(await visit(<Brief />, from("ada"))).toBe("<p>one</p>");
     const release = held();
-    const other = visit(<Row id={1} />, from("ada"));
+    const began = asks(1), other = visit(<Row id={1} />, from("ada"));
+    await began;
     await Bun.sleep(80);
     data = "two";
     drawn = [];
@@ -468,15 +475,15 @@ describe("with as many fills as may be under way", () => {
     release();
     await other;
     expect(await visit(<Brief />, from("bob"))).toBe("<p>one</p>");
-    await Bun.sleep(40);
+    await until("the fill of the new one", () => drawn.length > 0);
     expect(drawn).toEqual(["brief"]);
-    expect(await visit(<Brief />, from("bob"))).toBe("<p>two</p>");
+    await until("the new copy", async () => (await visit(<Brief />, from("bob"))) === "<p>two</p>");
   });
   test("a page kept for everybody waits for none: its render is counted by the front, and it would not be kept without them", async () => {
     const visit = open({ renders: 1 });
     const release = held();
-    const first = visit(<Row id={1} />, from("ada"));
-    await Bun.sleep(20);
+    const begun = asks(1), first = visit(<Row id={1} />, from("ada"));
+    await begun;
     const shared = visit(<><Tagged id={3} /><Tagged id={4} /></>, { shared: true });
     expect(await Promise.race([shared, Bun.sleep(500).then(() => "it waited")])).toBe("<p>3</p><p>4</p>");
     expect([sealed.get("X-Borgo-Unkept"), sealed.get("X-Borgo-Kept")]).toEqual([null, expect.any(String)]);
@@ -560,11 +567,12 @@ describe("a purge", () => {
     for (const tag of ["row:7", "one", "outer"]) {
       data = "old";
       const release = held();
-      const first = visit(<Outer />);
-      await Bun.sleep(20);
+      const before = asked.length, first = visit(<Outer />);
+      await asks(2, before);
       data = "new";
       purge({ tag });
       const second = visit(<Outer />);
+      await asks(3, before);
       await Bun.sleep(20);
       release();
       expect([tag, await first]).toEqual([tag, "<div><p>old</p><p>7 old</p></div>"]);
@@ -576,8 +584,8 @@ describe("a purge", () => {
   test("during a fill, heard of through another component: it is not stored either", async () => {
     const visit = open();
     const release = held();
-    const first = visit(<Outer />);
-    await Bun.sleep(20);
+    const before = asked.length, first = visit(<Outer />);
+    await asks(2, before);
     data = "new";
     purge({ tag: "row:7" });
     await visit(<Other />);
@@ -588,8 +596,8 @@ describe("a purge", () => {
   test("during a fill that is not of it: the newer of the two is what stays", async () => {
     const visit = open();
     const release = held();
-    const first = visit(<One />);
-    await Bun.sleep(20);
+    const before = asked.length, first = visit(<One />);
+    await asks(1, before);
     gate = null;
     data = "new";
     purge({ tag: "another" });
