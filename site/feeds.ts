@@ -10,7 +10,7 @@ export const feeds = defineFeeds({
       path: "/releases.xml",
       format: "atom",
       title: "borgo releases",
-      description: "Every release of borgo, the self-hosted React framework",
+      description: "Every release of borgo, a React framework with a Go server inside",
       link: "/changelog",
       author: { name: AUTHOR, url: AUTHOR_SITE },
       items: () =>

@@ -2,7 +2,7 @@
 // exist: the page, and the section when one is named. The docs' own links are
 // checked by the build (content.ts), and `borgo check` follows every link of
 // the built site to its page, but neither looks at the #section of a link
-// written by hand in pages/, components/, islands/ and lib/. Those are written
+// written by hand in pages/, components/ and lib/. Those are written
 // with doc("page", "section") of lib/site.ts, and read here against what the
 // build rendered: run after `bun run build`.
 import { expect, test } from "bun:test";
@@ -25,7 +25,7 @@ test("every hand-written link into the docs lands on a page, and on a section th
   const built = JSON.parse(readFileSync(join(root, ".borgo", "content.json"), "utf8")) as Built;
   const ids = new Map(built.collections.docs.entries.map((d) => [d.slug, new Set([...d.html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]))]));
   expect(ids.size).toBeGreaterThan(20);
-  const files = ["pages", "components", "islands", "lib"].flatMap((d) => sources(join(root, d)));
+  const files = ["pages", "components", "lib"].flatMap((d) => sources(join(root, d)));
   const wrong: string[] = [];
   let seen = 0;
   for (const file of files) {

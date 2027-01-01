@@ -8,6 +8,8 @@ declare module "borgo-framework" {
     "/changelog": true;
     "/docs": true;
     "/docs/[slug]": true;
+    "/intarsio": true;
+    "/new-in-2": true;
     "/privacy": true;
     "/showcase": true;
   }

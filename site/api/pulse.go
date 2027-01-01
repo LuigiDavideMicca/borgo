@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // The strip under the hero is not a picture of a framework: it is this

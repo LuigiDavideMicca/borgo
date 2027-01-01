@@ -1,13 +1,26 @@
 import { defineFont } from "borgo-framework";
 
-// Newsreader 5.3.1 from Fontsource (@fontsource-variable/newsreader), OFL-1.1: fonts/newsreader/LICENSE.txt
-export const serif = defineFont({
-  family: "Newsreader",
-  src: [
-    { path: "fonts/newsreader/newsreader-latin-wght-normal.woff2", weight: "200 800", unicodeRange: "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD", preload: true },
-    { path: "fonts/newsreader/newsreader-latin-wght-italic.woff2", weight: "200 800", style: "italic", unicodeRange: "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD" },
-    { path: "fonts/newsreader/newsreader-latin-ext-wght-normal.woff2", weight: "200 800", unicodeRange: "U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF" },
-    { path: "fonts/newsreader/newsreader-latin-ext-wght-italic.woff2", weight: "200 800", style: "italic", unicodeRange: "U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF" },
+// Funnel Display and Funnel Sans, 6.0.1, from Fontsource (@fontsource-variable/funnel-display,
+// @fontsource-variable/funnel-sans), OFL-1.1: LICENSE.txt beside the files of each.
+const LATIN = "U+0020-007E,U+00A0-00AC,U+00AE-00B4,U+00B6-00FF,U+0131,U+0152-0153,U+02C6,U+02DA,U+02DC,U+2013-2014,U+2018-201A,U+201C-201E,U+2022,U+2026,U+2039-203A,U+2044,U+20AC,U+2122,U+2212";
+
+// titles, and whatever is short: the one file asked for before the stylesheet is read
+export const display = defineFont({
+  family: "Funnel Display",
+  variable: "--font-display",
+  src: [{ path: "fonts/funnel-display/funnel-display-latin-wght-normal.woff2", weight: "300 800", unicodeRange: LATIN, preload: true }],
+  // a social card cannot read a variable font at a weight of its choosing
+  card: [
+    { path: "fonts/funnel-display/funnel-display-latin-400-normal.woff2", weight: 400 },
+    { path: "fonts/funnel-display/funnel-display-latin-600-normal.woff2", weight: 600 },
   ],
-  fallback: ["serif"],
+  fallback: ["system-ui", "sans-serif"],
+});
+
+// what is read for longer than a line
+export const sans = defineFont({
+  family: "Funnel Sans",
+  variable: "--font-sans",
+  src: [{ path: "fonts/funnel-sans/funnel-sans-latin-wght-normal.woff2", weight: "300 800", unicodeRange: LATIN }],
+  fallback: ["system-ui", "sans-serif"],
 });

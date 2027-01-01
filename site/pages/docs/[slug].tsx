@@ -1,8 +1,9 @@
 import type { Head, HeadContext, LoaderContext } from "borgo-framework";
-import { content, defineCard, href, Island, notFound } from "borgo-framework";
-import { serif } from "@/fonts";
+import { content, defineCard, href, notFound } from "borgo-framework";
+import { DocsSearch } from "@/components/DocsSearch";
+import { display } from "@/fonts";
 import { Card, clip } from "@/lib/card";
-import { docGroups } from "@/lib/docs";
+import { docSections } from "@/lib/docs";
 import { AUTHOR, AUTHOR_SITE, REPO, doc as docHref, seo } from "@/lib/site";
 
 export const hydrate = false;
@@ -14,7 +15,8 @@ export async function loader({ params }: LoaderContext<"/docs/[slug]">) {
   // a page that is not in the docs is a page that is not there: the 404
   // page, with a 404, which links to the index
   if (!entry) return notFound();
-  const groups = docGroups();
+  const sections = docSections();
+  const groups = sections.flatMap((s) => s.groups);
   const pages = groups.flatMap((g) => g.pages);
   const at = pages.findIndex((p) => p.slug === entry.slug);
   const link = (i: number) => (pages[i] ? { slug: pages[i].slug, title: pages[i].title } : null);
@@ -24,13 +26,15 @@ export async function loader({ params }: LoaderContext<"/docs/[slug]">) {
       title: entry.title,
       description: entry.excerpt,
       group: groups.find((g) => g.pages.some((p) => p.slug === entry.slug))!.name,
+      section: sections.find((s) => s.groups.some((g) => g.pages.some((p) => p.slug === entry.slug)))!.name,
       minutes: entry.minutes,
-      html: entry.html,
+      // a short word of code is not broken over two lines, a long one may be
+      html: entry.html.replace(/(?<!<pre[^>]*>)<code>([^<]{1,24})<\/code>/g, '<code class="w">$1</code>'),
       toc: entry.toc,
     },
     prev: link(at - 1),
     next: link(at + 1),
-    groups: groups.map((g) => ({ name: g.name, pages: g.pages.map((p) => ({ slug: p.slug, title: p.title })) })),
+    sections: sections.map((s) => ({ name: s.name, groups: s.groups.map((g) => ({ name: g.name, pages: g.pages.map((p) => ({ slug: p.slug, title: p.title })) })) })),
     search: content.searchIndex("docs"),
   };
 }
@@ -77,92 +81,105 @@ export const head = ({ doc }: Props, ctx: HeadContext): Head => {
 export const card = defineCard<Props>({
   render: ({ doc }) => <Card eyebrow={`borgo docs · ${doc.group}`} title={doc.title} sub={clip(doc.description)} />,
   alt: ({ doc }) => `borgo docs: ${doc.title}`,
-  fonts: [serif],
+  fonts: [display],
   revalidate: 86400,
 });
 
-export default function Doc({ doc, prev, next, groups, search }: Props) {
+export default function Doc({ doc, prev, next, sections, search }: Props) {
+  const list = (pages: Array<{ slug: string; title: string }>) => (
+    <ul>
+      {pages.map((p) => (
+        <li key={p.slug}>
+          <a href={docHref(p.slug)} aria-current={p.slug === doc.slug ? "page" : undefined}>
+            {p.title}
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <div className="doc">
-      <aside className="doc-side" aria-label="The docs">
-        {/* on a phone the list of pages is folded away, and unfolds without a script */}
-        <input type="checkbox" id="doc-menu" className="doc-menu-box" />
-        <label htmlFor="doc-menu" className="doc-menu-label">
-          <span>All pages</span>
-          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
-            <path d="M2 4.5 6 8.5 10 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </label>
-        <div className="doc-menu">
-          <Island name="Search" props={{ index: search }} />
-          {groups.map((g) => (
-            <nav key={g.name} aria-label={g.name}>
-              <p className="side-h">{g.name}</p>
-              <ul>
-                {g.pages.map((p) => (
-                  <li key={p.slug}>
-                    <a href={docHref(p.slug)} aria-current={p.slug === doc.slug ? "page" : undefined}>
-                      {p.title}
-                    </a>
-                  </li>
+      {/* always at hand: over the list of pages on a wide window, under the
+          header on a phone, where the two lists are popovers */}
+      <div className="doc-bar">
+        <DocsSearch index={search} />
+        <button type="button" className="doc-open pages" popoverTarget="doc-pages">
+          Pages
+        </button>
+        {doc.toc.length > 0 && (
+          <button type="button" className="doc-open here" popoverTarget="doc-toc">
+            On this page
+          </button>
+        )}
+      </div>
+
+      <nav className="doc-side" id="doc-pages" popover="auto" aria-label="The docs">
+        {sections.map((s) => (
+          <section key={s.name}>
+            <h2 className="side-h">{s.name}</h2>
+            {s.groups.length === 1
+              ? list(s.groups[0]!.pages)
+              : s.groups.map((g) => (
+                  <details key={g.name} open={g.name === doc.group}>
+                    <summary>{g.name}</summary>
+                    {list(g.pages)}
+                  </details>
                 ))}
-              </ul>
-            </nav>
-          ))}
-        </div>
-      </aside>
+          </section>
+        ))}
+      </nav>
 
       <main className="doc-main">
         <nav className="crumbs" aria-label="Breadcrumb">
           <a href={href("/docs")}>Docs</a>
           <span aria-hidden="true">/</span>
-          <span>{doc.group}</span>
+          <span>{doc.section}</span>
+          {doc.group !== doc.section && (
+            <>
+              <span aria-hidden="true">/</span>
+              <span>{doc.group}</span>
+            </>
+          )}
         </nav>
         <article className="prose">
           <h1>{doc.title}</h1>
           <p className="doc-meta">
-            {doc.minutes} min read ·{" "}
+            <span>{doc.minutes} min read</span>
             <a href={`${REPO}/edit/main/docs/${doc.slug}.md`} rel="noopener">
               Edit this page on GitHub
-            </a>{" "}
-            · <a href={`${docHref(doc.slug)}.md`}>Markdown</a>
+            </a>
+            <a href={`${docHref(doc.slug)}.md`}>As Markdown</a>
           </p>
           <div dangerouslySetInnerHTML={{ __html: doc.html }} />
         </article>
         <nav className="doc-next" aria-label="Previous and next page">
-          {prev ? (
+          {prev && (
             <a href={docHref(prev.slug)} rel="prev">
-              <small>← Previous</small>
+              <small>Previous</small>
               <span>{prev.title}</span>
             </a>
-          ) : (
-            <span />
           )}
-          {next ? (
+          {next && (
             <a href={docHref(next.slug)} rel="next" className="right">
-              <small>Next →</small>
+              <small>Next</small>
               <span>{next.title}</span>
             </a>
-          ) : (
-            <span />
           )}
         </nav>
       </main>
 
-      <aside className="toc" aria-label="On this page">
-        {doc.toc.length > 0 && (
-          <>
-            <p className="side-h">On this page</p>
-            <ul>
-              {doc.toc.map((t) => (
-                <li key={t.id} data-depth={t.depth}>
-                  <a href={`#${t.id}`}>{t.text}</a>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </aside>
+      {doc.toc.length > 0 && (
+        <nav className="toc" id="doc-toc" popover="auto" aria-label="On this page">
+          <h2 className="side-h">On this page</h2>
+          <ul>
+            {doc.toc.map((t) => (
+              <li key={t.id} data-depth={t.depth}>
+                <a href={`#${t.id}`}>{t.text}</a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
     </div>
   );
 }

@@ -1,9 +1,12 @@
 import type { HeadContext } from "borgo-framework";
-import { content, href, Island } from "borgo-framework";
-import { docGroups } from "@/lib/docs";
+import { content, href} from "borgo-framework";
+import { DocsSearch } from "@/components/DocsSearch";
+import { BuildingOf, Grain, type Building } from "@/components/Scene";
+import { clip } from "@/lib/card";
+import { docSections } from "@/lib/docs";
 import { doc, seo } from "@/lib/site";
 
-const WORDS = "Every page of borgo's documentation: getting started, pages and routing, the typed bridge, realtime, auth, security, deploying, and the reference.";
+const WORDS = "Every page of borgo's documentation: what to read first, one page for each thing an app needs, and the reference.";
 
 export const head = (_: unknown, ctx: HeadContext) => seo(ctx, href("/docs"), "Docs", WORDS);
 export const hydrate = false;
@@ -11,46 +14,93 @@ export const hydrate = false;
 export const revalidate = 3600;
 
 export async function loader() {
-  return { groups: docGroups(), search: content.searchIndex("docs") };
+  return { sections: docSections(), search: content.searchIndex("docs") };
 }
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
 
-export default function Docs({ groups, search }: Props) {
+// the house of each group, the one it has on the home page, and the name the
+// group's section had before 2.0: links to those still land beside it
+const HOUSE: Record<string, { house: Building; was?: string }> = {
+  Pages: { house: "pages", was: "Pages" },
+  Access: { house: "access", was: "Go-API" },
+  "Data and jobs": { house: "data" },
+  "A site to be found": { house: "files", was: "Site-features" },
+  "Going online": { house: "online", was: "Operate" },
+  "Building and testing": { house: "jobs", was: "Develop" },
+  Recipes: { house: "realtime", was: "Recipes" },
+};
+
+export default function Docs({ sections, search }: Props) {
+  const [learn, todo, look] = sections as [Props["sections"][0], Props["sections"][0], Props["sections"][0]];
   return (
     <main className="docs-home">
-      <header className="page-head">
-        <p className="eyebrow">Documentation</p>
-        <h1>
-          Read it <em>in order</em>, or jump to what you need.
-        </h1>
-        <p className="lede">
-          The docs are written to be read: each page says what something is, why it is that way, and what it will cost you. They live beside the code and are
-          checked against it, snippet by snippet.
-        </p>
-        <div className="page-tools">
-          <Island name="Search" props={{ index: search }} />
-          <a className="btn primary" href={doc("getting-started")}>
-            Begin with Getting started
-          </a>
+      <Grain />
+      <header className="docs-head">
+        <h1>Documentation</h1>
+        <div className="docs-find">
+          <DocsSearch index={search} />
+          <nav aria-label="Parts of the documentation">
+            <a href="#g-Start">Learn</a>
+            <a href="#do">Do one thing</a>
+            <a href="#g-Reference">Look up</a>
+          </nav>
         </div>
       </header>
-      {groups.map((g) => (
-        <section key={g.name} className="doc-group" aria-labelledby={`g-${g.name.replaceAll(" ", "-")}`}>
-          <h2 id={`g-${g.name.replaceAll(" ", "-")}`}>{g.name}</h2>
-          <ul className="doc-cards">
-            {g.pages.map((p) => (
-              <li key={p.slug}>
-                <a href={doc(p.slug)}>
-                  <h3>{p.title}</h3>
-                  <p>{p.description}</p>
-                  <span className="mins">{p.minutes} min read</span>
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+
+      <section className="learn" id="g-Start" aria-labelledby="learn-h">
+        <div className="learn-say">
+          <h2 id="learn-h">{learn.name}</h2>
+          <p>{learn.say}</p>
+          <a className="btn primary" href={doc("getting-started")}>
+            Start building
+          </a>
+        </div>
+        <ol>
+          {learn.groups[0]!.pages.map((p) => (
+            <li key={p.slug}>
+              <a href={doc(p.slug)}>{p.title}</a>
+              <p>{p.description}</p>
+              <span className="mins">{p.minutes} min</span>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="todo" id="do" aria-labelledby="do-h">
+        <h2 id="do-h">{todo.name}</h2>
+        <p>{todo.say}</p>
+        <div className="todo-groups">
+          {todo.groups.map((g) => (
+            <div key={g.name} id={HOUSE[g.name]?.was && `g-${HOUSE[g.name]!.was}`} className={g.name === "Recipes" ? "wide" : undefined}>
+              {HOUSE[g.name] && <BuildingOf name={HOUSE[g.name]!.house} />}
+              <h3>{g.name}</h3>
+              <ul>
+                {g.pages.map((p) => (
+                  <li key={p.slug}>
+                    <a href={doc(p.slug)}>{p.title}</a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="look" id="g-Reference" aria-labelledby="look-h">
+        <div id="g-More">
+          <h2 id="look-h">{look.name}</h2>
+          <p>{look.say}</p>
+        </div>
+        <ul>
+          {look.groups[0]!.pages.map((p) => (
+            <li key={p.slug}>
+              <a href={doc(p.slug)}>{p.title}</a>
+              <p>{clip(p.description, 100)}</p>
+            </li>
+          ))}
+        </ul>
+      </section>
     </main>
   );
 }

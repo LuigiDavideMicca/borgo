@@ -8,7 +8,7 @@ import { href } from "borgo-framework";
 export const REPO = "https://github.com/LuigiDavideMicca/borgo";
 export const NPM = "https://www.npmjs.com/package/borgo-framework";
 export const NPM_CREATE = "https://www.npmjs.com/package/create-borgo";
-export const GODOC = "https://pkg.go.dev/github.com/LuigiDavideMicca/borgo";
+export const GODOC = "https://pkg.go.dev/github.com/LuigiDavideMicca/borgo/v2";
 export const RELEASES = `${REPO}/releases`;
 export const ISSUES = `${REPO}/issues`;
 export const SPONSOR = "https://github.com/sponsors/LuigiDavideMicca";
@@ -24,9 +24,9 @@ export const CASE_STUDY = "https://luigimicca.com/en/work/borgo-open-source-fram
 
 export const COMMAND = "bunx create-borgo@latest my-app";
 
-export const TAGLINE = "The self-hosted React framework";
+export const TAGLINE = "a React framework with a Go server inside";
 export const DESCRIPTION =
-  "borgo is a self-hosted React framework: file-based pages rendered on Bun, API routes in Go, and types generated from the Go source. One box, no platform.";
+  "borgo is a React framework with a Go server inside. Its engine, Intarsio, draws the whole page on your own machine and sends code only for the pieces that move.";
 
 // a page of the docs, and a section of it when one is named. The route is
 // checked by tsc; scripts/links.test.ts checks that the page and the section exist

@@ -35,6 +35,3 @@ export function releases(): Release[] {
   if (out.length === 0) throw new Error("CHANGELOG.md: no release headings found");
   return (cut = out);
 }
-
-// the version the site speaks of: the newest release
-export const version = () => releases()[0]!.version;

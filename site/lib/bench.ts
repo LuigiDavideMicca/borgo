@@ -7,12 +7,23 @@
 import type { StandardSchemaV1 } from "borgo-framework";
 import { SCENARIOS } from "../../bench/lib/scenarios";
 
-export type BenchRow = { app: string; label: string; sweeps: number[]; median: number };
+export type BenchRow = { app: string; label: string; /** the version that was measured */ version: string; sweeps: number[]; median: number };
 export type BenchScenario = { id: string; title: string; path: string; unit: "req/s" | "KiB"; rows: BenchRow[] };
 export type Bench = {
   capturedAt: string;
   finishedAt: string;
   machine: string;
+  /** the borgo that was measured */
+  borgo: string;
+  /** what drew its pages: "engine" in bench/apps/borgo/bench.json, "" when the run does not say */
+  engine: string;
+  go: string;
+  bun: string;
+  node: string;
+  connections: number;
+  seconds: number;
+  memoryConnections: number;
+  passes: number;
   note: string;
   driftCount: number;
   comparisons: number;
@@ -23,17 +34,23 @@ export type Bench = {
 // the run the committed report describes: its drift figures are the report's
 // own, and a reduction that disagrees with them fails the build
 const PINNED_RUN = "2026-12-05T17:46:38.205Z";
+// it ran on the code of 1.1 before the version was written in it, as its note says
+const PINNED_BORGO = "1.1";
 
 type RawRun = {
   environment: {
     capturedAt: string;
     host: { osType: string; osRelease: string; cpuModel: string; cpuCount: number; totalMemBytes: number };
+    repo?: { borgoVersion?: string };
+    versions?: Record<string, string>;
     note?: string;
     close?: { finishedAt: string };
   };
+  config?: { connections?: number; durationSeconds?: number; memoryConnections?: number; passes?: number };
   results: Array<{
     app: string;
-    manifest: { framework: string };
+    frameworkVersion?: string;
+    manifest: { framework: string; engine?: string };
     status: string;
     pass?: number;
     scenarios: Array<{
@@ -65,7 +82,7 @@ const round = (value: number, digits: number) => Math.round(value * 10 ** digits
 
 function reduce(raw: RawRun): Bench {
   // every app is measured once per sweep; keep each sweep's figure, in pass order
-  type Cell = { app: string; label: string; pass: number; value: number; noise: number };
+  type Cell = { app: string; label: string; version: string; pass: number; value: number; noise: number };
   const cells = new Map<string, Cell[]>();
   for (const result of raw.results) {
     if (result.status !== "ok") continue;
@@ -75,7 +92,7 @@ function reduce(raw: RawRun): Bench {
       if (value === undefined) continue;
       const noise = s.load ? rsd(s.load.runs.map((r) => r.requestsPerSec)) : NaN;
       const key = `${s.scenario} ${result.app}`;
-      const cell = { app: result.app, label: result.manifest.framework, pass: result.pass ?? 0, value, noise };
+      const cell = { app: result.app, label: result.manifest.framework, version: result.frameworkVersion ?? "", pass: result.pass ?? 0, value, noise };
       cells.set(key, [...(cells.get(key) ?? []), cell]);
     }
   }
@@ -93,7 +110,7 @@ function reduce(raw: RawRun): Bench {
       if (!key.startsWith(`${scenario.id} `)) continue;
       list.sort((a, b) => a.pass - b.pass);
       const sweeps = list.map((c) => round(c.value, 1));
-      rows.push({ app: list[0]!.app, label: list[0]!.label, sweeps, median: round(median(sweeps), 2) });
+      rows.push({ app: list[0]!.app, label: list[0]!.label, version: list[0]!.version, sweeps, median: round(median(sweeps), 2) });
       if (scenario.kind !== "load") continue;
       const values = list.map((c) => c.value);
       const min = Math.min(...values);
@@ -123,6 +140,15 @@ function reduce(raw: RawRun): Bench {
     capturedAt: raw.environment.capturedAt,
     finishedAt: raw.environment.close?.finishedAt ?? "",
     machine: `${host.cpuModel}, ${host.cpuCount} logical cores, ${(host.totalMemBytes / 1024 ** 3).toFixed(1)} GiB, ${host.osType} ${host.osRelease}`,
+    borgo: raw.environment.capturedAt === PINNED_RUN ? PINNED_BORGO : (raw.environment.repo?.borgoVersion ?? "unknown"),
+    engine: raw.results.find((r) => r.app === "borgo")?.manifest.engine ?? "",
+    go: raw.environment.versions?.go?.match(/go(\d[\d.]*)/)?.[1] ?? "",
+    bun: raw.environment.versions?.bun ?? "",
+    node: (raw.environment.versions?.node ?? "").replace(/^v/, ""),
+    connections: raw.config?.connections ?? 0,
+    seconds: raw.config?.durationSeconds ?? 0,
+    memoryConnections: raw.config?.memoryConnections ?? 0,
+    passes: raw.config?.passes ?? 1,
     note: raw.environment.note ?? "",
     driftCount,
     comparisons,
