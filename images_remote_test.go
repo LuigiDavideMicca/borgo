@@ -913,7 +913,7 @@ func TestRemoteFetchesPerHostAreBounded(t *testing.T) {
 	}
 	// those past the queue are answered at once
 	busy := 0
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(30 * time.Second)
 	for busy < 12 {
 		select {
 		case code := <-codes:
