@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as ask, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, firefox, test, webkit, type Browser, type Page } from "@playwright/test";
@@ -26,6 +26,7 @@ const stop = (proc: ChildProcess) => {
   else proc.kill("SIGINT");
 };
 test.afterAll(async () => {
+  for (const relay of relays) relay.close(), relay.closeAllConnections();
   for (const server of servers) stop(server);
   await remove(...dirs);
 });
@@ -73,6 +74,31 @@ async function serve(name: string, env: Record<string, string>, files: Record<st
     await new Promise((r) => setTimeout(r, 300));
   }
   return { base, dir, log: () => log };
+}
+
+// The same app, where what matches takes longer to come. Not by page.route(), which puts the browser's cache out: react's
+// script moves a late part with the sheet in front of it, and the browser asks its cache for the sheet again. Without one
+// the part stands there for a moment without it, which no visitor sees
+const relays: Server[] = [];
+async function slowly(base: string, what: RegExp, ms: number): Promise<string> {
+  const { hostname, port } = new URL(base);
+  const relay = createHttpServer((asked, answer) => {
+    const on = () => {
+      const further = ask({ hostname, port, path: asked.url, method: asked.method, headers: asked.headers }, (from) => {
+        answer.writeHead(from.statusCode!, from.headers);
+        from.pipe(answer);
+      });
+      // (a browser that has left, or an app that is gone)
+      further.on("error", () => answer.destroy());
+      answer.on("close", () => further.destroy());
+      asked.pipe(further);
+    };
+    if (what.test(asked.url!)) setTimeout(on, ms);
+    else on();
+  });
+  relays.push(relay);
+  await new Promise<void>((done) => relay.listen(0, "127.0.0.1", done));
+  return `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
 }
 
 // a refused script or style, a thrown error, a hydration mismatch: each is said here
@@ -352,7 +378,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
     test("a part that comes later brings its stylesheet, and is never shown without", async ({ page }) => {
       const errors = watchErrors(page);
       // the sheet takes its time: the button may not be seen before it
-      await page.route("**/assets/island-Late-*.css", async (route) => (await new Promise((r) => setTimeout(r, 700)), route.continue()));
+      const near = await slowly(served().base, /\/assets\/island-Late-[^/]*\.css$/, 700);
       await page.addInitScript(() => {
         const colors: string[] = ((window as { seen?: string[] }).seen = []);
         const look = () => {
@@ -362,7 +388,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
         };
         requestAnimationFrame(look);
       });
-      await page.goto(`${served().base}/stream`);
+      await page.goto(`${near}/stream`);
       const button = page.locator("main .late");
       await expect(async () => {
         await button.click();
