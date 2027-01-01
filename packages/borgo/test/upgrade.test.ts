@@ -664,6 +664,22 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
     }
   }, 180_000);
 
+  // gofmt sorts a group of imports, and borgo's own path sorts after the packages of a module beside it once it
+  // ends in /v2. A file that was as gofmt writes it is so again; one that was not is the app's, and keeps its bytes
+  test("the imports of a file that was formatted are sorted again, and a file that was not is left as it is", async () => {
+    const go = (...imports: string[]) => `package api\n\nimport (\n\t"net/http"\n\n${imports.map((one) => `\t${one}\n`).join("")})\n\nfunc A(w http.ResponseWriter, r *http.Request) { borgo.WriteJSON(w, 200, ldap.Entry{}) }\n`;
+    const sorted = go(`"${BORGO}"`, `"${BORGO}/ldap"`);
+    const after = go(`"${BORGO}/ldap/v2"`, `"${BORGO}/v2"`).replace("WriteJSON", "JSON");
+    const own = sorted.replace("func A(w http.ResponseWriter, r *http.Request) {", "func A( w http.ResponseWriter, r *http.Request ) {");
+    const other = 'package api\n\nimport (\n\t"os"\n\t"io"\n)\n';
+    const root = app("gofmt", { "package.json": PACKAGE_17, "go.mod": GOMOD_17, "api/a.go": sorted, "api/b.go": crlf(sorted), "api/c.go": own, "api/d.go": other });
+    await upgrade(root, { to: "2.0.0", write: true });
+    expect(read(root, "api/a.go")).toBe(after);
+    expect(read(root, "api/b.go")).toBe(crlf(after));
+    expect(read(root, "api/c.go")).toBe(own.replace(`"${BORGO}"`, `"${BORGO}/v2"`).replace(`"${BORGO}/ldap"`, `"${BORGO}/ldap/v2"`).replace("WriteJSON", "JSON"));
+    expect(read(root, "api/d.go")).toBe(other);
+  }, 120_000);
+
   test("the path of the module: go.mod whole, every import by its bytes, the generated files' too, and twice is once", async () => {
     const root = app("path", {
       "package.json": PACKAGE_17,
