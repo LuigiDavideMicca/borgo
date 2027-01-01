@@ -92,7 +92,8 @@ test("a tab open over a reload goes on by data, or by one document, and never by
     const link = page.locator(`nav a[href="${to}"]`);
     // (a document of the build without navigation by data asks for nothing ahead)
     const byData = await page.evaluate(() => !!(self as any).__BORGO_NAV__) && (await page.waitForFunction(() => (self as any).__bt?.on, undefined, { timeout: 10_000 }).then(() => true, () => false));
-    if (byData) await (page === slow ? slowAhead : ahead)(link);
+    // (nor does a page for itself)
+    if (byData && new URL(page.url()).pathname !== to) await (page === slow ? slowAhead : ahead)(link);
     await link.click();
     await expect(page.locator("h1")).toHaveText(heading);
     const name = heading.split(" ")[0]!;

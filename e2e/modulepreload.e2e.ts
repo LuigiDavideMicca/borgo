@@ -34,7 +34,7 @@ test("the page's chunks are fetched beside the entry, not after it", async ({ br
     expect(`${url} ${res.status()} ${res.headers()["cache-control"]}`).toBe(`${url} 200 public, max-age=31536000, immutable`);
   }
 
-  const entry = /<script type="module"[^>]* src="(\/assets\/[^"]+\.js)"/.exec(html)![1]!;
+  const entry = /<script(?=[^>]* type="module")[^>]* src="(\/assets\/[^"]+\.js)"/.exec(html)![1]!;
   for (const strip of [false, true]) {
     const context = await browser.newContext();
     const page = await context.newPage();
