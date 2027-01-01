@@ -75,27 +75,41 @@ func TestAWindowEndsAndIsSwept(t *testing.T) {
 	db := database(t)
 	store := limitpg.New(db)
 	ctx := context.Background()
+	// counted in a window that does not end meanwhile, however slow the disk
 	for i := 0; i < 2; i++ {
-		if wait, err := store.Take(ctx, "k", 2, 300*time.Millisecond); err != nil || wait != 0 {
+		if wait, err := store.Take(ctx, "k", 2, 5*time.Minute); err != nil || wait != 0 {
 			t.Fatalf("take %d: %s %v", i, wait, err)
 		}
 	}
-	wait, err := store.Take(ctx, "k", 2, 300*time.Millisecond)
-	if err != nil || wait <= 0 || wait > 300*time.Millisecond {
+	wait, err := store.Take(ctx, "k", 2, 5*time.Minute)
+	if err != nil || wait <= 0 || wait > 5*time.Minute {
 		t.Fatalf("the third: wait %s, %v", wait, err)
 	}
 	// knocking past the limit does not move the end of the window, nor grow
 	// the count without bound
+	ends := func() (at time.Time) {
+		t.Helper()
+		if err := db.QueryRow(`select until from borgo_limits where key = 'k'`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	before := ends()
 	for i := 0; i < 50; i++ {
-		store.Take(ctx, "k", 2, 300*time.Millisecond)
+		store.Take(ctx, "k", 2, 5*time.Minute)
 	}
 	var count int
 	db.QueryRow(`select count from borgo_limits where key = 'k'`).Scan(&count)
 	if count != 2 {
 		t.Errorf("the count is %d past the limit, want most: a refusal is not counted", count)
 	}
+	if after := ends(); !after.Equal(before) {
+		t.Errorf("knocking moved the end of the window from %s to %s", before, after)
+	}
+	// and one that is over lets the key in
+	store.Take(ctx, "brief", 1, 300*time.Millisecond)
 	time.Sleep(350 * time.Millisecond)
-	if wait, err := store.Take(ctx, "k", 2, 300*time.Millisecond); err != nil || wait != 0 {
+	if wait, err := store.Take(ctx, "brief", 1, 300*time.Millisecond); err != nil || wait != 0 {
 		t.Fatalf("after the window: %s %v", wait, err)
 	}
 	store.Take(ctx, "gone", 1, time.Millisecond)

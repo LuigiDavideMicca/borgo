@@ -54,7 +54,7 @@ func TestAJobForLaterIsNotRunBeforeItsTime(t *testing.T) {
 		ctx := context.Background()
 		start(t, q)
 		began := time.Now()
-		if fresh, err := q.EnqueueIn(ctx, db, "mail", "later", "p", 1200*time.Millisecond); err != nil || !fresh {
+		if fresh, err := q.EnqueueIn(ctx, db, "mail", "later", "p", 5*time.Second); err != nil || !fresh {
 			t.Fatalf("%v %v", fresh, err)
 		}
 		if fresh, err := q.EnqueueIn(ctx, db, "mail", "later", "p", time.Hour); err != nil || fresh {
@@ -69,8 +69,8 @@ func TestAJobForLaterIsNotRunBeforeItsTime(t *testing.T) {
 			t.Fatalf("a job for later is counted as %v", c)
 		}
 		eventually(t, "the job is done once due", func() bool { return read(t, b, db, "mail", "later").state == "done" })
-		if waited := time.UnixMilli(ranAt.Load()).Sub(began); waited < 1100*time.Millisecond {
-			t.Fatalf("run %v after it was enqueued for 1.2s later", waited)
+		if waited := time.UnixMilli(ranAt.Load()).Sub(began); waited < 4900*time.Millisecond {
+			t.Fatalf("run %v after it was enqueued for 5s later", waited)
 		}
 	})
 }

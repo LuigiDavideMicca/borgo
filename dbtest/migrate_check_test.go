@@ -60,6 +60,11 @@ func TestCheckTriesThePendingFilesOnACopyAndLeavesTheDatabaseAlone(t *testing.T)
 	if _, err := up(t, b, db, fsys); err != nil {
 		t.Fatal(err)
 	}
+	// a temporary folder of its own: another run's trial is not counted
+	temp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, temp)
+	}
 	before := scratchDirs(t)
 	fsys["0002_drop.sql"] = fileOf(`drop table a;`)
 	fsys["0003_broken.sql"] = fileOf(`alter table nowhere add column x text;`)

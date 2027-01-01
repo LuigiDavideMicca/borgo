@@ -348,18 +348,22 @@ func TestATimeIsNotLostToADatabaseAwayForAMoment(t *testing.T) {
 				}
 				now := time.Now()
 				slot := now.Truncate(4 * time.Second).Add(4 * time.Second)
-				if slot.Sub(now) < time.Second {
+				if slot.Sub(now) < 2*time.Second {
 					slot = slot.Add(4 * time.Second)
 				}
-				time.Sleep(time.Until(slot) - 500*time.Millisecond)
+				time.Sleep(time.Until(slot) - 1500*time.Millisecond)
 				away.Store(true)
-				time.Sleep(time.Second)
+				// away until the time has come and somebody asked for it
+				time.Sleep(time.Until(slot) + 300*time.Millisecond)
+				eventually(t, "a statement fails: without one the test shows nothing", func() bool { return failed.Load() > 0 })
 				away.Store(false)
-				if failed.Load() == 0 {
-					t.Fatal("no statement failed: the test shows nothing")
-				}
 				// and the next one, with everything as it should be
 				time.Sleep(time.Until(slot) + 5*time.Second)
+				eventually(t, "both times run", func() bool {
+					mu.Lock()
+					defer mu.Unlock()
+					return seen[slot.Unix()] > 0 && seen[slot.Unix()+4] > 0
+				})
 				mu.Lock()
 				defer mu.Unlock()
 				for _, at := range []time.Time{slot, slot.Add(4 * time.Second)} {
@@ -391,7 +395,11 @@ func TestATimeTakenByAWrongClockDoesNotHoldTheJob(t *testing.T) {
 				return nil
 			}}
 			one, two := scheduler(t, job), scheduler(t, job)
-			time.Sleep(3500 * time.Millisecond)
+			if runs {
+				eventually(t, "two times run", func() bool { mu.Lock(); defer mu.Unlock(); return len(seen) >= 2 })
+			} else {
+				time.Sleep(3500 * time.Millisecond)
+			}
 			one.Stop(context.Background())
 			two.Stop(context.Background())
 			if (len(seen) >= 2) != runs {

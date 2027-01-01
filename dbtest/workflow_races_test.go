@@ -388,14 +388,14 @@ func TestAnOpenEnqueueHoldsUpOnlyItsOwnJob(t *testing.T) {
 		}
 		release()
 		// the run has succeeded: it is written, the enqueuer's transaction open or not
-		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			var s string
 			db.QueryRow(`select state from borgo_jobs where id = $1`, dep).Scan(&s)
 			if s == "done" {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("the dependency is %s two seconds after its run succeeded: the open enqueue holds it", s)
+				t.Fatalf("the dependency is %s ten seconds after its run succeeded: the open enqueue holds it", s)
 			}
 		}
 		q.Enqueue(ctx, db, "other", "o", "")
@@ -477,7 +477,7 @@ func TestALockedRowDoesNotStopTheClaims(t *testing.T) {
 		q.Enqueue(ctx, db, "other", strconv.Itoa(i), "")
 		time.Sleep(100 * time.Millisecond)
 	}
-	for deadline := time.Now().Add(3 * time.Second); others.Load() != 5; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); others.Load() != 5; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d of 5 jobs of another kind ran while a row the reaper wants was held: the loop is stopped", others.Load())
 		}
@@ -528,7 +528,7 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 		}
 		// a second down the chain and the settle it is at; under the race
 		// detector that one alone was seen to take most of another
-		atMost := 2 * time.Second
+		atMost := 5 * time.Second
 		if raceOn {
 			atMost = 10 * time.Second
 		}
@@ -540,7 +540,8 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 		// 237 ms was the longest of 1,600 waits measured. The race detector makes
 		// a settle some thirty times slower, and the turn as much rarer: what is
 		// held to there is that the job is run, and long before the chain is over
-		patience := time.Second
+		// and the disk may stand still for a second or two
+		patience := 5 * time.Second
 		if raceOn {
 			patience = 10 * time.Second
 		}

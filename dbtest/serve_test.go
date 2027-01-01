@@ -26,7 +26,7 @@ func TestBorgosShutdownStopsTheQueue(t *testing.T) {
 	t.Setenv("BORGO_HOST", "127.0.0.1")
 	t.Setenv("BORGO_RENDER_URL", "")
 	t.Setenv("API_PORT", freePort(t))
-	t.Setenv("BORGO_SHUTDOWN_DELAY", "400ms")
+	t.Setenv("BORGO_SHUTDOWN_DELAY", "3s")
 	t.Setenv("BORGO_SHUTDOWN_TIMEOUT", "1s")
 
 	q := quick(db, b)

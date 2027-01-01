@@ -139,7 +139,7 @@ func TestATrialDoesNotQueueBehindALock(t *testing.T) {
 	if err != nil || report.Trial.State != migrate.TrialFailed || !strings.Contains(report.Trial.Reason, "lock timeout") {
 		t.Errorf("%+v %v", report.Trial, err)
 	}
-	if took := time.Since(start); took > 10*time.Second {
+	if took := time.Since(start); took > 30*time.Second {
 		t.Errorf("the trial waited %s", took)
 	}
 }

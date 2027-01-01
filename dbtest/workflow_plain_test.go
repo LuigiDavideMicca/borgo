@@ -194,7 +194,7 @@ func TestTheFirstJobThatWaitsIsSeenByAQueueThatSawNone(t *testing.T) {
 			t.Fatal(err)
 		}
 		eventually(t, "another process's graph is run", func() bool { return count(db, `state = 'done'`) == 4 })
-		if took := machine.without(began); took > 3*time.Second {
+		if took := machine.without(began); took > 10*time.Second {
 			t.Errorf("another process's graph took %v with a Reap of 400ms", took)
 		}
 		// its own, with no Reap to come

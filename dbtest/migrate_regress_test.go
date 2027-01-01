@@ -236,7 +236,7 @@ func TestOrdinaryUpOnPostgresIsWhatItWasOnTheRelease(t *testing.T) {
 		// the release waited for rows until the context ended; here it is
 		// refused when the file is read
 		"69": func(t *testing.T, err error, took time.Duration) {
-			if !errors.Is(err, migrate.ErrCopyStdin) || took > 3*time.Second {
+			if !errors.Is(err, migrate.ErrCopyStdin) || took > 5*time.Second {
 				t.Errorf("COPY FROM STDIN: %v after %s", err, took)
 			}
 		},

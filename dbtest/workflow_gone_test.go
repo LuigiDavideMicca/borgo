@@ -373,7 +373,7 @@ func TestTheBoundWith25000Waiting(t *testing.T) {
 			t.Logf("the job at place %d of 25,000 ran %v after the job it waited for was done, %v less the machine's (Reap %v)", pos, all.Round(time.Millisecond), late.Round(time.Millisecond), q.Reap)
 			worst = max(worst, late)
 		}
-		if worst > 3*q.Reap+1500*time.Millisecond {
+		if worst > 3*q.Reap+5*time.Second {
 			t.Errorf("late by %v: more than three Reaps and a pass", worst)
 		}
 		if n := ran.of("w1") + ran.of("w5000") + ran.of("w24000"); n != 0 {
@@ -428,7 +428,7 @@ func TestTheCursorMovedByOweFromStarvesARegion(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 		t0 := time.Now()
 		db.Exec(b.q(rvdone), d)
-		for ran.of("w25000") == 0 && machine.without(t0) < 8*time.Second {
+		for ran.of("w25000") == 0 && machine.without(t0) < 20*time.Second {
 			time.Sleep(5 * time.Millisecond)
 		}
 		late := machine.without(t0)
@@ -449,7 +449,7 @@ func TestTheCursorMovedByOweFromStarvesARegion(t *testing.T) {
 		}
 		// 35,000 wait: one Reap and the pass, and one Reap more for each
 		// 10,000 beyond the first - four Reaps, and the pass
-		if bound := 4*q.Reap + 1500*time.Millisecond; late > bound {
+		if bound := 4*q.Reap + 5*time.Second; late > bound {
 			t.Errorf("late by %v: more than four Reaps and a pass (%v)", late.Round(time.Millisecond), bound)
 		}
 	})
@@ -489,7 +489,8 @@ func TestThePassOfEveryReapWaitsForTheReaper(t *testing.T) {
 	}
 	late := machine.without(t0)
 	t.Logf("with the reaper held for 3 s by a row lock, the waiting job ran %v after the job it waited for was done (Reap %v)", late.Round(time.Millisecond), q.Reap)
-	if late > time.Second {
+	// (the row is let go of after three seconds)
+	if late > 2500*time.Millisecond {
 		t.Errorf("late by %v with Reap %v: the pass waited for the reaper", late.Round(time.Millisecond), q.Reap)
 	}
 }

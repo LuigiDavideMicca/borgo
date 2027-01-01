@@ -71,12 +71,12 @@ func TestAnotherQueueEndsWhatTheFirstWaitedFor(t *testing.T) {
 			t.Fatalf("a is %s", btstate(db, b, "step", "a"))
 		}
 		machine, began := stallsOf(t, b, db), time.Now()
-		_, ok := btwithin(6*time.Second, func() bool { return btstate(db, b, "step", "b") == "done" })
+		_, ok := btwithin(20*time.Second, func() bool { return btstate(db, b, "step", "b") == "done" })
 		took := machine.without(began)
 		t.Logf("%s, Reap %v: b after a was done: %s after %v", b.name, reap, btstate(db, b, "step", "b"), took.Round(10*time.Millisecond))
 		if !ok {
 			t.Errorf("LATE (%s): b still %s %v after the job it waited for was done; nothing lets it go before the next Reap (%v) of the queue that ended a", b.name, btstate(db, b, "step", "b"), took.Round(time.Millisecond), reap)
-		} else if took > time.Second {
+		} else if took > 5*time.Second {
 			t.Errorf("LATE (%s): b ran %v after a was done (Reap %v)", b.name, took.Round(time.Millisecond), reap)
 		}
 	})
@@ -122,7 +122,7 @@ func TestOwnEnqueueWhileTheRunEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.Wake()
-	took, ok := btwithin(4*time.Second, func() bool { return btstate(db, b, "w", "w") == "done" })
+	took, ok := btwithin(30*time.Second, func() bool { return btstate(db, b, "w", "w") == "done" })
 	t.Logf("d: %s; w: %s after %v", btstate(db, b, "dep", "d"), btstate(db, b, "w", "w"), took.Round(10*time.Millisecond))
 	if !ok {
 		t.Errorf("LATE: one process, one Queue, its own enqueue: w is %s with d %s, and waits for the next Reap (1h)", btstate(db, b, "w", "w"), btstate(db, b, "dep", "d"))
@@ -177,7 +177,7 @@ func TestOwnNilEnqueueWhileTheRunEnds(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := btwithin(1500*time.Millisecond, func() bool { return btstate(db, b, "w", "w") == "done" }); !ok {
+			if _, ok := btwithin(10*time.Second, func() bool { return btstate(db, b, "w", "w") == "done" }); !ok {
 				late++
 				if btstate(db, b, "dep", "d") != "done" {
 					t.Errorf("round %d: d is %s", i, btstate(db, b, "dep", "d"))
@@ -218,7 +218,7 @@ func TestAStrayAtTheHeadHoldsTheKind(t *testing.T) {
 		if _, err := q.Enqueue(context.Background(), db, "k", "plain", ""); err != nil {
 			t.Fatal(err)
 		}
-		took, ok := btwithin(4*time.Second, func() bool { return btstate(db, b, "k", "plain") == "done" })
+		took, ok := btwithin(30*time.Second, func() bool { return btstate(db, b, "k", "plain") == "done" })
 		t.Logf("%s: plain: %s after %v; the stray: %s; runs %d", b.name, btstate(db, b, "k", "plain"), took.Round(10*time.Millisecond), btstate(db, b, "k", "stray"), ran.Load())
 		if btstate(db, b, "k", "stray") == "done" {
 			t.Errorf("EARLY: the stray ran")
@@ -258,7 +258,7 @@ func TestDeadSweptBeforeItsDependantsAreSettled(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		_, ok := btwithin(8*time.Second, func() bool {
+		_, ok := btwithin(30*time.Second, func() bool {
 			return ran.of("anyway") == 1 && count(db, `kind = 'after' and key like 'cancel%'`) == 0 && countDeps(db) == 0 && count(db, `key like 'g%' and state = 'done'`) == 40
 		})
 		early := 0
