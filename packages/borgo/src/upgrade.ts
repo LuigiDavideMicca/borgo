@@ -683,6 +683,10 @@ export async function upgradeCommand(argv: readonly string[], root = process.cwd
     console.log(`  ${report.wrote ? "run now" : "after --write, run"}:\n`);
     for (const command of report.commands) console.log(`    ${command}`);
     console.log("");
+    if (report.commands.includes("go mod tidy")) {
+      console.log("  go vet and go test come after the build: until then api/borgo.gen.go is the one 1.x wrote, and Go stops on a name");
+      console.log(`  that 2.0 no longer has (${c.bold("undefined: borgo.…")}). ${c.bold("go tool borgogen")} writes it too, without the rest of the build\n`);
+    }
   }
   return args.check && !report.ok ? 1 : 0;
 }

@@ -664,6 +664,22 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
     }
   }, 180_000);
 
+  // api/borgo.gen.go is 1.x's until a build writes it again, and names what 2.0 has no more: go vet and go test
+  // are red in between, over a file nobody wrote
+  test("the closing words say that the build comes before go vet and go test, where there is Go to build", async () => {
+    const run = (root: string) => {
+      const ran = Bun.spawnSync([process.execPath, cli, "upgrade", "--to", "2.0.0", "--write"], { cwd: root, stdout: "pipe", stderr: "pipe", windowsHide: true, env: { ...process.env, NO_COLOR: "1" } });
+      const out = ran.stdout.toString();
+      return out.slice(out.indexOf("run now:"));
+    };
+    const said = run(app("closing", { "package.json": PACKAGE_17, "go.mod": GOMOD_17, "api/a.go": `package api\n\nimport "${BORGO}"\n\nvar _ = borgo.Serve\n` }));
+    expect(said).toMatch(/bun run build\n\n  go vet and go test come after the build: until then api\/borgo\.gen\.go is the one 1\.x wrote/);
+    expect(said).toContain("go tool borgogen");
+    const none = run(app("closing-none", { "package.json": PACKAGE_17.replace(/"[^"]*go tool[^"]*"/, '"tsc"') }));
+    expect(none).toContain("bun run build");
+    expect(none).not.toContain("go vet");
+  }, 120_000);
+
   // gofmt sorts a group of imports, and borgo's own path sorts after the packages of a module beside it once it
   // ends in /v2. A file that was as gofmt writes it is so again; one that was not is the app's, and keeps its bytes
   test("the imports of a file that was formatted are sorted again, and a file that was not is left as it is", async () => {
