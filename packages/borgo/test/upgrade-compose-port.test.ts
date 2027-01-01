@@ -174,6 +174,35 @@ describe("2.0/compose-port", () => {
   });
 });
 
+describe("2.0/compose-port: what stands beside the app", () => {
+  const named = async (files: Record<string, string>) => {
+    const root = app(files);
+    try {
+      return ((await upgrade(root, { to: "2.0.0" })).steps.find((s) => s.id === "2.0/compose-port")?.findings ?? []).map((f) => `${f.file}:${f.line}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  // a proxy is there to be reached, and a relay has to have the host's network: neither is the app
+  const proxy = (image: string, more: string[] = []) => ["  front:", "    # the proxy", `    image: ${image}`, ...more, "    ports:", '      - "80:80"', '      - "443:443/udp"'];
+  const relay = ["  relay:", "    network_mode: host", '    profiles: ["calls"]', '    image: "coturn/coturn:4.19.2@sha256:ccdb"'];
+
+  test("a proxy's own ports and a relay on the host's network are told nothing, in a file whose app is", async () => {
+    const before = ONE.trimEnd().split("\n");
+    expect(await named({ "docker-compose.yml": [...before, ...proxy("caddy:2@sha256:ba54"), ...relay, "volumes:", "  data:", ""].join("\r\n") })).toEqual(["docker-compose.yml:5"]);
+    expect(await named({ "compose.yaml": ["services:", ...proxy("docker.io/library/nginx:1.29-alpine"), ...relay, "  app:", "    build: .", "    network_mode: host", ""].join("\n") })).toEqual(["compose.yaml:14"]);
+    for (const image of ["traefik", "jc21/nginx-proxy-manager:2", "localhost:5000/library/haproxy:3"]) expect(await named({ "compose.yml": ["services:", ...proxy(image)].join("\n") })).toEqual([]);
+  });
+
+  test("an image that only looks like one, a variable, and a build are the app's until somebody says otherwise", async () => {
+    const both = ["compose.yml:6", "compose.yml:7"];
+    for (const image of ["ghcr.io/shop/caddy-shop:1", "shop/nginx", "${IMAGE:-caddy:2}", "*proxy", "postgres:18", "ghcr.io/shop/app"]) expect(await named({ "compose.yml": ["services:", ...proxy(image)].join("\n") })).toEqual(both);
+    expect(await named({ "compose.yml": ["services:", ...proxy("caddy:2", ["    build: ."])].join("\n") })).toEqual(["compose.yml:7", "compose.yml:8"]);
+    // and an image named in another place than the service's own
+    expect(await named({ "compose.yml": ["services:", "  app:", "    build: .", "    labels:", "      image: caddy", "    ports:", '      - "3000:3000"'].join("\n") })).toEqual(["compose.yml:7"]);
+  });
+});
+
 describe("2.0/compose-port: what YAML reads and this command did not", () => {
   const body = (sep: string) => ["services:", "  app:", "    ports:", '      - "3000:3000"', ""].join(sep);
   test.each([
