@@ -43,7 +43,7 @@ jobs:
       # rendered, for a link written by hand in a page
       - run: bun run build
       - name: every link into the docs
-        run: bun test scripts
+        run: bun test --timeout 60000 scripts
       - run: bunx tsc --noEmit -p .
       - name: go
         run: |

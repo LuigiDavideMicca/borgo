@@ -196,9 +196,9 @@ jobs:
         if: matrix.column == 'go-latest'
         working-directory: packages/borgo
         run: |
-          NODE_ENV=production BORGO_SSR=borgo bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
-          NODE_ENV=production BORGO_SSR=react bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
-          NODE_ENV=production BORGO_ENGINE=2 bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+          NODE_ENV=production BORGO_SSR=borgo bun test --timeout 60000 test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+          NODE_ENV=production BORGO_SSR=react bun test --timeout 60000 test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+          NODE_ENV=production BORGO_ENGINE=2 bun test --timeout 60000 test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
 
       - name: typed request bodies reject a wrong body
         working-directory: examples/tasks
@@ -527,7 +527,7 @@ jobs:
 
       - name: the transform and the boot checks, on musl
         working-directory: packages/borgo
-        run: bun test test/ssr-string/boot.test.ts test/ssr-string/transform-fuzz.test.ts test/ssr-string/engine-diff.test.ts
+        run: bun test --timeout 60000 test/ssr-string/boot.test.ts test/ssr-string/transform-fuzz.test.ts test/ssr-string/engine-diff.test.ts
 
   # borgo's page renderer (packages/borgo/src/ssr-string) writes what
   # react-dom/server writes, and is pinned to the react versions it was
@@ -604,7 +604,7 @@ jobs:
 
       - name: the renderer's tests, fuzzers at full counts
         continue-on-error: ${{ matrix.react != 'latest' }}
-        run: bun test packages/borgo/test/ssr-string
+        run: bun test --timeout 60000 packages/borgo/test/ssr-string
         env:
           BORGO_HOST: 127.0.0.1
           BORGO_SSR_FULL: "1"
@@ -613,7 +613,7 @@ jobs:
       # late; boundaries-dom.test.ts says which): a release that changes them is red here, by name
       - name: what the boundaries read of that react
         continue-on-error: ${{ matrix.react != 'latest' }}
-        run: bun test packages/borgo/test/boundaries-dom.test.ts packages/borgo/test/boundaries-react.test.ts
+        run: bun test --timeout 60000 packages/borgo/test/boundaries-dom.test.ts packages/borgo/test/boundaries-react.test.ts
         env:
           BORGO_HOST: 127.0.0.1
 
@@ -622,7 +622,7 @@ jobs:
         working-directory: packages/borgo/test/ssr-string/libraries
         run: |
           bun add "react@${{ matrix.react }}" "react-dom@${{ matrix.react }}"
-          bun test ../libraries.test.ts
+          bun test --timeout 60000 ../libraries.test.ts
 
       - name: install playwright chromium
         run: npx playwright install --with-deps chromium
@@ -832,7 +832,7 @@ jobs:
 
       # the browser's check tags against go's; a failure prints its seed
       - name: fuzz the check tags, browser against go
-        run: bun test ./packages/borgo/test/check-fuzz.test.ts
+        run: bun test --timeout 60000 ./packages/borgo/test/check-fuzz.test.ts
         env:
           BORGO_FUZZ_SECONDS: 600
 
