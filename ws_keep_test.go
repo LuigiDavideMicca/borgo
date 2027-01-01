@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,9 +137,9 @@ func TestATopicThatIsNotKeptIsByteForByteWhatItWas(t *testing.T) {
 	}
 	p.publish(`{"topic":"plain","event":"typing","data":{"who":"ada"}}`)
 	p.publish(`{"topic":"plain","event":"bare"}`)
-	got := p.frames(quiet)
+	got := p.framesOf(3, quiet)
 	relay.publishEach([]string{"plain"}, "each", json.RawMessage(`[1,2]`))
-	got = append(got, p.frames(quiet)...)
+	got = append(got, p.framesOf(1, quiet)...)
 	want := []string{
 		`{"topic":"plain","event":"message","data":{"a":1,"b":"<x>"}}`,
 		`{"topic":"plain","event":"typing","data":{"who":"ada"}}`,
@@ -174,6 +175,7 @@ func TestAnUnkeptPushCostsWhatItDid(t *testing.T) {
 		t.Skip("the race detector allocates on its own account, and not the same in the two measures")
 	}
 	relay := newWSRelay(wsRelayOptions{dev: true})
+	letsGoOfItsHistories(t, relay)
 	prev := keepRules.Swap(nil)
 	t.Cleanup(func() { keepRules.Store(prev) })
 	push := func() {
@@ -196,6 +198,7 @@ func TestAnUnkeptPushCostsWhatItDid(t *testing.T) {
 func TestNumberingAndKeepingAllocateNothing(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 16, For: time.Minute})
 	relay := newWSRelay(wsRelayOptions{dev: true})
+	letsGoOfItsHistories(t, relay)
 	const runs = 300
 	messages := make([]*wsEventWriter, 0, runs+32)
 	for i := 0; i < cap(messages); i++ {
@@ -294,7 +297,7 @@ func TestAResumeIsSentExactlyWhatWasMissedInOrderBeforeAnythingLive(t *testing.T
 		t.Fatalf("the first join said %+v", first)
 	}
 	pushN(t, relay, "room:1", 3)
-	if got := seqs(t, "room:1", p.frames(quiet)); fmt.Sprint(got) != "[1 2 3]" {
+	if got := seqs(t, "room:1", p.framesOf(3, quiet)); fmt.Sprint(got) != "[1 2 3]" {
 		t.Fatalf("read %v", got)
 	}
 	p.conn.Close()
@@ -306,7 +309,7 @@ func TestAResumeIsSentExactlyWhatWasMissedInOrderBeforeAnythingLive(t *testing.T
 		t.Fatalf("the resume said %+v", word)
 	}
 	pushN(t, relay, "room:1", 1)
-	if got := seqs(t, "room:1", q.frames(quiet)); fmt.Sprint(got) != "[4 5 6 7 8 9]" {
+	if got := seqs(t, "room:1", q.framesOf(6, quiet)); fmt.Sprint(got) != "[4 5 6 7 8 9]" {
 		t.Fatalf("resumed to %v", got)
 	}
 	// a replayed frame is the frame the others were sent, byte for byte
@@ -315,7 +318,7 @@ func TestAResumeIsSentExactlyWhatWasMissedInOrderBeforeAnythingLive(t *testing.T
 	if again := r.joined("room:1"); !again.Recovered {
 		t.Fatalf("the token of a resume does not resume: %+v", again)
 	}
-	if got := r.frames(quiet); len(got) != 1 || !strings.HasPrefix(got[0], `{"topic":"room:1","event":"message","seq":9`) {
+	if got := r.framesOf(1, quiet); len(got) != 1 || !strings.HasPrefix(got[0], `{"topic":"room:1","event":"message","seq":9`) {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -342,7 +345,7 @@ func TestAGapLongerThanTheHistoryIsNotRecoveredAndNothingIsReplayed(t *testing.T
 	if word := r.joined("room:1"); !word.Recovered {
 		t.Fatalf("said %+v", word)
 	}
-	if got := seqs(t, "room:1", r.frames(quiet)); fmt.Sprint(got) != "[2 3 4 5]" {
+	if got := seqs(t, "room:1", r.framesOf(4, quiet)); fmt.Sprint(got) != "[2 3 4 5]" {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -364,7 +367,7 @@ func TestAPublisherFloodingTheRingMakesAResumeFailNotLie(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		flood.publish(`{"topic":"room:1","event":"noise"}`)
 	}
-	if got := seqs(t, "room:1", flood.frames(quiet)); fmt.Sprint(got) != "[2 3 4 5 6 7]" {
+	if got := seqs(t, "room:1", flood.framesOf(6, quiet)); fmt.Sprint(got) != "[2 3 4 5 6 7]" {
 		t.Fatalf("a browser's events were numbered %v", got)
 	}
 	back := joinRelay(t, base, "topics=room:1&resume="+at(0, first))
@@ -488,7 +491,7 @@ func TestATokenIsOfNoUseToAnotherSessionOrOnAnotherTopic(t *testing.T) {
 	if word := q.joined("room:1"); !word.Recovered {
 		t.Fatalf("the reader's own token was refused: %+v", word)
 	}
-	if got := seqs(t, "room:1", q.frames(quiet)); fmt.Sprint(got) != "[1 2]" {
+	if got := seqs(t, "room:1", q.framesOf(2, quiet)); fmt.Sprint(got) != "[1 2]" {
 		t.Fatalf("got %v", got)
 	}
 	q.conn.Close()
@@ -693,8 +696,8 @@ func TestNoResumeCrossesADisconnect(t *testing.T) {
 	a, e := as(ada, "topics=room:1&resume=0"), as(eve, "topics=room:1&resume=0")
 	adaWord, eveWord := a.joined("room:1"), e.joined("room:1")
 	pushN(t, relay, "room:1", 3)
-	a.frames(quiet)
-	e.frames(quiet)
+	a.framesOf(3, quiet)
+	e.framesOf(3, quiet)
 	a.conn.Close()
 	// the moment of the change: eve is taken out, having read everything
 	// there was - her position is the very one the cut is made at
@@ -725,7 +728,7 @@ func TestNoResumeCrossesADisconnect(t *testing.T) {
 	if !word.Recovered {
 		t.Fatal("another member's resume was voided by eve's Disconnect")
 	}
-	if got := seqs(t, "room:1", other.frames(quiet)); fmt.Sprint(got) != "[4 5]" {
+	if got := seqs(t, "room:1", other.framesOf(2, quiet)); fmt.Sprint(got) != "[4 5]" {
 		t.Fatalf("got %v", got)
 	}
 	other.conn.Close()
@@ -734,7 +737,7 @@ func TestNoResumeCrossesADisconnect(t *testing.T) {
 	if again := after.joined("room:1"); !again.Recovered {
 		t.Fatalf("a position taken after the revocation was refused: %+v", again)
 	}
-	if got := seqs(t, "room:1", after.frames(quiet)); fmt.Sprint(got) != "[6]" {
+	if got := seqs(t, "room:1", after.framesOf(1, quiet)); fmt.Sprint(got) != "[6]" {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -760,9 +763,13 @@ func TestForgetCutsTheHistoryOfAMemberWhoseSocketWasDown(t *testing.T) {
 	one, two := p.joined("room:1"), p.joined("room:2")
 	pushN(t, relay, "room:1", 2)
 	pushN(t, relay, "room:2", 2)
-	p.frames(quiet)
+	p.framesOf(4, quiet)
 	p.conn.Close()
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, func() bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return len(relay.members) == 0
+	}, "the relay to see that her socket is gone")
 	// eve is removed from room:1 with no socket open: Disconnect finds nobody
 	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 0 {
 		t.Fatalf("closed %d", n)
@@ -778,7 +785,7 @@ func TestForgetCutsTheHistoryOfAMemberWhoseSocketWasDown(t *testing.T) {
 	if word := q.joined("room:2"); !word.Recovered {
 		t.Fatalf("room:2: %+v", word)
 	}
-	if got := seqs(t, "room:2", q.frames(quiet)); fmt.Sprint(got) != "[3 4]" {
+	if got := seqs(t, "room:2", q.framesOf(2, quiet)); fmt.Sprint(got) != "[3 4]" {
 		t.Fatalf("got %v", got)
 	}
 	if _, _, _, kept := historyOfTopic(relay, "room:never"); kept {
@@ -974,7 +981,7 @@ func TestAPatternNeverJoinsTwoTopicsInOneHistory(t *testing.T) {
 	if word := q.joined("room:1"); !word.Recovered || word.Seq != 1 {
 		t.Fatalf("said %+v", word)
 	}
-	got := q.frames(quiet)
+	got := q.framesOf(1, quiet)
 	if len(got) != 1 || readKept(t, got[0]).Topic != "room:1" {
 		t.Fatalf("room:1 was replayed %v", got)
 	}
@@ -1022,7 +1029,7 @@ func TestAWordToOnePersonIsKeptOnlyWhenAskedAndThenForThatPerson(t *testing.T) {
 	if word := q.joined("user:1"); !word.Recovered {
 		t.Fatalf("said %+v", word)
 	}
-	got := q.frames(quiet)
+	got := q.framesOf(1, quiet)
 	if len(got) != 1 || strings.Contains(got[0], "two alone") || readKept(t, got[0]).Topic != "user:1" {
 		t.Fatalf("user:1 was replayed %v", got)
 	}
@@ -1080,6 +1087,8 @@ func TestATopicAgedOutAndBornAgainIsAnotherHistory(t *testing.T) {
 	first := p.joined("room:1")
 	pushN(t, relay, "room:1", 2)
 	// held, it keeps its numbering however quiet; its events age out
+	waitFor(t, func() bool { _, n, _, _ := historyOfTopic(relay, "room:1"); return n == 0 }, "its events to age out")
+	// (and as long again: a history nobody held would be forgotten by now)
 	time.Sleep(200 * time.Millisecond)
 	if seq, n, epoch, ok := historyOfTopic(relay, "room:1"); !ok || seq != 2 || n != 0 || epoch != first.Epoch {
 		t.Fatalf("a held topic: seq %d, %d events, kept %v", seq, n, ok)
@@ -1091,7 +1100,7 @@ func TestATopicAgedOutAndBornAgainIsAnotherHistory(t *testing.T) {
 		t.Fatalf("%d bytes kept after every event aged out", bytes)
 	}
 	p.conn.Close()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, _, _, ok := historyOfTopic(relay, "room:1"); !ok {
 			break
@@ -1230,7 +1239,7 @@ func TestWhatIsKeptIsBoundedInBytes(t *testing.T) {
 	if seq, n, _, _ := historyOfTopic(relay, "room:a"); seq != 51 || n != 0 {
 		t.Fatalf("after an event too large: seq %d, %d events", seq, n)
 	}
-	got := p.frames(quiet)
+	got := p.framesOf(51, quiet)
 	if len(got) != 51 || readKept(t, got[50]).Seq != 51 {
 		t.Fatalf("the subscriber read %d events", len(got))
 	}
@@ -1525,7 +1534,7 @@ func TestNobodyElseSaysJoined(t *testing.T) {
 	p.publish(`{"topic":"room:1","event":"__joined","data":{"recovered":true}}`)
 	p.publish(`{"topic":"plain","event":"__joined","data":{"recovered":true}}`)
 	p.publish(`{"topic":"plain","event":"after"}`)
-	if got := p.frames(quiet); len(got) != 1 || got[0] != `{"topic":"plain","event":"after"}` {
+	if got := p.framesOf(1, quiet); len(got) != 1 || got[0] != `{"topic":"plain","event":"after"}` {
 		t.Fatalf("a browser's __joined was relayed: %v", got)
 	}
 	// asked of a topic nothing keeps, a socket is told so: a client waits
@@ -1543,7 +1552,7 @@ func TestNobodyElseSaysJoined(t *testing.T) {
 	// the name: a client believes the word by the mark (L3 of the security
 	// review)
 	p.publish(`{"topic":"plain","event":"note","relay":1,"data":{"relay":1}}`)
-	if got := p.frames(quiet); len(got) != 1 || got[0] != `{"topic":"plain","event":"note","data":{"relay":1}}` {
+	if got := p.framesOf(1, quiet); len(got) != 1 || got[0] != `{"topic":"plain","event":"note","data":{"relay":1}}` {
 		t.Fatalf("a browser's publish kept something beside its topic, event and data: %v", got)
 	}
 	born(relay, "room:1")
@@ -1586,7 +1595,7 @@ func TestAKeptTopicIsNeverCoalesced(t *testing.T) {
 	p.awaitCount("room:1", 1, 2*time.Second)
 	p.publish(`{"topic":"room:1","event":"typing"}`)
 	p.publish(`{"topic":"room:1","event":"message"}`)
-	if got := seqs(t, "room:1", p.frames(quiet)); fmt.Sprint(got) != "[2]" {
+	if got := seqs(t, "room:1", p.framesOf(1, quiet)); fmt.Sprint(got) != "[2]" {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -1597,6 +1606,7 @@ func TestAKeptTopicIsNeverCoalesced(t *testing.T) {
 func TestTheEnvelopeOfAKeptEvent(t *testing.T) {
 	keepOnly(t, "room:*")
 	relay := newWSRelay(wsRelayOptions{dev: true})
+	letsGoOfItsHistories(t, relay)
 	for _, seq := range []uint64{1, 9, 10, 1841, keepLastSeq} {
 		_, m, err := relay.encodeEvent("room:1", "message", map[string]int{"a": 1})
 		if err != nil {
@@ -1639,7 +1649,7 @@ func TestTheHistoriesAreOnMetrics(t *testing.T) {
 	before := keepStats.recovered.Load()
 	q := joinRelay(t, base, "topics=room:1&resume="+at(0, first))
 	q.joined("room:1")
-	q.frames(quiet)
+	q.framesOf(2, quiet)
 	page := renderGauges()
 	for _, want := range []string{
 		"# TYPE borgo_ws_kept_topics gauge", "# TYPE borgo_ws_kept_bytes gauge",
@@ -1766,13 +1776,13 @@ func TestADisconnectEndsTheTokensOfTheReaderItClosedAndOfNobodyElse(t *testing.T
 	eveFeed, eveRoom := e.joined("feed"), e.joined("room:1")
 	pushN(t, relay, "feed", 3)
 	for _, p := range peers {
-		if got := seqs(t, "feed", p.frames(quiet)); fmt.Sprint(got) != "[2 3 4]" {
+		if got := seqs(t, "feed", p.framesOf(3, quiet)); fmt.Sprint(got) != "[2 3 4]" {
 			t.Fatalf("a reader read %v", got)
 		}
 		// away: a tunnel, a lid
 		p.conn.Close()
 	}
-	e.frames(quiet)
+	e.framesOf(3, quiet)
 	cut, widened := keepStats.cut.Load(), keepStats.widened.Load()
 	// eve signs out, or leaves room:1, and the app disconnects her
 	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 1 {
@@ -1785,7 +1795,7 @@ func TestADisconnectEndsTheTokensOfTheReaderItClosedAndOfNobodyElse(t *testing.T
 		if word := back.joined("feed"); !word.Recovered || word.Seq != 6 {
 			t.Fatalf("reader %d, who missed two events and no revocation, was told %+v", i, word)
 		}
-		if got := seqs(t, "feed", back.frames(quiet)); fmt.Sprint(got) != "[5 6]" {
+		if got := seqs(t, "feed", back.framesOf(2, quiet)); fmt.Sprint(got) != "[5 6]" {
 			t.Fatalf("reader %d was replayed %v", i, got)
 		}
 		back.conn.Close()
@@ -1812,7 +1822,7 @@ func TestADisconnectEndsTheTokensOfTheReaderItClosedAndOfNobodyElse(t *testing.T
 	if word := again.joined("feed"); !word.Recovered {
 		t.Fatalf("a token given after the revocation was refused: %+v", word)
 	}
-	if got := seqs(t, "feed", again.frames(quiet)); fmt.Sprint(got) != "[7]" {
+	if got := seqs(t, "feed", again.framesOf(1, quiet)); fmt.Sprint(got) != "[7]" {
 		t.Fatalf("got %v", got)
 	}
 	if got := keepStats.widened.Load() - widened; got != 0 {
@@ -1934,10 +1944,10 @@ func TestANameNobodyWroteToHasNoHistoryUntilItsFirstEvent(t *testing.T) {
 	if word.Recovered || word.Epoch == "" || word.Seq != 0 || word.Resume == "" {
 		t.Fatalf("at the first event the socket was told %+v", word)
 	}
-	if got := seqs(t, "room:new", p.frames(quiet)); fmt.Sprint(got) != "[1 2 3]" {
+	if got := seqs(t, "room:new", p.framesOf(3, quiet)); fmt.Sprint(got) != "[1 2 3]" {
 		t.Fatalf("got %v", got)
 	}
-	if got := seqs(t, "room:new", plain.frames(quiet)); fmt.Sprint(got) != "[1 2 3]" {
+	if got := seqs(t, "room:new", plain.framesOf(3, quiet)); fmt.Sprint(got) != "[1 2 3]" {
 		t.Fatalf("a socket that did not ask got %v", got)
 	}
 	if kept, _, _ := keptTotals(relay); kept != 1 {
@@ -1949,7 +1959,7 @@ func TestANameNobodyWroteToHasNoHistoryUntilItsFirstEvent(t *testing.T) {
 	if again := back.joined("room:new"); !again.Recovered || again.Seq != 5 {
 		t.Fatalf("the position of a socket that was there from the first event: %+v", again)
 	}
-	if got := seqs(t, "room:new", back.frames(quiet)); fmt.Sprint(got) != "[4 5]" {
+	if got := seqs(t, "room:new", back.framesOf(2, quiet)); fmt.Sprint(got) != "[4 5]" {
 		t.Fatalf("got %v", got)
 	}
 	// a position given for a topic that has no history makes none either
@@ -2029,7 +2039,7 @@ func TestThePlacesOfARingAreCountedAndLetGo(t *testing.T) {
 	if keptSlotBytes != int(unsafe.Sizeof(keptEvent{})) {
 		t.Fatalf("a place in a ring is %d bytes and is counted as %d", unsafe.Sizeof(keptEvent{}), keptSlotBytes)
 	}
-	keepWith(t, "room:*", KeepOptions{Events: 8192, For: 300 * time.Millisecond})
+	keepWith(t, "room:*", KeepOptions{Events: 8192, For: time.Hour})
 	relay, _ := startRelay(t, nil)
 	gauge := keepStats.bytes.Load()
 	pushN(t, relay, "room:1", 1000)
@@ -2056,17 +2066,14 @@ func TestThePlacesOfARingAreCountedAndLetGo(t *testing.T) {
 	if ring != nil || left != 0 {
 		t.Fatalf("an emptied history holds a ring of %d places and counts %d bytes", len(ring), left)
 	}
-	// and so does one whose events all aged out
-	time.Sleep(350 * time.Millisecond)
+	// and so does one whose events all aged out: asked as of an hour from now
 	relay.mu.Lock()
 	two := relay.keeper.kept["room:2"]
-	if two != nil {
-		relay.expire(two, time.Now().UnixNano())
-		ring, left = two.ring, two.bytes
-	}
+	relay.expire(two, time.Now().Add(time.Hour+time.Second).UnixNano())
+	ring, left = two.ring, two.bytes
 	process = relay.keeper.bytes
 	relay.mu.Unlock()
-	if two != nil && (ring != nil || left != 0) {
+	if ring != nil || left != 0 {
 		t.Fatalf("a history whose events aged out holds a ring of %d places and counts %d bytes", len(ring), left)
 	}
 	if process != 0 || keepStats.bytes.Load() != gauge {
@@ -2107,15 +2114,32 @@ func TestAnOpenSocketIsGivenAFreshTokenBeforeItsOwnEnds(t *testing.T) {
 		return len(relay.topics["room:1"]) == 2
 	}, "the second socket to be among the topic's")
 	pushN(t, relay, "room:1", 1)
-	if got := seqs(t, "room:1", []string{p.nextEvent(time.Second)}); fmt.Sprint(got) != "[3]" {
-		t.Fatalf("got %v", got)
-	}
-	again := p.joined("room:1")
-	if again.Recovered || again.Epoch != first.Epoch || again.Seq != 3 || again.Resume == first.Resume || again.Resume == "" {
-		t.Fatalf("the word said again: %+v, after %+v", again, first)
+	// the word is said again every so often: on a slow machine once already
+	// before the event, at the position of then
+	var again joinedWord
+	for came := false; again.Seq != 3; {
+		frame := p.nextEvent(peerWait)
+		if f := readKept(t, frame); f.Event != wsJoinedEvent {
+			if got := seqs(t, "room:1", []string{frame}); came || fmt.Sprint(got) != "[3]" {
+				t.Fatalf("got %v", got)
+			}
+			came = true
+			continue
+		}
+		again = joinedWord{}
+		if err := json.Unmarshal(readKept(t, frame).Data, &again); err != nil {
+			t.Fatal(err)
+		}
+		want := uint64(2)
+		if came {
+			want = 3
+		}
+		if again.Recovered || again.Epoch != first.Epoch || again.Seq != want || again.Resume == first.Resume || again.Resume == "" {
+			t.Fatalf("the word said again: %+v, after %+v", again, first)
+		}
 	}
 	// only of a topic that has a history, and only to a socket that asked
-	if got := plain.frames(quiet); len(got) != 1 {
+	if got := plain.framesOf(1, quiet); len(got) != 1 {
 		t.Fatalf("a socket that did not ask to resume was sent %v", got)
 	}
 	p.conn.Close()
@@ -2125,7 +2149,16 @@ func TestAnOpenSocketIsGivenAFreshTokenBeforeItsOwnEnds(t *testing.T) {
 	if word := back.joined("room:1"); !word.Recovered {
 		t.Fatalf("the fresh token was refused: %+v", word)
 	}
-	if got := seqs(t, "room:1", back.frames(quiet/3)); fmt.Sprint(got) != "[4 5]" {
+	// on a busy machine its own next token is due before the reading ends
+	var events []string
+	joined := func(frame string) bool { return readKept(t, frame).Event == wsJoinedEvent }
+	for len(events) < 2 {
+		if frame := back.nextEvent(peerWait); !joined(frame) {
+			events = append(events, frame)
+		}
+	}
+	events = append(events, slices.DeleteFunc(back.frames(quiet/3), joined)...)
+	if got := seqs(t, "room:1", events); fmt.Sprint(got) != "[4 5]" {
 		t.Fatalf("got %v", got)
 	}
 	back.conn.Close()
@@ -2537,7 +2570,7 @@ func TestTheWordsOfAFirstEventAreSignedWithoutTheRelaysLock(t *testing.T) {
 			if made[word.Resume] != ahead {
 				t.Fatalf("a word made ahead was sent: %v, and it should be: %v", made[word.Resume], ahead)
 			}
-			if got := seqs(t, topic, p.frames(quiet)); fmt.Sprint(got) != "[1]" {
+			if got := seqs(t, topic, p.framesOf(1, quiet)); fmt.Sprint(got) != "[1]" {
 				t.Fatalf("got %v", got)
 			}
 			told = append(told, word)
@@ -2555,7 +2588,7 @@ func TestTheWordsOfAFirstEventAreSignedWithoutTheRelaysLock(t *testing.T) {
 			if again := q.joined(topic); !again.Recovered {
 				t.Fatalf("a word of the first event did not resume: %+v", again)
 			}
-			if got := seqs(t, topic, q.frames(quiet)); fmt.Sprint(got) != "[2]" {
+			if got := seqs(t, topic, q.framesOf(1, quiet)); fmt.Sprint(got) != "[2]" {
 				t.Fatalf("got %v", got)
 			}
 			q.conn.Close()

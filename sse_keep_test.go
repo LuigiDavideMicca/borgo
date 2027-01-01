@@ -97,8 +97,11 @@ func (h *hubReader) blocks(n int) []sseBlock {
 	}
 }
 
-// settled is every block once nothing more comes for a moment
-func (h *hubReader) settled() []sseBlock {
+// settled is every block once nothing more comes for a moment. The n it is
+// to have are waited for first: a stream that has not begun is quiet too
+func (h *hubReader) settled(n int) []sseBlock {
+	h.t.Helper()
+	h.blocks(n)
 	last := -1
 	for {
 		got := sseBlocks(h.client.received())
@@ -233,7 +236,7 @@ func TestAKeptHubResetsAStreamItCannotRecover(t *testing.T) {
 	}
 	reset := keepStats.sseReset.Load()
 	b := openHub(t, hub, at0, nil)
-	got := b.settled()
+	got := b.settled(1)
 	if len(got) != 1 || got[0].event != sseResetEvent || idSeq(t, got[0].id) != 5 {
 		t.Fatalf("a gap too long was answered %+v", got)
 	}
@@ -242,7 +245,7 @@ func TestAKeptHubResetsAStreamItCannotRecover(t *testing.T) {
 	}
 	// and exactly as much as it holds is
 	c := openHub(t, hub, at1, nil)
-	if got := c.settled(); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2 3 4 5]" {
+	if got := c.settled(5); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2 3 4 5]" {
 		t.Fatalf("got %+v", got)
 	}
 	hub.Publish("tick", 5)
@@ -312,7 +315,7 @@ func TestAKeptHubNeverReplaysWhatAStreamWasNotAdmittedTo(t *testing.T) {
 			cookie = nil
 		}
 		r := openHub(t, hub, id, cookie)
-		got := r.settled()
+		got := r.settled(1)
 		if len(got) != 1 || got[0].event != sseResetEvent {
 			t.Fatalf("%s: answered %+v", what, got)
 		}
@@ -324,15 +327,15 @@ func TestAKeptHubNeverReplaysWhatAStreamWasNotAdmittedTo(t *testing.T) {
 	}
 	// the tests above prove something only if a word made as the hub makes
 	// them is honoured, and eve's own id is
-	if got := openHub(t, hub, epoch+".0."+live, nil).settled(); resets(got) != 0 || len(eventSeqs(t, got)) != 5 {
+	if got := openHub(t, hub, epoch+".0."+live, nil).settled(6); resets(got) != 0 || len(eventSeqs(t, got)) != 5 {
 		t.Fatalf("a word made as the hub makes them: %+v", got)
 	}
 	hub.Publish("tick", "after")
-	if got := openHub(t, hub, mine, eve).settled(); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[6]" {
+	if got := openHub(t, hub, mine, eve).settled(2); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[6]" {
 		t.Fatalf("eve's own id: %+v", got)
 	}
 	// signed out, the id she was given is nobody's
-	if got := openHub(t, hub, mine, nil).settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+	if got := openHub(t, hub, mine, nil).settled(1); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
 		t.Fatalf("eve's id with no session: %+v", got)
 	}
 }
@@ -351,7 +354,7 @@ func TestForgetCutsAHub(t *testing.T) {
 	hub.Publish("tick", 3)
 	for _, id := range []string{at1, at2} {
 		r := openHub(t, hub, id, nil)
-		if got := r.settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+		if got := r.settled(1); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
 			t.Fatalf("across a Forget: %+v", got)
 		}
 	}
@@ -359,7 +362,7 @@ func TestForgetCutsAHub(t *testing.T) {
 	fresh := b.blocks(1)[0].id
 	b.close()
 	hub.Publish("tick", 4)
-	if got := openHub(t, hub, fresh, nil).settled(); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[4]" {
+	if got := openHub(t, hub, fresh, nil).settled(2); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[4]" {
 		t.Fatalf("an id given after the Forget: %+v", got)
 	}
 }
@@ -460,7 +463,7 @@ func TestWhatAHubKeepsIsBounded(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := openHub(t, brief, at0, nil).settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+	if got := openHub(t, brief, at0, nil).settled(1); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
 		t.Fatalf("an event older than For was replayed: %+v", got)
 	}
 }
@@ -573,13 +576,13 @@ func TestForgetEndsTheStreamsThatAreOpen(t *testing.T) {
 		t.Fatalf("%d streams are still counted", n)
 	}
 	hub.Publish("tick", 2)
-	if got := a.settled(); len(got) != 2 {
+	if got := a.settled(2); len(got) != 2 {
 		t.Fatalf("a stream that was open at the Forget was sent what came after: %+v", got)
 	}
 	// the browser comes back with the id it last read: reset, once, and on
 	// from the present
 	back := openHub(t, hub, last, nil)
-	if got := back.settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+	if got := back.settled(1); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
 		t.Fatalf("back after the Forget: %+v", got)
 	}
 	hub.Publish("tick", 3)
@@ -598,15 +601,27 @@ func TestAnOpenStreamIsGivenAFreshWordBeforeItsOwnEnds(t *testing.T) {
 	hub := keptHub(KeepOptions{Events: 16, For: time.Minute})
 	r := openHub(t, hub, "", nil)
 	hub.Publish("tick", 1)
-	got := r.blocks(3)
-	first, fresh := got[1], got[2]
+	// on a slow machine the stream has said its word again before the event
+	// too: what is asked is the word after it
+	var first, fresh sseBlock
+	for n := 3; fresh.id == ""; n++ {
+		got := r.blocks(n)
+		for i, b := range got[1:] {
+			if b.data != "" {
+				first = b
+				if i+2 < len(got) {
+					fresh = got[i+2]
+				}
+			}
+		}
+	}
 	if fresh.event != "" || fresh.data != "" || idSeq(t, fresh.id) != 1 || fresh.id == first.id {
 		t.Fatalf("after the event %+v the stream said %+v", first, fresh)
 	}
 	r.close()
 	hub.Publish("tick", 2)
 	back := openHub(t, hub, fresh.id, nil)
-	if got := back.settled(); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2]" {
+	if got := back.settled(2); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2]" {
 		t.Fatalf("back with the fresh word: %+v", got)
 	}
 }

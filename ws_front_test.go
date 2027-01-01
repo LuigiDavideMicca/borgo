@@ -35,7 +35,7 @@ func TestFrontServesTheRelayOnWsAndPushReachesIt(t *testing.T) {
 	}))
 	defer renderer.Close()
 	renderURL, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, security: security, ws: relay}, renderURL, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, security: security, ws: relay}, renderURL, testInternalKey, testRenderWait))
 	defer front.Close()
 	cookie := setAndExtract(t, testSession{User: "ada"}, time.Hour)
 	handshake := func(topic string) []byte {
@@ -135,7 +135,7 @@ func TestWsSitsBehindTheAppMiddlewareOnBothPorts(t *testing.T) {
 	}))
 	defer renderer.Close()
 	renderURL, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app, ws: relay}, renderURL, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app, ws: relay}, renderURL, testInternalKey, testRenderWait))
 	defer front.Close()
 	api := httptest.NewServer(apiOnlyHandler(nil, 1<<20, app, http.NewServeMux(), relay))
 	defer api.Close()
@@ -201,7 +201,7 @@ func TestWsHandshakeSharesOneSessionCheck(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	}}
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, security: security, ws: relay, app: app}, renderURL, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, security: security, ws: relay, app: app}, renderURL, testInternalKey, testRenderWait))
 	defer front.Close()
 	api := httptest.NewServer(apiOnlyHandler(security, 1<<20, app, http.NewServeMux(), relay))
 	defer api.Close()

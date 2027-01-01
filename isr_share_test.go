@@ -92,14 +92,17 @@ const (
 	other  = "192.0.2.2"
 )
 
-// leaves asks for n slow kept pages, each an address of its own, and hangs up on all
-func leaves(front http.Handler, from, n int) {
+// leaves asks for n slow kept pages, each an address of its own, and hangs up
+// on all once the render service has those that find a place
+func leaves(t *testing.T, k *keptPages, front http.Handler, from, n, places int) {
+	t.Helper()
 	ctx, hangUp := context.WithCancel(context.Background())
 	var asked sync.WaitGroup
 	for id := range n {
 		asked.Go(func() { askFrom(front, ctx, greedy, fmt.Sprintf("/slow/%d", from+id)) })
 	}
-	time.Sleep(150 * time.Millisecond)
+	until(t, "the renders that find a place", func() bool { return int(k.slow.Load()) >= min(n, places) })
+	time.Sleep(150 * time.Millisecond) // and the others, which wait
 	hangUp()
 	asked.Wait()
 }
@@ -110,7 +113,7 @@ func TestAClientThatLeftManyKeptPagesHoldsItsShareOfTheRendersAndNoMore(t *testi
 	share := int(inflightPerClient(places))
 	front := newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: places, renderWait: 50 * time.Millisecond, isr: newIsr(nil, nil, func(string) {})}, k.url, testInternalKey, 30*time.Second)
 	askFrom(front, context.Background(), other, "/news")
-	leaves(front, 0, 3*places)
+	leaves(t, k, front, 0, 3*places, share)
 	until(t, "the renders of the client that left", func() bool { return int(k.slow.Load()) >= share })
 	time.Sleep(100 * time.Millisecond)
 	if n := int(k.slow.Load()); n != share {
@@ -137,7 +140,7 @@ func TestACopyManyWaitForIsMadeInTheShareOfAnyOfThem(t *testing.T) {
 	pages := newIsr(nil, nil, func(string) {})
 	front := newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: places, renderWait: 50 * time.Millisecond, isr: pages}, k.url, testInternalKey, 30*time.Second)
 	askFrom(front, context.Background(), other, "/news") // the routes
-	leaves(front, 0, share)
+	leaves(t, k, front, 0, share, share)
 	until(t, "the client at its share", func() bool { return int(k.slow.Load()) == share })
 	setFrontIsr(pages)
 	defer setFrontIsr(nil)
@@ -157,7 +160,7 @@ func TestACopyManyWaitForIsMadeInTheShareOfAnyOfThem(t *testing.T) {
 	if w := askFrom(front, context.Background(), other, "/news"); w.Code != 200 || w.Header().Get(cacheStateHeader) != "miss" {
 		t.Errorf("the second to ask: %d %q", w.Code, w.Header().Get(cacheStateHeader))
 	}
-	if took := time.Since(began); took > shareWait/2 {
+	if took := time.Since(began); took >= shareWait {
 		t.Errorf("the second to ask waited %s for a share it had", took)
 	}
 	if w := <-first; w.Code != 200 {
@@ -183,7 +186,7 @@ func TestAStaleCopyServesWhileItsClientIsAtItsShare(t *testing.T) {
 	pages.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
 	front := newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: places, renderWait: 50 * time.Millisecond, isr: pages}, k.url, testInternalKey, 30*time.Second)
 	askFrom(front, context.Background(), greedy, "/news")
-	leaves(front, 0, share)
+	leaves(t, k, front, 0, share, share)
 	until(t, "the client at its share", func() bool { return int(k.slow.Load()) == share })
 	made := k.asked.Load()
 	ahead.Store(int64(5 * time.Second))
@@ -226,7 +229,7 @@ func TestTheFrontSaysWhoseAPageRequestIs(t *testing.T) {
 	renderer := fakeRenderer(t, &rendered)
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{}, u, testInternalKey, testRenderWait)
 	for from, want := range map[string]string{"192.0.2.7:9": "192.0.2.7", "[2001:db8:1:2:3::4]:9": ByClient(&http.Request{RemoteAddr: "[2001:db8:1:2:ffff::1]:80"})} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = from
@@ -242,6 +245,30 @@ func TestTheFrontSaysWhoseAPageRequestIs(t *testing.T) {
 		return r
 	}()).Header.Get(clientHeader) != "" {
 		t.Error("a shared render says a client")
+	}
+}
+
+// It counts by the number the front goes by, which an environment of its own may
+// not tell it; and a visitor's word for it is not taken, nor one where there is none
+func TestTheFrontSaysHowManyOfOneClientItHasInFlight(t *testing.T) {
+	var rendered http.Header
+	renderer := fakeRenderer(t, &rendered)
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	before := processMaxRenders.Load()
+	defer processMaxRenders.Store(before)
+	for _, c := range []struct {
+		renders int
+		want    string
+	}{{64, "24"}, {200, "58"}, {2, "1"}, {1, "1"}, {0, ""}} {
+		setMaxRenders(c.renders)
+		front := newFrontHandler(http.NotFoundHandler(), frontOptions{}, u, testInternalKey, testRenderWait)
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set(clientShareHeader, "9999")
+		front.ServeHTTP(httptest.NewRecorder(), r)
+		if got := strings.Join(rendered.Values(clientShareHeader), ","); got != c.want {
+			t.Errorf("BORGO_MAX_RENDERS=%d: %q, want %q", c.renders, got, c.want)
+		}
 	}
 }
 

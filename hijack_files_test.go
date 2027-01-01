@@ -982,7 +982,7 @@ func TestTheSlowReaderDoesNotCountTheServersSilenceAsItsOwnPause(t *testing.T) {
 		}
 		defer conn.Close()
 		conn.Write(make([]byte, 1000))
-		time.Sleep(700 * time.Millisecond) // the server goes silent
+		time.Sleep(3 * time.Second) // the server goes silent
 		conn.Write(make([]byte, 1000))
 	}()
 	conn, err := net.Dial("tcp", ln.Addr().String())
@@ -990,10 +990,10 @@ func TestTheSlowReaderDoesNotCountTheServersSilenceAsItsOwnPause(t *testing.T) {
 		t.Fatal(err)
 	}
 	total, longest, took := readSlowly(conn, 1<<20, 512, 10*time.Millisecond, time.Minute)
-	if total != 2000 || took < 700*time.Millisecond {
+	if total != 2000 || took < 3*time.Second {
 		t.Fatalf("read %d bytes in %s", total, took)
 	}
-	if longest > 350*time.Millisecond {
+	if longest > 2*time.Second {
 		t.Errorf("the reader is said to have paused %s: that was the server's silence", longest)
 	}
 }

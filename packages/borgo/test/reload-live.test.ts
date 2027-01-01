@@ -495,7 +495,7 @@ export default () => null;
       app.child.kill("SIGKILL");
       await app.child.exited;
       await order;
-      for (const deadline = Date.now() + 5_000; living().length && Date.now() < deadline; ) await Bun.sleep(50);
+      for (const deadline = Date.now() + 30_000; living().length && Date.now() < deadline; ) await Bun.sleep(50);
       const born = bornHere().length;
       expect([i, living()]).toEqual([i, []]);
       ended = born;

@@ -33,6 +33,7 @@ test("the wall: client values are in the bundle, server values never are", () =>
 
 test("a malformed variable refuses the boot by name, before anything binds", () => {
   const proc = spawnSync("bun", ["run", "start"], {
+    windowsHide: true,
     cwd: appDir,
     shell: process.platform === "win32",
     encoding: "utf8",

@@ -324,7 +324,7 @@ func TestVitalsThroughTheFront(t *testing.T) {
 	u, _ := url.Parse(renderer.URL)
 	m := newMetrics(time.Now())
 	m.vitals = newVitalsBook()
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, metrics: m, vitals: m.vitals}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, metrics: m, vitals: m.vitals}, u, testInternalKey, testRenderWait)
 
 	r := httptest.NewRequest(http.MethodPost, "/_vitals", strings.NewReader(`{"p":"/posts/hello","d":"desktop","LCP":1800}`))
 	r.RemoteAddr = "127.0.0.1:5000"
@@ -349,7 +349,7 @@ func TestVitalsThroughTheFront(t *testing.T) {
 	}
 
 	// off, the address is the pages' as it always was
-	off := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, metrics: newMetrics(time.Now())}, u, testInternalKey, time.Second)
+	off := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, metrics: newMetrics(time.Now())}, u, testInternalKey, testRenderWait)
 	w = httptest.NewRecorder()
 	off.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_vitals", nil))
 	if w.Code != 200 || len(rendered) != 1 || rendered[0] != "GET /_vitals" {

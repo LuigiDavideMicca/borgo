@@ -1280,7 +1280,7 @@ export const shownRelOf = (rel: string | null | undefined): string | null =>
 // index.html's text without its links of these rels
 export function withoutShellLinks(html: string, rels: ReadonlySet<string>): string {
   if (rels.size === 0) return html;
-  return html.replace(/[ \t]*<link\b[^>]*>(?:\r?\n)?/gi, (tag) => {
+  return html.replace(/(?<![ \t])[ \t]*<link\b[^>]*>(?:\r?\n)?/gi, (tag) => {
     const rel = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
     const shown = shownRelOf(rel?.[1] ?? rel?.[2] ?? rel?.[3]);
     return shown && rels.has(shown) ? "" : tag;

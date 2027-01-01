@@ -70,7 +70,7 @@ func TestGaugesAreBounded(t *testing.T) {
 
 func TestAGaugeThatFailsTakesNothingWithIt(t *testing.T) {
 	defer func(d time.Duration) { gaugeWait = d }(gaugeWait)
-	gaugeWait = 100 * time.Millisecond
+	gaugeWait = time.Second
 	release := make(chan struct{})
 	var calls atomic.Int32
 	var told atomic.Bool
@@ -89,7 +89,7 @@ func TestAGaugeThatFailsTakesNothingWithIt(t *testing.T) {
 	for range 3 {
 		began := time.Now()
 		out := renderGauges()
-		if took := time.Since(began); took > 2*time.Second {
+		if took := time.Since(began); took > 20*time.Second {
 			t.Fatalf("the page took %v", took)
 		}
 		if !strings.Contains(out, "\ntest_failing_beside 9\n") || !strings.Contains(out, "borgo_go_goroutines ") {

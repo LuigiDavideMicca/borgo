@@ -2,9 +2,10 @@ import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import { extname, join } from "node:path";
 import { child, children, parseXml } from "../packages/borgo/test/xml-wellformed";
+import { freePort } from "./page";
 
 const appDir = join(process.cwd(), "examples", "tasks");
 const cli = join(process.cwd(), "packages", "borgo", "src", "cli.ts");
@@ -21,16 +22,6 @@ const dynPage = join(dynDir, "[id].tsx");
 // pages only, so it takes that entry out for the export and puts it back.
 const middlewareFile = join(appDir, "middleware.ts");
 let middlewareWas: string | null = null;
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const port = (server.address() as AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
 
 let statik: http.Server;
 let base: string;
@@ -110,6 +101,7 @@ test.beforeAll(async () => {
   writeFileSync(middlewareFile, pagesOnly);
 
   const result = spawnSync("bun", [cli, "export"], {
+    windowsHide: true,
     cwd: appDir,
     shell: process.platform === "win32",
     encoding: "utf8",
@@ -146,7 +138,7 @@ test.beforeAll(async () => {
       res.writeHead(200, { "content-type": types[extname(path)] ?? "application/octet-stream" });
       createReadStream(path).pipe(res);
     })
-    .listen(port);
+    .listen(port, "127.0.0.1");
 });
 
 test.afterAll(async () => {
@@ -162,7 +154,7 @@ test.afterAll(async () => {
   // error, in a working tree nobody touched. Regenerating it is what a save
   // under `borgo dev` would have done. Through the CLI, not by importing
   // build.ts: this spec runs on node, and build.ts imports `bun`.
-  const regen = spawnSync("bun", [cli, "build"], { cwd: appDir, encoding: "utf8", shell: true });
+  const regen = spawnSync("bun", [cli, "build"], { windowsHide: true, cwd: appDir, encoding: "utf8", shell: true });
   if (regen.status !== 0) {
     throw new Error(`could not regenerate the route manifest:\n${regen.stdout}\n${regen.stderr}`);
   }

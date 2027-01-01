@@ -47,11 +47,11 @@ test.beforeAll(async () => {
   }
   const env = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: port, API_PORT: apiPort, BORGO_CSRF: "0", SESSION_SECRET: "permissions-e2e-secret-0123456789abcdef", DOORS_LOG: join(dir, "doors.log") };
   for (const args of [["go", "mod", "tidy"], ["bun", cli, "build"]]) {
-    const done = spawnSync(args[0]!, args.slice(1), { cwd: dir, encoding: "utf8", env });
+    const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd: dir, encoding: "utf8", env });
     if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   }
   const out = openSync(join(tmpdir(), "borgo-permissions-e2e.log"), "a");
-  server = spawn("bun", [cli, "start"], { cwd: dir, stdio: ["ignore", out, out], env });
+  server = spawn("bun", [cli, "start"], { windowsHide: true, cwd: dir, stdio: ["ignore", out, out], env });
   const deadline = Date.now() + 120_000;
   for (;;) {
     try {
@@ -64,7 +64,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"net/http/httptest"
 )
@@ -26,7 +25,7 @@ func TestARouteBeatsAnExtensionlessFile(t *testing.T) {
 	renderer := httptest.NewServer(routerLikeRenderer())
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, assets: newAssetIndex(root, buildOutputs{}, false)}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, assets: newAssetIndex(root, buildOutputs{}, false)}, u, testInternalKey, testRenderWait)
 	if w := agreementGet(front, "/news"); w.Body.String() != "<html>the real news</html>" {
 		t.Errorf("/news: %d %q, want the page", w.Code, w.Body.String())
 	}
@@ -66,7 +65,7 @@ func TestAFileOfPublicBeatsACatchAll(t *testing.T) {
 			io.WriteString(w, "<html>page "+r.URL.Path+"</html>")
 		}))
 		u, _ := url.Parse(renderer.URL)
-		front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, assets: newAssetIndex(root, buildOutputs{}, dev)}, u, testInternalKey, time.Second)
+		front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, assets: newAssetIndex(root, buildOutputs{}, dev)}, u, testInternalKey, testRenderWait)
 		want := map[string]string{
 			"/.well-known/apple-app-site-association": `{"applinks":{}}`,
 			"/docs/LICENSE":       "the license",
@@ -148,7 +147,7 @@ func echoingFront(t *testing.T) http.Handler {
 	}))
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	return newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	return newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 }
 
 func echoGet(front http.Handler, host, proto string) string {
@@ -203,7 +202,7 @@ func TestAnUntrustedSchemeIsNotAKeyOfItsOwn(t *testing.T) {
 	}))
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	first := httptest.NewRequest("GET", "http://app.example/news", nil)
 	front.ServeHTTP(httptest.NewRecorder(), first)
 	spelled := httptest.NewRequest("GET", "http://app.example/news", nil)

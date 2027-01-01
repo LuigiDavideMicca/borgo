@@ -1,10 +1,11 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer as createHttpServer, request as ask, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, firefox, test, webkit, type Browser, type Page } from "@playwright/test";
 import { startDev, type DevSession } from "./dev-session";
+import { counts, freePort, hydrated, remove } from "./page";
 
 // Islands of Svelte, Vue and Solid (borgo-framework/adapters), in a browser:
 // the same app rendered by react-dom/server and by borgo's own renderer
@@ -24,9 +25,10 @@ const stop = (proc: ChildProcess) => {
   if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true });
   else proc.kill("SIGINT");
 };
-test.afterAll(() => {
+test.afterAll(async () => {
+  for (const relay of relays) relay.close(), relay.closeAllConnections();
   for (const server of servers) stop(server);
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await remove(...dirs);
 });
 
 const run = (args: string[], cwd: string, env: Record<string, string>) => {
@@ -34,16 +36,6 @@ const run = (args: string[], cwd: string, env: Record<string, string>) => {
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return done.stdout + done.stderr;
 };
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => resolve(port));
-    });
-  });
 
 function app(name: string): string {
   const dir = mkdtempSync(join(repo, "examples", "tasks", `borgo-adapter-islands-${name}-`));
@@ -84,6 +76,31 @@ async function serve(name: string, env: Record<string, string>, files: Record<st
   return { base, dir, log: () => log };
 }
 
+// The same app, where what matches takes longer to come. Not by page.route(), which puts the browser's cache out: react's
+// script moves a late part with the sheet in front of it, and the browser asks its cache for the sheet again. Without one
+// the part stands there for a moment without it, which no visitor sees
+const relays: Server[] = [];
+async function slowly(base: string, what: RegExp, ms: number): Promise<string> {
+  const { hostname, port } = new URL(base);
+  const relay = createHttpServer((asked, answer) => {
+    const on = () => {
+      const further = ask({ hostname, port, path: asked.url, method: asked.method, headers: asked.headers }, (from) => {
+        answer.writeHead(from.statusCode!, from.headers);
+        from.pipe(answer);
+      });
+      // (a browser that has left, or an app that is gone)
+      further.on("error", () => answer.destroy());
+      answer.on("close", () => further.destroy());
+      asked.pipe(further);
+    };
+    if (what.test(asked.url!)) setTimeout(on, ms);
+    else on();
+  });
+  relays.push(relay);
+  await new Promise<void>((done) => relay.listen(0, "127.0.0.1", done));
+  return `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+}
+
 // a refused script or style, a thrown error, a hydration mismatch: each is said here
 const watchErrors = (page: Page) => {
   const errors: string[] = [];
@@ -106,14 +123,8 @@ const markServerButtons = (page: Page) =>
 const fromServer = (page: Page, name: string, nth = 0) => island(page, name, nth).locator("button").evaluate((el) => (el as HTMLElement & { fromServer?: boolean }).fromServer === true);
 
 async function clicks(page: Page, name: string, from: number, nth = 0) {
-  const button = island(page, name, nth).locator("button");
   const word = name.toLowerCase();
-  // the click that finds the island not taken over yet changes nothing
-  await expect(async () => {
-    await button.click();
-    await expect(button).not.toHaveText(`${word} ${from}`, { timeout: 200 });
-  }).toPass();
-  await expect(button).toHaveText(new RegExp(`^${word} ${from + 1}$`));
+  await counts(island(page, name, nth).locator("button"), `${word} ${from}`, `${word} ${from + 1}`);
 }
 
 async function hydratesAll(page: Page, base: string) {
@@ -347,6 +358,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
     test("a client navigation mounts them, and takes them away", async ({ page }) => {
       const errors = watchErrors(page);
       await page.goto(`${served().base}/`);
+      await hydrated(page);
       await page.evaluate(() => ((window as { same?: boolean }).same = true));
       await page.getByRole("link", { name: "hydrated" }).click();
       await clicks(page, "Svelte", 1);
@@ -366,7 +378,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
     test("a part that comes later brings its stylesheet, and is never shown without", async ({ page }) => {
       const errors = watchErrors(page);
       // the sheet takes its time: the button may not be seen before it
-      await page.route("**/assets/island-Late-*.css", async (route) => (await new Promise((r) => setTimeout(r, 700)), route.continue()));
+      const near = await slowly(served().base, /\/assets\/island-Late-[^/]*\.css$/, 700);
       await page.addInitScript(() => {
         const colors: string[] = ((window as { seen?: string[] }).seen = []);
         const look = () => {
@@ -376,7 +388,7 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
         };
         requestAnimationFrame(look);
       });
-      await page.goto(`${served().base}/stream`);
+      await page.goto(`${near}/stream`);
       const button = page.locator("main .late");
       await expect(async () => {
         await button.click();
@@ -414,11 +426,11 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
         await fine.click();
         await expect(fine).toHaveText(/^fine [1-9]/, { timeout: 200 });
       }).toPass();
-      expect(served().log()).toContain("the island Broken failed on the server, and is left to the browser [BORGO_E4162]");
+      await expect.poll(() => served().log()).toContain("the island Broken failed on the server, and is left to the browser [BORGO_E4162]");
     });
 
     test("props a stranger shaped are data: no script, no markup, no attribute of theirs", async ({ page }) => {
-      test.setTimeout(120_000);
+      test.setTimeout(300_000);
       await shaped(page, served().base);
     });
 
@@ -456,14 +468,14 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
 
     test("a prop that is not data stops the page, and says which", async ({ request }) => {
       expect((await request.get(`${served().base}/function`)).status()).toBe(500);
-      expect(served().log()).toContain("props.text is a function");
+      await expect.poll(() => served().log()).toContain("props.text is a function");
     });
   });
 }
 
 for (const [name, served, launch] of [["chromium", () => react, null], ["chromium, borgo's renderer", () => engine, null], ["firefox", () => react, firefox], ["webkit", () => react, webkit]] as const) {
   test(`${name}: markup put in the page mounts no island, though the key of the page is known`, async ({ page: given }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(240_000);
     let browser: Browser | null = null;
     try {
       browser = launch ? await launch.launch() : null;
@@ -516,11 +528,11 @@ for (const [name, served, launch] of [["chromium", () => react, null], ["chromiu
       expect(await table.locator("#put").innerText()).toBe("");
 
       // on a page react hydrates borgo writes none, and none is read
-      const hydrated = await fresh();
-      await putIn(hydrated, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script><a id="__BORGO_ROUTE__"></a><a id="__borgoIslands"></a>`);
-      await hydrated.goto(`${base}/hydrated`);
-      await clicks(hydrated, "Vue", 2);
-      expect(await hydrated.locator("#put").innerText()).toBe("");
+      const whole = await fresh();
+      await putIn(whole, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script><a id="__BORGO_ROUTE__"></a><a id="__borgoIslands"></a>`);
+      await whole.goto(`${base}/hydrated`);
+      await clicks(whole, "Vue", 2);
+      expect(await whole.locator("#put").innerText()).toBe("");
     } finally {
       await browser?.close();
     }
@@ -783,7 +795,7 @@ for (const flags of [[], ["--intarsio"]]) test.describe(["borgo dev", ...flags].
   });
 
   test("props a stranger shaped are data here too, and what is not given is said", async ({ page }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(300_000);
     await shaped(page, dev.base);
     const said: string[] = [];
     page.on("console", (m) => m.type() === "warning" && said.push(m.text()));

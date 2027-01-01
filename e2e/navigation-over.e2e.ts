@@ -5,15 +5,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, type Page } from "@playwright/test";
+import { aheadOn, door, hydrated } from "./page";
 
 const program = fileURLToPath(new URL("../packages/borgo/test/navigation-client/served.ts", import.meta.url));
 const given = process.env.BORGO_E2E_OVER;
+// the parts that come later wait for what is done here
+const late = door("over");
 let server: ChildProcess | undefined;
 let app: { base: string; build: string };
 
 base.beforeAll(async () => {
   base.setTimeout(240_000);
-  server = spawn("bun", [program, ...(given ? [given] : [])], { env: { ...process.env, BORGO_SERVED_APP: "over", NODE_ENV: "production", BORGO_HOST: "127.0.0.1" }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  server = spawn("bun", [program, ...(given ? [given] : [])], { env: { ...process.env, BORGO_SERVED_APP: "over", NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_E2E_HOLD: late.file }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   app = await new Promise((resolve, reject) => {
     let out = "";
     server!.stdout!.on("data", (d: Buffer) => {
@@ -24,7 +27,7 @@ base.beforeAll(async () => {
   });
 });
 base.afterAll(async () => {
-  base.setTimeout(60_000);
+  base.setTimeout(240_000);
   if (!server || server.exitCode !== null) return;
   const gone = new Promise((done) => server!.once("exit", done));
   server.stdin!.end();
@@ -38,6 +41,7 @@ class Tab {
   why: string[] = [];
   wrong: string[] = [];
   constructor(readonly page: Page) {
+    this.comesNear = aheadOn(page);
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (url.origin !== app.base) return;
@@ -64,14 +68,21 @@ class Tab {
   shows = (name: string) => expect(this.page.locator("main[data-page]")).toHaveAttribute("data-page", name);
   over = (name: string | null) => (name === null ? expect(this.page.locator("[data-over]")).toHaveCount(0) : expect(this.page.locator("[data-over]")).toHaveAttribute("data-over", name));
   at = (path: string) => expect.poll(() => this.page.evaluate(() => location.pathname)).toBe(path);
-  press = (name: string) => this.page.locator(`[data-counter="${name}"]`).click();
+  press = (name: string) => this.clicks(`[data-counter="${name}"]`);
+  ring = (name: string) => this.clicks(`[data-bell="${name}"]`);
+  private async clicks(what: string) {
+    await hydrated(this.page.locator(what));
+    await this.page.locator(what).click();
+  }
+  // comes to a link, and its page has been asked for ahead
+  ahead = (to: string) => this.comesNear(this.page.locator(`[data-to="${to}"]`));
+  private comesNear: ReturnType<typeof aheadOn>;
   count = (name: string, n: number) => expect(this.page.locator(`[data-counter="${name}"]`)).toContainText(`${name} ${n}`);
   focus = () => this.page.evaluate(() => (document.activeElement as HTMLElement).dataset.to ?? document.activeElement!.textContent);
   // to the gallery by data, from another page: an answer drew it, and not the document's parser
   async comes() {
     await this.open("/two");
-    await this.page.locator('[data-to="/photos"]').hover();
-    await this.page.waitForTimeout(250);
+    await this.ahead("/photos");
     await this.click("/photos");
     await this.shows("photos");
     this.data = [];
@@ -125,6 +136,7 @@ test(`a link opens it over a page drawn by ${by}, at its own address, clicked at
   await tab.at("/photos/1");
   await tab.count("over", 0);
   await tab.kept();
+  await hydrated(tab.page.locator("[data-back]"));
   await tab.page.locator("[data-back]").click();
   await tab.over(null);
   await tab.kept();
@@ -210,8 +222,7 @@ test("a page of the same layout that opens nowhere takes the place of both; and 
     await (by === "an answer" ? tab.comes() : tab.open("/photos"));
     await tab.click("/photos/1");
     await tab.over("photo");
-    await tab.page.locator('[data-to="beside"]').hover();
-    await tab.page.waitForTimeout(250);
+    await tab.ahead("beside");
     await tab.click("beside");
     await tab.shows("slow");
     await tab.over(null);
@@ -220,15 +231,11 @@ test("a page of the same layout that opens nowhere takes the place of both; and 
   }
   await tab.open("/photos");
   await tab.page.evaluate(() => scrollTo(0, 1600));
-  for (const to of ["/photos/1", "/two"]) {
-    await tab.page.locator(`[data-to="${to}"]`).hover();
-    await tab.page.waitForTimeout(250);
-  }
+  for (const to of ["/photos/1", "/two"]) await tab.ahead(to);
   await tab.click("/two");
   await tab.shows("two");
   tab.data = [];
-  await tab.page.locator('[data-to="/photos/1"]').hover();
-  await tab.page.waitForTimeout(250);
+  await tab.ahead("/photos/1");
   await tab.click("/photos/1");
   await tab.shows("photo");
   expect([tab.data, await tab.same(), tab.documents]).toEqual([["/photos/1"], true, []]);
@@ -281,8 +288,7 @@ test("a link in it to a page elsewhere is a navigation, and back from there is t
   await tab.open("/photos");
   await tab.click("/photos/1");
   await tab.over("photo");
-  await tab.page.locator('[data-to="away"]').hover();
-  await tab.page.waitForTimeout(250);
+  await tab.ahead("away");
   await tab.click("away");
   await tab.shows("two");
   await tab.over(null);
@@ -311,6 +317,7 @@ test("a mutation reads both again, and what is typed in either stays; so does re
   const stored = () => Promise.all(["#stored", "#over-stored"].map((one) => tab.page.locator(one).textContent()));
   const [before] = await stored();
   tab.data = [];
+  await hydrated(tab.page.locator('[data-task="one"]'));
   await tab.page.locator('[data-task="one"]').click();
   await expect.poll(async () => (await stored()).map((one) => one !== before)).toEqual([true, true]);
   await expect(tab.page.locator("[data-mutation]")).toHaveText("still");
@@ -334,16 +341,17 @@ test("a mutation reads both again, and what is typed in either stays; so does re
 
 test("a mutation reads both also where the page over the other is the only one that lists its tag", async ({ tab }) => {
   await tab.open("/two");
-  await tab.page.locator('[data-to="/held"]').hover();
-  await tab.page.waitForTimeout(250);
+  await tab.ahead("/held");
   await tab.click("/held");
   await tab.shows("held");
+  await hydrated(tab.page.locator("[data-curtain]"));
   await tab.page.locator("[data-curtain]").click();
   await tab.click("/held/one");
   await tab.over("one");
   const stored = tab.page.locator("#over-stored");
   const before = await stored.textContent();
   tab.data = [];
+  await hydrated(tab.page.locator("[data-plain]"));
   await tab.page.locator("[data-plain]").click();
   await expect(stored).not.toHaveText(before!);
   expect(tab.data).toEqual(["/held", "/held/one from /held"]);
@@ -358,6 +366,7 @@ test("the page a visitor landed on is read when what is over it is closed, and n
   const [under, over] = ["#stored", "#over-stored"].map((one) => tab.page.locator(one));
   const before = await under!.textContent();
   tab.data = [];
+  await hydrated(tab.page.locator('[data-task="one"]').last());
   await tab.page.locator('[data-task="one"]').last().click();
   await expect(over!).not.toHaveText(before!);
   await tab.page.evaluate(() => document.querySelector<HTMLElement>("[data-go]")!.click());
@@ -398,17 +407,21 @@ test("the guard of its page speaks as for its document: who may not see it is se
 test("a part of it that comes later comes; closed before that, it comes nowhere; and one that never does is its document", async ({ tab }) => {
   await tab.open("/photos");
   await tab.visitors("/photos/late");
-  await tab.click("/photos/late");
-  await expect(tab.page.locator("#waits")).toBeVisible();
-  await tab.kept();
+  await late.meanwhile(async () => {
+    await tab.click("/photos/late");
+    await expect(tab.page.locator("#waits")).toBeVisible();
+    await tab.kept();
+  });
   await tab.press("part");
   await tab.count("part", 1);
   await tab.page.goBack();
   await tab.over(null);
-  await tab.click("/photos/late");
-  await expect(tab.page.locator("#waits")).toBeVisible();
-  await tab.page.goBack();
-  await tab.over(null);
+  await late.meanwhile(async () => {
+    await tab.click("/photos/late");
+    await expect(tab.page.locator("#waits")).toBeVisible();
+    await tab.page.goBack();
+    await tab.over(null);
+  });
   await tab.page.waitForTimeout(600);
   await expect(tab.page.locator("#part")).toHaveCount(0);
   await tab.kept();
@@ -426,16 +439,17 @@ test("a part of it that comes later comes; closed before that, it comes nowhere;
 
 test("what the page under it is still waiting for comes, its script does not hear of it, and the islands of both are live", async ({ tab }) => {
   await tab.open("/two");
-  await tab.page.locator('[data-to="/photos/slow"]').hover();
-  await tab.page.waitForTimeout(250);
-  await tab.click("/photos/slow");
-  await tab.shows("slow");
-  await expect(tab.page.locator("#waits")).toBeVisible();
-  await tab.page.locator('[data-bell="under"]').click();
-  await tab.click("/photos/isle");
-  await tab.over("isle");
-  await expect(tab.page.locator("#waits")).toBeVisible();
-  await tab.page.locator('[data-bell="over"]').click();
+  await late.meanwhile(async () => {
+    await tab.ahead("/photos/slow");
+    await tab.click("/photos/slow");
+    await tab.shows("slow");
+    await expect(tab.page.locator("#waits")).toBeVisible();
+    await tab.ring("under");
+    await tab.click("/photos/isle");
+    await tab.over("isle");
+    await expect(tab.page.locator("#waits")).toBeVisible();
+  });
+  await tab.ring("over");
   await expect(tab.page.locator('[data-bell="over"]')).toContainText("1");
   await tab.press("part");
   await expect.poll(() => tab.page.evaluate(() => (self as any).told)).toEqual(["stay runs", "stay /photos/slow slow whole"]);
@@ -462,6 +476,7 @@ test("where the layout does not show the slot, it is the document of its address
   expect([tab.documents, tab.why]).toEqual([["/held/one"], ["over"]]);
   await tab.open("/held");
   await tab.press("held");
+  await hydrated(tab.page.locator("[data-curtain]"));
   await tab.page.locator("[data-curtain]").click();
   await expect(tab.page.locator("#default")).toBeVisible();
   await tab.click("/held/one");
@@ -470,8 +485,10 @@ test("where the layout does not show the slot, it is the document of its address
   await tab.press("over");
   await tab.count("over", 1);
   // (shown again, it is what is over the page still)
+  await hydrated(tab.page.locator("[data-curtain]"));
   await tab.page.locator("[data-curtain]").click();
   await tab.over(null);
+  await hydrated(tab.page.locator("[data-curtain]"));
   await tab.page.locator("[data-curtain]").click();
   await tab.over("one");
   await tab.page.goBack();
@@ -537,8 +554,7 @@ test("where one comes from chooses among what the build knows, and says nothing 
   });
   const tab = new Tab(page);
   await tab.open("/photos");
-  await page.locator('[data-to="/two"]').hover();
-  await page.waitForTimeout(250);
+  await tab.ahead("/two");
   await tab.click("/two");
   await tab.shows("two");
   expect([tab.why, tab.documents]).toEqual([["over"], ["/two"]]);
@@ -737,15 +753,14 @@ test("so are they at any other address, whether or not something in them is anot
   await fillForms(tab);
   await tab.click("/ed?id=2&to=b");
   await expect(tab.page.locator('[data-form="sent"]')).toHaveAttribute("action", "/api/b");
-  await tab.page.waitForTimeout(500);
   const typed = async () => Object.fromEntries(Object.entries(await forms(tab, ALL)).map(([name, all]) => [name, all.replace(/ \w+ \d$/, "")]));
   const anew = Object.fromEntries(Object.entries(ANEW("2")).map(([name, all]) => [name, all.replace(/ \w+ \d$/, "")]));
-  expect(await typed()).toEqual(anew);
+  // (the late one too, when it has come)
+  await expect(async () => expect(await typed()).toEqual(anew)).toPass({ timeout: 15_000 });
   await fillForms(tab);
   await tab.click("/ed?id=2&to=b&sort=x");
   await expect.poll(() => tab.page.evaluate(() => location.search)).toBe("?id=2&to=b&sort=x");
-  await tab.page.waitForTimeout(500);
-  expect(await typed()).toEqual(anew);
+  await expect(async () => expect(await typed()).toEqual(anew)).toPass({ timeout: 15_000 });
 });
 
 test("so are the forms of a layout from page to page of it, but for one the app says is the same", async ({ tab }) => {

@@ -88,7 +88,7 @@ async function same(browser: Browser, open: { page: Page; said: string[] }, at: 
     for (const { page } of [open, fresh]) if (island) await expect(page.getByTestId("tick").first()).toBeVisible();
     // but for the island's count: the page that was open may have kept it
     const looks = async (page: Page) => (await drawn(page)).replace(/TICK-0 \d+/g, "TICK-0");
-    await expect(async () => expect(await looks(open.page), step).toBe(await looks(fresh.page))).toPass({ timeout: 5_000 });
+    await expect(async () => expect(await looks(open.page), step).toBe(await looks(fresh.page))).toPass({ timeout: 30_000 });
     for (const [name, { page, said }] of Object.entries({ open, fresh })) {
       const counts = await page.evaluate(() => ({ reacts: (window as any).__reacts?.size, ran: (window as any).__ran ?? {} }));
       expect(counts.reacts, `${step}: Reacts in the ${name} page`).toBe(1);

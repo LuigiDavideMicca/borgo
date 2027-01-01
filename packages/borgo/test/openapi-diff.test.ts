@@ -947,12 +947,18 @@ describe("a comparison that did not finish is not an answer", () => {
     expect(r).toMatchObject({ ok: false, complete: false });
   });
 
+  // what it worked, not what it waited for a processor others were using
+  const worked = (since: NodeJS.CpuUsage) => {
+    const { user, system } = process.cpuUsage(since);
+    return (user + system) / 1000;
+  };
+
   test("the cost is bounded: 2,000 compositions over one large shared schema, in time and in steps", () => {
     const bigS: Json = { type: "object", properties: Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`f${i}`, { type: "string" }])) };
     const cc = (v: number): Json => doc(null, obj(Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`p${i}`, { oneOf: [{ $ref: "#/components/schemas/Big" }], maxLength: v }]))), {}, { Big: bigS });
-    const started = performance.now();
+    const started = process.cpuUsage();
     const result = compareDocuments(cc(1), cc(2));
-    const ms = performance.now() - started;
+    const ms = worked(started);
     expect(ms).toBeLessThan(5000);
     expect(result.complete).toBe(true);
     expect(result.steps).toBeLessThan(10_000);
@@ -964,10 +970,11 @@ describe("a comparison that did not finish is not an answer", () => {
   test("the work of telling schemas apart has one budget for the run", () => {
     // every property a different composition over a schema of its own: nothing to remember
     const each = (v: number): Json => doc(null, obj(Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`p${i}`, { oneOf: [obj(Object.fromEntries(Array.from({ length: 4000 }, (_, j) => [`f${i}_${j}`, str])))], maxLength: v }]))));
-    const started = performance.now();
-    const result = compareDocuments(each(1), each(2));
-    expect(performance.now() - started).toBeLessThan(20_000);
+    // judged by its steps, the same on every machine: seconds only say how busy this one is
+    const result = compareDocuments(each(1), each(2), { timeoutMs: 110_000 });
+    expect(result.canonSteps).toBeGreaterThanOrEqual(DIFF_LIMITS.canonTotal);
     expect(result.canonSteps).toBeLessThanOrEqual(DIFF_LIMITS.canonTotal + DIFF_LIMITS.canon);
+    expect(result.changes.at(-1)).toMatchObject({ class: "incomplete", rule: "response-too-large" });
     expect(result.complete).toBe(false);
     expect(diffReport(result.changes).ok).toBe(false);
   }, 120_000);

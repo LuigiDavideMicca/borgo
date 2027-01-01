@@ -164,7 +164,7 @@ func TestThePublicPortHandsAHandlerItsIDItsLabelAndItsCollector(t *testing.T) {
 	})
 	u, _ := url.Parse("http://127.0.0.1:1")
 	m := newMetrics(time.Now())
-	front := newFrontHandler(Middleware(mux), frontOptions{metrics: m}, u, testInternalKey, time.Second)
+	front := newFrontHandler(Middleware(mux), frontOptions{metrics: m}, u, testInternalKey, testRenderWait)
 	for range 2 {
 		got = seen{}
 		w := httptest.NewRecorder()

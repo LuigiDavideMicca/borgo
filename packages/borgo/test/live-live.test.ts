@@ -114,6 +114,8 @@ export const Holds = keep("holds", { revalidate: "manual" }, () => <s><Menu /></
   "pages/whole.tsx": page(`<Menu /><p>n {0} é <Id /></p><Cart of="</b><!--x-->" /><p>end</p>`),
   "pages/part.tsx": page(`<Menu /><p>n {0} é <Id /></p><Cart of="</b><!--x-->" /><p>end</p>`, kept),
   "pages/slow.tsx": page(`<p>first</p><Slow ms={props.q === "never" ? 60_000 : 700} of="one" /><p>between</p><Slow ms={250} of="two" /><Cart of="quick" /><p>end</p>`, `${kept}\n${query}`),
+  // the same, for a look at what leaves before its parts do
+  "pages/later.tsx": page(`<p>first</p><Slow ms={3_000} of="one" /><p>between</p><Slow ms={1_500} of="two" /><Cart of="quick" /><p>end</p>`, `${kept}\n${query}`),
   "pages/does.tsx": page(`<p>first</p><Does what={props.q} /><Cart of="other" />`, `${kept}\n${query}`),
   "pages/does-whole.tsx": page(`<p>first</p><Does what={props.q} />`, query),
   "pages/form.tsx": page(`<Form />`, kept),
@@ -211,22 +213,23 @@ describe.skipIf(!servable)("live components, served", () => {
   });
 
   test("the kept part leaves at once, a slow part comes at the end, and a quick one stands in its place", async () => {
-    await web.kept("/slow");
-    const { seen, done } = raw(web.port, "/slow", `Accept-Encoding: identity\r\nCookie: ${ada}\r\n`);
+    await web.kept("/later");
+    const { seen, done } = raw(web.port, "/later", `Accept-Encoding: identity\r\nCookie: ${ada}\r\n`);
     const all = (await done).slice();
     expect(seen[0]!.text).toContain("<p>first</p>");
     expect(seen[0]!.text).not.toContain("between");
-    expect(seen[0]!.at).toBeLessThan(500);
-    const early = seen.filter((one) => one.at < 600).map((one) => one.text).join("");
+    // (before the quicker of the slow two, which takes a second and a half)
+    expect(seen[0]!.at).toBeLessThan(1_500);
+    const early = seen.slice(0, seen.findIndex((one) => one.text.includes("slow two"))).map((one) => one.text).join("");
     expect(early).toContain("<em>wait</em>");
     expect(early).toContain("<p>end</p>");
     expect(early).toMatch(/<b>cart(?:<!-- -->| )*quick/);
     expect(plain(all).indexOf("<b>slow two")).toBeGreaterThan(plain(all).indexOf("<p>end"));
     expect(plain(all).indexOf("<b>slow two")).toBeLessThan(plain(all).indexOf("<b>slow one"));
-    const html = (await web.get("/slow", bob)).text;
+    const html = (await web.get("/later", bob)).text;
     expect(plain(settled(html))).toContain(`<main><p>first</p><b>slow one bob</b><p>between</p><b>slow two bob</b><b>cart quick bob</b><p>end</p></main>`);
     // the script that moves it has the nonce of this answer
-    const { headers, text } = await web.get("/slow", ada);
+    const { headers, text } = await web.get("/later", ada);
     const nonce = /'nonce-([^']+)'/.exec(headers.get("content-security-policy")!)![1]!;
     for (const [, tag] of text.matchAll(/<script([^>]*)>/g)) expect(tag).toContain(`nonce="${nonce}"`);
   });
@@ -392,11 +395,11 @@ describe.skipIf(!servable)("live components, served", () => {
   });
 
   test("HEAD asks for no part, and a navigation by data is drawn whole", async () => {
-    await web.kept("/slow");
+    await web.kept("/later");
     const began = Date.now();
-    const head = await web.get("/slow", ada, { method: "HEAD" });
+    const head = await web.get("/later", ada, { method: "HEAD" });
     expect([head.status, head.text, head.cache]).toEqual([200, "", "hit"]);
-    expect(Date.now() - began).toBeLessThan(600);
+    expect(Date.now() - began).toBeLessThan(1_400);
   });
 
   test("nobody but the front may ask for parts, and a visitor's word for the front's is dropped", async () => {
@@ -491,7 +494,7 @@ describe.skipIf(!servable)("live components, served", () => {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(`${app.dir}/lib/word.ts`, `export const WORD = "new";\n`);
     await app.borgo("build");
-    const [during, reloaded] = [web.get("/again", ada), Bun.sleep(300).then(() => app.borgo("reload"))];
+    const [during, reloaded] = [web.get("/again", ada), Bun.sleep(1_000).then(() => app.borgo("reload"))];
     const words = (html: string) => [...plain(settled(html)).matchAll(/<p>(\w+)<\/p>|slow (\w+) \w+/g)].map((one) => one[1] ?? one[2]);
     expect(words((await during).text)).toEqual(["old", "old"]);
     await reloaded;

@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { remove } from "./page";
 
 // e2e/fixtures/one-store, in a browser, for what a build's files cannot show:
 //
@@ -24,13 +25,13 @@ const dirs: string[] = [];
 const servers: ChildProcess[] = [];
 
 const run = (args: string[], cwd: string) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
 };
 
 const stop = (proc: ChildProcess) => {
   if (!proc.pid) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true });
   else proc.kill("SIGINT");
 };
 
@@ -47,6 +48,7 @@ async function serve(name: keyof typeof PORTS, config?: string): Promise<string>
   const { port, api } = PORTS[name];
   servers.push(
     spawn("bun", [cli, "start"], {
+      windowsHide: true,
       cwd: dir,
       stdio: ["ignore", log, log],
       env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(api), BORGO_ORIGIN: `http://127.0.0.1:${port}` },
@@ -76,9 +78,9 @@ test.beforeAll(async () => {
   apart = await serve("apart", 'import { defineClient } from "borgo-framework";\n\nexport const client = defineClient({});\n');
 });
 
-test.afterAll(() => {
+test.afterAll(async () => {
   for (const server of servers) stop(server);
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await remove(...dirs);
 });
 
 // a refused script or a thrown error is a failure here, wherever it happens

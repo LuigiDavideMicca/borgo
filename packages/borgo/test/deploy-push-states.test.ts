@@ -235,10 +235,10 @@ describe.skipIf(!boxed)("the connection dies", () => {
     const { b, first } = await withOne();
     const o = b.options();
     const lines: string[] = [];
-    const env = { ...process.env, ...b.env, FAKE_BUILD_SLEEP: "6" };
+    const env = { ...process.env, ...b.env, FAKE_BUILD_SLEEP: "25" };
     let error: unknown;
     try {
-      // a transport whose every step may take two seconds; the build takes six
+      // a transport whose every step may take ten seconds; the build takes twenty-five
       await deployPush(o, { dir: b.app, log: (l) => lines.push(l), now: () => new Date(Date.UTC(2026, 11, 24, 11, 0, 0)), transport: sshTransport(o, [process.execPath, join(import.meta.dir, "fixtures-deploy", "fake-ssh.ts")], 2500, env) });
     } catch (e) {
       error = e;
@@ -251,7 +251,7 @@ describe.skipIf(!boxed)("the connection dies", () => {
     expect(b.read("current")).toBe(first);
     expect(b.running()).toBe(first);
     // the build the box was left with ends by itself
-    await Bun.sleep(7000);
+    await Bun.sleep(18_000);
     expect((await b.push({ unlock: true })).code).toBe(0);
     expect((await b.push()).code).toBe(0);
   });

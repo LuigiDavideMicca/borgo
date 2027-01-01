@@ -89,12 +89,19 @@ func navRenderer(t testing.TB, on bool) (*url.URL, *atomic.Int64) {
 
 func navFront(t testing.TB, on bool, opts frontOptions) (http.Handler, *atomic.Int64) {
 	t.Helper()
+	return navFrontFor(t, on, opts, testRenderWait)
+}
+
+// navFrontFor is navFront for a test whose render does not end: wait is the
+// time it has
+func navFrontFor(t testing.TB, on bool, opts frontOptions, wait time.Duration) (http.Handler, *atomic.Int64) {
+	t.Helper()
 	u, renders := navRenderer(t, on)
 	if opts.isr == nil {
 		opts.isr = newIsr(nil, nil, func(string) {})
 	}
 	opts.trusted = trustAll
-	front := newFrontHandler(apiUnderTest(), opts, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), opts, u, testInternalKey, wait)
 	// the table is read by the first request that could be a page
 	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/plain", nil))
 	renders.Store(0)
@@ -601,8 +608,8 @@ func TestAMirrorKeepsNoAnswer(t *testing.T) {
 }
 
 func TestThePageThatDrawsNothingEndsLikeItsDocument(t *testing.T) {
-	front, _ := navFront(t, true, frontOptions{})
-	// (navFront gives a render one second)
+	// a second for a render that would take three
+	front, _ := navFrontFor(t, true, frontOptions{}, time.Second)
 	document, answer := navGet(front, "GET", "app.example", "/slow"), navGet(front, "GET", "app.example", navTarget("/slow"), navigationHeader, "1")
 	if document.Code < 500 || answer.Code != document.Code || isAnswer(answer) {
 		t.Errorf("a render past its time: the document %d, the answer %d %q", document.Code, answer.Code, answer.Body.String())

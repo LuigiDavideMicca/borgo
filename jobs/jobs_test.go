@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 )
@@ -393,33 +394,37 @@ func TestAQueueWithNoPollAndNoLogfStarts(t *testing.T) {
 func TestTheEndOfARunIsWrittenOnceTheDatabaseIsBack(t *testing.T) {
 	defer func(d []time.Duration) { writeAgain = d }(writeAgain)
 	writeAgain = []time.Duration{time.Millisecond, time.Millisecond}
-	d := &flakyDriver{fail: 2}
-	db := sql.OpenDB(d)
-	defer db.Close()
-	q := New(db)
-	var said atomic.Int32
-	q.Logf = func(string, ...any) { said.Add(1) }
-	q.runs, q.cancelRuns = context.WithCancel(context.Background())
-	q.sq, _ = q.queries()
-	q.finish(1, "c", time.Now().Add(time.Hour))
-	if d.execs != 3 || said.Load() != 0 {
-		t.Errorf("written at try %d, %d lines logged", d.execs, said.Load())
-	}
-	// a database that stays away is given up on when the job is no longer
-	// this run's, and not before: three tries were not what a run that
-	// succeeded is owed
-	d.execs, d.fail = 0, 1<<30
-	q.finish(1, "c", time.Now().Add(60*time.Millisecond))
-	if d.execs < 10 || said.Load() != 1 {
-		t.Errorf("tried %d times in sixty milliseconds a millisecond apart, %d lines logged", d.execs, said.Load())
-	}
-	// and a shutdown past its grace does not wait
-	d.execs, writeAgain = 0, []time.Duration{time.Hour}
-	q.cancelRuns()
-	q.finish(1, "c", time.Now().Add(time.Hour))
-	if d.execs != 1 {
-		t.Errorf("tried %d times after the grace", d.execs)
-	}
+	// on a clock that moves only when everybody waits for it: how many tries
+	// fit in a hold is the queue's to say, and not the machine's
+	synctest.Test(t, func(t *testing.T) {
+		d := &flakyDriver{fail: 2}
+		db := sql.OpenDB(d)
+		defer db.Close()
+		q := New(db)
+		var said atomic.Int32
+		q.Logf = func(string, ...any) { said.Add(1) }
+		q.runs, q.cancelRuns = context.WithCancel(context.Background())
+		q.sq, _ = q.queries()
+		q.finish(1, "c", time.Now().Add(time.Hour))
+		if d.execs != 3 || said.Load() != 0 {
+			t.Errorf("written at try %d, %d lines logged", d.execs, said.Load())
+		}
+		// a database that stays away is given up on when the job is no longer
+		// this run's, and not before: three tries were not what a run that
+		// succeeded is owed
+		d.execs, d.fail = 0, 1<<30
+		q.finish(1, "c", time.Now().Add(60*time.Millisecond))
+		if d.execs < 59 || d.execs > 61 || said.Load() != 1 {
+			t.Errorf("tried %d times in sixty milliseconds a millisecond apart, %d lines logged", d.execs, said.Load())
+		}
+		// and a shutdown past its grace does not wait
+		d.execs, writeAgain = 0, []time.Duration{time.Hour}
+		q.cancelRuns()
+		q.finish(1, "c", time.Now().Add(time.Hour))
+		if d.execs != 1 {
+			t.Errorf("tried %d times after the grace", d.execs)
+		}
+	})
 }
 
 type flakyDriver struct{ fail, execs int }

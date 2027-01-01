@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
@@ -254,58 +255,57 @@ func TestTheOldBuildGivesNothingToEverybodyAfterAReload(t *testing.T) {
 
 // two builds behind one address, answering in turn: one guards the page
 func TestTablesInTurnPurgeAPathNowAndThen(t *testing.T) {
-	was := tenant.On()
-	tenant.Set(true)
-	t.Cleanup(func() { tenant.Set(was) })
-	isolateRegistry(t)
-	var mu sync.Mutex
-	purges := map[string][]time.Time{}
-	OnPurge(func(p Purge) {
-		mu.Lock()
-		purges[p.Kind+" "+p.Value] = append(purges[p.Kind+" "+p.Value], time.Now())
-		mu.Unlock()
-	})
-	t.Cleanup(func() { purgeHookMu.Lock(); purgeHook = nil; purgeHookMu.Unlock() })
-	defer startPurges(nil).stop()
-	i := newIsr(nil, nil, func(string) {})
-	// a clock that runs twenty times as fast: the ten seconds are half a second
-	began := time.Now()
-	i.now = func() time.Time { return began.Add(20 * time.Since(began)) }
-	i.purgeAfter = func(d time.Duration, f func()) { time.AfterFunc(d/20, f) }
-	open := []policyEntry{{pattern: "/a", policy: &isrPolicy{pattern: "/a"}}, {pattern: "/b", policy: &isrPolicy{pattern: "/b"}}}
-	guarded := []policyEntry{{pattern: "/a", policy: &isrPolicy{pattern: "/a", guarded: true}}, {pattern: "/b", policy: &isrPolicy{pattern: "/b", guarded: true}}}
-	var last time.Time
-	for time.Since(began) < 1200*time.Millisecond {
-		last = time.Now()
-		i.newTable(open, guarded)
-		i.newTable(guarded, open)
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(1200 * time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	for _, of := range []string{"path /a", "path /b", purgeKindTag + " " + everyTenantTag} {
-		at := purges[of]
-		if len(at) < 2 || len(at) > 4 {
-			t.Errorf("%s: purged %d times", of, len(at))
-		} else if at[len(at)-1].Before(last) {
-			t.Errorf("%s: not after the last change", of)
-		} else if at[0].Sub(began) > 300*time.Millisecond {
-			t.Errorf("%s: the first was not at once", of)
+	synctest.Test(t, func(t *testing.T) {
+		was := tenant.On()
+		tenant.Set(true)
+		t.Cleanup(func() { tenant.Set(was) })
+		isolateRegistry(t)
+		var mu sync.Mutex
+		purges := map[string][]time.Time{}
+		OnPurge(func(p Purge) {
+			mu.Lock()
+			purges[p.Kind+" "+p.Value] = append(purges[p.Kind+" "+p.Value], time.Now())
+			mu.Unlock()
+		})
+		t.Cleanup(func() { purgeHookMu.Lock(); purgeHook = nil; purgeHookMu.Unlock() })
+		defer startPurges(nil).stop()
+		i := newIsr(nil, nil, func(string) {})
+		began := time.Now()
+		open := []policyEntry{{pattern: "/a", policy: &isrPolicy{pattern: "/a"}}, {pattern: "/b", policy: &isrPolicy{pattern: "/b"}}}
+		guarded := []policyEntry{{pattern: "/a", policy: &isrPolicy{pattern: "/a", guarded: true}}, {pattern: "/b", policy: &isrPolicy{pattern: "/b", guarded: true}}}
+		var last time.Time
+		for time.Since(began) < 24*time.Second {
+			last = time.Now()
+			i.newTable(open, guarded)
+			i.newTable(guarded, open)
+			time.Sleep(100 * time.Millisecond)
 		}
-	}
-	if len(purges) != 3 {
-		t.Errorf("%v", purges)
-	}
-	// and what was purged long ago is not remembered
-	i.now = func() time.Time { return began.Add(time.Hour) }
-	i.newTable(open, guarded[:1])
-	if n := len(i.tablePurges); n != 3 {
-		t.Errorf("%d paths are remembered", n)
-	}
-	i.now = func() time.Time { return began.Add(2 * time.Hour) }
-	i.newTable(open[:1], nil)
-	if n := len(i.tablePurges); n != 2 {
-		t.Errorf("%d paths are remembered", n)
-	}
+		time.Sleep(24 * time.Second)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, of := range []string{"path /a", "path /b", purgeKindTag + " " + everyTenantTag} {
+			at := purges[of]
+			if len(at) < 2 || len(at) > 4 {
+				t.Errorf("%s: purged %d times", of, len(at))
+			} else if at[len(at)-1].Before(last) {
+				t.Errorf("%s: not after the last change", of)
+			} else if at[0].Sub(began) > 6*time.Second {
+				t.Errorf("%s: the first was not at once", of)
+			}
+		}
+		if len(purges) != 3 {
+			t.Errorf("%v", purges)
+		}
+		// and what was purged long ago is not remembered
+		i.now = func() time.Time { return began.Add(time.Hour) }
+		i.newTable(open, guarded[:1])
+		if n := len(i.tablePurges); n != 3 {
+			t.Errorf("%d paths are remembered", n)
+		}
+		i.now = func() time.Time { return began.Add(2 * time.Hour) }
+		i.newTable(open[:1], nil)
+		if n := len(i.tablePurges); n != 2 {
+			t.Errorf("%d paths are remembered", n)
+		}
+	})
 }

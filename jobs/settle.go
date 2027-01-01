@@ -248,7 +248,24 @@ func (q *Queue) oweFrom(id int64) {
 func (q *Queue) waitingAfter(ctx context.Context, from int64) (ids []int64, moves []bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, statementDeadline)
 	defer cancel()
-	rows, err := q.db.QueryContext(ctx, q.sq.after.settleable, from)
+	query := q.db.QueryContext
+	if q.Backend != SQLite {
+		// Without postgres' compiler. It goes by the cost the planner reckons,
+		// and once the tables are analyzed with thousands of jobs waiting for
+		// one, that is a hundred times what the statement does: compiled anew
+		// each time, a thousand jobs took 300 ms to read and not 15, and a job
+		// at the end of 25,000 was seconds late
+		tx, err := q.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `set local jit = off`); err != nil {
+			return nil, nil, err
+		}
+		query = tx.QueryContext
+	}
+	rows, err := query(ctx, q.sq.after.settleable, from)
 	if err != nil {
 		return nil, nil, err
 	}

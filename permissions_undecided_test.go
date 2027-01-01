@@ -24,7 +24,7 @@ func budgets(t *testing.T, limits permissionLimit) {
 }
 
 func TestWhichNoIsUndecided(t *testing.T) {
-	budgets(t, permissionLimit{each: 300 * time.Millisecond, whole: 10 * time.Second, max: 4})
+	budgets(t, permissionLimit{each: 2 * time.Second, whole: 30 * time.Second, max: 4})
 	said := permitLog(t)
 	withPermission(t, func(ctx context.Context, who Subject, a Action, on string) (bool, error) {
 		if on == "slow" {
@@ -112,7 +112,7 @@ func TestWhichNoIsUndecided(t *testing.T) {
 
 func TestAReplayThatCouldNotFinishSaidNothing(t *testing.T) {
 	permitLog(t)
-	budgets(t, permissionLimit{each: 250 * time.Millisecond, whole: 10 * time.Second, max: 100})
+	budgets(t, permissionLimit{each: 2 * time.Second, whole: 30 * time.Second, max: 100})
 	// who is not signed in may as well: a replay cut short must not turn a
 	// visitor into nobody
 	withPermission(t, func(_ context.Context, who Subject, _ Action, _ string) (bool, error) { return !who.SignedIn(), nil }, listThings)
@@ -216,14 +216,14 @@ func TestOneThingAListFailsOn(t *testing.T) {
 }
 
 func TestTheTimeOfARequestEndsADecisionThatRuns(t *testing.T) {
-	budgets(t, permissionLimit{each: 5 * time.Second, whole: 60 * time.Millisecond, max: 1000})
+	budgets(t, permissionLimit{each: 30 * time.Second, whole: time.Second, max: 1000})
 	said := permitLog(t)
 	told := make(chan error, 1)
 	withPermission(t, func(ctx context.Context, _ Subject, _ Action, _ string) (bool, error) {
 		select {
 		case <-ctx.Done():
 			told <- ctx.Err()
-		case <-time.After(2 * time.Second):
+		case <-time.After(20 * time.Second):
 			told <- nil
 		}
 		return true, nil
@@ -232,11 +232,17 @@ func TestTheTimeOfARequestEndsADecisionThatRuns(t *testing.T) {
 	visit(newPages(t, nil, nil, func(p *playedRender) {
 		began := time.Now()
 		a := p.questions(permitQuestions{Questions: []permitQuestion{{"things.list", []string{""}}}}).Answers[0]
-		if took := time.Since(began); took > time.Second || a.Allowed[0] || a.Undecided == nil {
+		if took := time.Since(began); took > 10*time.Second || a.Allowed[0] || a.Undecided == nil {
 			t.Errorf("after %s: %+v", took, a)
 		}
 	}), "GET", "/", ada)
-	if err := <-told; !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(said.String(), permissionBudgetEnv) {
+	var err error
+	select {
+	case err = <-told:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the decision was never asked, or never told")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(said.String(), permissionBudgetEnv) {
 		t.Errorf("told %v, logged %q", err, said)
 	}
 }

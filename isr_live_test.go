@@ -84,6 +84,15 @@ func (s *liveService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// partsWait is how long a page waits for its parts in this test. Called before
+// the front is made, which is then closed before the old time is back
+func partsWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := liveInPlace
+	liveInPlace = d
+	t.Cleanup(func() { liveInPlace = was })
+}
+
 func letIn(w http.ResponseWriter, line func(string)) {
 	w.Header().Set(liveHeader, "1")
 	line(`["v"]`)
@@ -93,14 +102,14 @@ func liveFront(t *testing.T, s *liveService) (*isr, *httptest.Server, func()) {
 	t.Helper()
 	renderer := httptest.NewServer(s)
 	t.Cleanup(renderer.Close)
-	return frontOf(t, renderer)
+	return frontOf(t, renderer, testRenderWait)
 }
 
-func frontOf(t *testing.T, renderer *httptest.Server) (*isr, *httptest.Server, func()) {
+func frontOf(t *testing.T, renderer *httptest.Server, wait time.Duration) (*isr, *httptest.Server, func()) {
 	t.Helper()
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, 3*time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, wait))
 	t.Cleanup(front.Close)
 	return pages, front, renderer.Close
 }
@@ -260,7 +269,7 @@ func TestLivePartsNeverReachASharedCache(t *testing.T) {
 		}
 		renderer := httptest.NewServer(s)
 		u, _ := url.Parse(renderer.URL)
-		front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{cdn: true, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second))
+		front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{cdn: true, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait))
 		for range 2 {
 			res, _ := fetchLive(t, front.URL)
 			shared := false
@@ -498,9 +507,17 @@ func TestALivePageComesBackFromDiskWithItsFrame(t *testing.T) {
 
 func guardedFront(t *testing.T, answer func(w http.ResponseWriter, r *http.Request, line func(string))) (*liveService, *httptest.Server, func()) {
 	t.Helper()
+	return guardedFrontFor(t, testRenderWait, answer)
+}
+
+// guardedFrontFor is guardedFront where a render has its own time
+func guardedFrontFor(t *testing.T, wait time.Duration, answer func(w http.ResponseWriter, r *http.Request, line func(string))) (*liveService, *httptest.Server, func()) {
+	t.Helper()
 	s := &liveService{html: liveHTML, answer: answer, guarded: true}
 	s.frame = strings.Replace(liveFrame(liveHTML, "FALLBACK-A", "FALLBACK-B"), `"guarded":false`, `"guarded":true`, 1)
-	_, front, down := liveFront(t, s)
+	renderer := httptest.NewServer(s)
+	t.Cleanup(renderer.Close)
+	_, front, down := frontOf(t, renderer, wait)
 	return s, front, down
 }
 
@@ -534,6 +551,9 @@ func noneOfTheCopy(t *testing.T, name, all string) {
 }
 
 func TestNotAByteOfTheCopyBeforeTheVerdict(t *testing.T) {
+	// shorter than the guards take, which is not to count, and long enough for
+	// what follows their word at once
+	partsWait(t, 500*time.Millisecond)
 	_, front, _ := guardedFront(t, func(w http.ResponseWriter, r *http.Request, line func(string)) {
 		if r.Header.Get("Cookie") == "" {
 			http.NewResponseController(w).Flush() // (the first bytes of a refusal are its own)
@@ -631,7 +651,7 @@ func TestNoVerdictIsNoCopy(t *testing.T) {
 		},
 		"an interim 200": hijacked("HTTP/1.1 100 Continue\r\nX-Borgo-Live: 1\r\n\r\n"),
 	} {
-		_, front, _ := guardedFront(t, answer)
+		_, front, _ := guardedFrontFor(t, 3*time.Second, answer)
 		for range 2 {
 			all, _ := socketOf(t, front.URL, "/", "")
 			if !strings.Contains(all, "HTTP/1.1 50") || strings.Contains(all, "HTTP/1.1 200") {

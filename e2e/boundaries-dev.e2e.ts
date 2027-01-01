@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { hydrated, quiet } from "./page";
 
 // The pages of e2e/fixtures/boundaries-pages under `borgo dev` with BORGO_SSR=react: the document of a server page
 // is react-dom/server's, with the same records and markers (boundaries-react.ts), and the bundles are React's
@@ -26,9 +27,10 @@ test.beforeAll(async () => {
   dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-boundaries-dev-"));
   cpSync(join(repo, "e2e", "fixtures", "boundaries-pages"), dir, { recursive: true });
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
-  const tidy = spawnSync("go", ["mod", "tidy"], { cwd: dir, encoding: "utf8" });
+  const tidy = spawnSync("go", ["mod", "tidy"], { windowsHide: true, cwd: dir, encoding: "utf8" });
   if (tidy.status !== 0) throw new Error("go mod tidy failed:\n" + tidy.stderr);
   server = spawn("bun", [cli, "dev"], {
+    windowsHide: true,
     cwd: dir,
     shell: process.platform === "win32",
     stdio: "ignore",
@@ -47,7 +49,7 @@ test.beforeAll(async () => {
 test.afterAll(() => {
   // the process first, its files after: a watcher still alive would rebuild what is being removed
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
   }
   if (dir) {
@@ -56,7 +58,7 @@ test.afterAll(() => {
         rmSync(dir, { recursive: true, force: true });
         break;
       } catch {
-        spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"]);
+        spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"], { windowsHide: true });
       }
     }
   }
@@ -72,12 +74,13 @@ async function visit(page: Page, path: string, clicks: string[]): Promise<Seen> 
   page.on("console", told);
   await page.goto(base + path, { waitUntil: "load" });
   await page.waitForFunction(() => (window as unknown as { __LOG?: string[] }).__LOG !== undefined || document.querySelector("button") !== null, null, { timeout: 30_000 });
-  await page.waitForTimeout(500);
+  for (const selector of new Set(clicks)) await hydrated(page.locator(selector));
   for (const selector of clicks) {
     await page.locator(selector).first().click({ timeout: 5_000 });
-    await page.waitForTimeout(80);
+    await quiet(page);
   }
   await page.waitForTimeout(300);
+  await quiet(page);
   const seen = await page.evaluate(() => {
     const write = (node: Node): string => {
       if (node.nodeType === 3) return node.nodeValue || "";

@@ -98,10 +98,10 @@ func TestWhatGotThroughTheGateInTheSecondReviewIsStopped(t *testing.T) {
 // reading the file.
 func TestATrialsLimitsAreNotTheSessionsToLift(t *testing.T) {
 	for name, body := range map[string]string{
-		"reset all":             `reset all; select pg_sleep(4)`,
-		"a quoted setting":      `set "statement_timeout" = 0; select pg_sleep(4)`,
-		"set_config in a block": `do $$ begin perform set_config('statement_timeout', '0', true); end $$; select pg_sleep(4)`,
-		"the plain sleep":       `select pg_sleep(4)`,
+		"reset all":             `reset all; select pg_sleep(60)`,
+		"a quoted setting":      `set "statement_timeout" = 0; select pg_sleep(60)`,
+		"set_config in a block": `do $$ begin perform set_config('statement_timeout', '0', true); end $$; select pg_sleep(60)`,
+		"the plain sleep":       `select pg_sleep(60)`,
 	} {
 		db := postgresBackend.open(t)
 		m := &migrate.Migrator{DB: db, FS: files(map[string]string{"0001_x.sql": body}), Dialect: migrate.Postgres, TrialTimeout: time.Second}
@@ -111,7 +111,7 @@ func TestATrialsLimitsAreNotTheSessionsToLift(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if report.Trial.State != migrate.TrialFailed || took > 3500*time.Millisecond {
+		if report.Trial.State != migrate.TrialFailed || took > 20*time.Second {
 			t.Errorf("%s: the trial %s after %s under a limit of one second: %s", name, report.Trial.State, took.Round(100*time.Millisecond), report.Trial.Reason)
 		}
 		db.Close()

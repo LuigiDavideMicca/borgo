@@ -1,10 +1,12 @@
 import { expect, test } from "@playwright/test";
+import { hydrated } from "./page";
 
 // A page that throws while rendering in the browser used to take the whole
 // tree with it: an empty page and nothing to click.
 test("a page that throws is replaced by its ErrorBoundary, and the layout stays", async ({ page }) => {
   await page.goto("/fragile");
   await expect(page.getByTestId("shelf")).toHaveText("The shelf holds.");
+  await hydrated(page);
   await page.getByTestId("break").click();
   await expect(page.getByTestId("broke")).toHaveText("the shelf gave way");
   // the frame around the page is still there, and still works
@@ -30,6 +32,7 @@ test("a page says its own language on <html>, and the next page has the shell's 
   expect(html.match(/<html[^>]*>/)![0].match(/lang=/g)).toHaveLength(1);
   await page.goto("/fragile");
   expect(await page.evaluate(() => document.documentElement.lang)).toBe("en-GB");
+  await hydrated(page);
   await page.click('nav a[href="/slow"]');
   await expect(page.locator("h1")).toHaveText("Streaming SSR");
   expect(await page.evaluate(() => document.documentElement.lang)).toBe("en");
@@ -39,7 +42,7 @@ test("a page says its own language on <html>, and the next page has the shell's 
 // one: the keyboard goes to the top of it, and its title is announced
 test("after a client navigation the focus is on the new page's heading and its title is announced", async ({ page }) => {
   await page.goto("/fragile");
-  await page.waitForTimeout(300);
+  await hydrated(page);
   await page.click('nav a[href="/slow"]');
   await expect(page.locator("h1")).toHaveText("Streaming SSR");
   await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("H1");
@@ -53,10 +56,13 @@ test("after a client navigation the focus is on the new page's heading and its t
 test("onServerError is told when a page fails on the server", async ({ page, request }) => {
   await page.goto("/fragile");
   const before = Number(await page.getByTestId("server-failures").textContent());
-  const failed = await request.get("/fragile?fail=1");
-  expect(failed.status()).toBe(500);
+  // (the count is the server's, and the other specs fail a page on it now and then: twenty of this one's own are told
+  // from those, and told once each)
+  for (let i = 0; i < 20; i++) expect((await request.get("/fragile?fail=1")).status()).toBe(500);
   await page.goto("/fragile");
-  expect(Number(await page.getByTestId("server-failures").textContent())).toBe(before + 1);
+  const told = Number(await page.getByTestId("server-failures").textContent()) - before;
+  expect(told).toBeGreaterThanOrEqual(20);
+  expect(told).toBeLessThan(40);
 });
 
 // a deploy under an open tab: the next page's data comes from the new
@@ -64,7 +70,7 @@ test("onServerError is told when a page fails on the server", async ({ page, req
 // page whole instead of mixing the two
 test("props from another build make the browser load the page whole", async ({ page }) => {
   await page.goto("/fragile");
-  await page.waitForTimeout(300);
+  await hydrated(page);
   // the same build: a client navigation, the window survives
   await page.evaluate(() => ((window as any).__sameTab = true));
   await page.click('nav a[href="/slow"]');
@@ -95,6 +101,7 @@ test("a page's canonical link is in its document, follows navigation, and a link
   expect(html).toContain('<link rel="canonical" href="https://tasks.example/fragile" data-borgo-head>');
   expect(html).not.toContain("never.css");
   await page.goto("/fragile");
+  await hydrated(page);
   await page.click('nav a[href="/slow"]');
   await expect(page.locator("h1")).toHaveText("Streaming SSR");
   // the next page's own, in place of this one's: never both, never the old

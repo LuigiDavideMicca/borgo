@@ -279,7 +279,7 @@ func TestAPageRequestReadsTheRouteTableOnce(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	m := newMetrics(time.Now())
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, metrics: m, assets: newAssetIndex(root, buildOutputs{}, false)}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, metrics: m, assets: newAssetIndex(root, buildOutputs{}, false)}, u, testInternalKey, testRenderWait)
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		front.ServeHTTP(w, httptest.NewRequest("GET", path, nil))

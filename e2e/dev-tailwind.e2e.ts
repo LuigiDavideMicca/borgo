@@ -8,7 +8,7 @@ import { expectStayed, openMarked, startDev, type DevSession } from "./dev-sessi
 // stylesheet, one a file starts using enters it, and the page that is open
 // has both without being loaded. With the real Tailwind, installed in the copy
 let dev: DevSession;
-test.setTimeout(90_000);
+test.setTimeout(240_000);
 test.beforeAll(async () => {
   test.setTimeout(300_000);
   dev = await startDev("dev-frames", {}, (dir) => {
@@ -18,7 +18,7 @@ test.beforeAll(async () => {
     writeFileSync(join(dir, "packages.ts"), 'import { definePackages } from "borgo-framework";\nimport tailwind from "borgo-framework/tailwind";\nexport default definePackages([tailwind()]);\n');
     writeFileSync(join(dir, "pages/index.tsx"), PAGE("mt-[11px]"));
     const run = (argv: string[]) => {
-      const done = spawnSync("bun", argv, { cwd: dir, encoding: "utf8", shell: process.platform === "win32", timeout: 120_000 });
+      const done = spawnSync("bun", argv, { windowsHide: true, cwd: dir, encoding: "utf8", shell: process.platform === "win32", timeout: 120_000 });
       if (done.status !== 0) throw new Error(`bun ${argv.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
     };
     run(["add", "-d", "tailwindcss@4", "@tailwindcss/postcss@4", "postcss@8"]);

@@ -3,6 +3,7 @@ package saml
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -292,6 +293,17 @@ func TestTheMemoryForgets(t *testing.T) {
 	}
 }
 
+func freePort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	return port
+}
+
 // The whole of it as an app mounts it, over HTTP and with borgo's own CSRF
 // check in front: the provider's post comes from another site, with that
 // site's Origin and without a token, and goes through; the same post to a
@@ -306,8 +318,9 @@ func TestMountedInAnApp(t *testing.T) {
 	borgo.Handle("POST /api/other", f.ACS)
 
 	t.Setenv("BORGO_HOST", "127.0.0.1")
-	t.Setenv("PORT", "18811")
-	t.Setenv("API_PORT", "18812")
+	port, apiPort := freePort(t), freePort(t)
+	t.Setenv("PORT", port)
+	t.Setenv("API_PORT", apiPort)
 	renderer := httptest.NewServer(http.NotFoundHandler())
 	defer renderer.Close()
 	t.Setenv("BORGO_RENDER_URL", renderer.URL)
@@ -316,11 +329,11 @@ func TestMountedInAnApp(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- borgo.ServeContext(ctx) }()
 	defer func() { stop(); <-done }()
-	base := "http://127.0.0.1:18811"
-	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	base := "http://127.0.0.1:" + port
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var res *http.Response
 	var err error
-	for range 50 {
+	for range 300 {
 		if res, err = client.Get(base + "/api/saml/start?next=/in"); err == nil {
 			break
 		}

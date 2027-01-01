@@ -242,7 +242,7 @@ func TestTheFrontReachesTheRenderServiceOverASocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 2*time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 
 	res, err := http.Get(front.URL + "/page")
@@ -541,7 +541,7 @@ func TestAPeerThatIsRefusedIsNeverSentTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 2*time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	failed := linkErrors.Load()
 	res, err := http.Get(front.URL + "/page")

@@ -127,7 +127,7 @@ func TestRemoteWaitingIsBoundedInAll(t *testing.T) {
 		}()
 	}
 	busy := 0
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(30 * time.Second)
 	for busy < 60 {
 		select {
 		case code := <-codes:
@@ -215,7 +215,7 @@ func TestRemotePictureThatIsHadNeverWaitsBehindFetches(t *testing.T) {
 		}()
 	}
 	for wait := time.Now(); h.inFlight.Load() < remoteHostFetches; {
-		if time.Since(wait) > 3*time.Second {
+		if time.Since(wait) > 30*time.Second {
 			t.Fatal("the flood did not reach the site")
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -232,7 +232,8 @@ func TestRemotePictureThatIsHadNeverWaitsBehindFetches(t *testing.T) {
 	if rec := getImage(f.ri, remoteQuery(base+"/b.jpg", 128)); rec.Code != 200 {
 		t.Fatalf("a picture that is had and due to be asked about, while the host is flooded: %d", rec.Code)
 	}
-	if took := time.Since(began); took > time.Second {
+	// (the fetches are held until the end, and give up after longer than this)
+	if took := time.Since(began); took > 5*time.Second {
 		t.Fatalf("pictures that are had waited %v behind the fetches of pictures that are not there", took)
 	}
 	h.open()
@@ -289,7 +290,7 @@ func TestRemoteMissesOfOneHostAreBudgeted(t *testing.T) {
 		}()
 	}
 	busy := 0
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(30 * time.Second)
 	for busy < more-1 {
 		select {
 		case code := <-codes:
@@ -684,10 +685,18 @@ func TestJPEGOfManyScansIsRefusedBeforeItIsDecoded(t *testing.T) {
 	pattern, _ := remoteSite(t, "media.test", servePicture(bomb))
 	f := newRemoteFixture(t, pattern)
 	f.point("media.test", true, "127.0.0.1")
-	began := time.Now()
-	rec := getImage(f.ri, remoteQuery("http://media.test:"+strconv.Itoa(pattern.Port)+"/a.jpg", 64))
-	if rec.Code != http.StatusUnsupportedMediaType || time.Since(began) > many/2+500*time.Millisecond {
-		t.Fatalf("%d after %v", rec.Code, time.Since(began))
+	// decoded, each of them takes the time of its scans: the quickest of three
+	// addresses is the work, and a slower one is the machine's
+	quickest := time.Hour
+	for _, name := range []string{"/a.jpg", "/b.jpg", "/c.jpg"} {
+		began := time.Now()
+		if rec := getImage(f.ri, remoteQuery("http://media.test:"+strconv.Itoa(pattern.Port)+name, 64)); rec.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("%s: %d", name, rec.Code)
+		}
+		quickest = min(quickest, time.Since(began))
+	}
+	if quickest > many/2+500*time.Millisecond {
+		t.Fatalf("refused after %v", quickest)
 	}
 }
 

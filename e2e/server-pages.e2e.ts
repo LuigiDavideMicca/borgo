@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/server-pages, built once with BORGO_ENGINE=2 and served twice
 // from that one build: by borgo's renderer with the switch on, and by
@@ -84,21 +85,12 @@ test.beforeAll(async () => {
   await warm();
 });
 
-test.afterAll(() => {
+test.afterAll(async () => {
   for (const server of servers) {
     if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGKILL");
   }
-  if (dir) {
-    for (let i = 0; i < 20; i++) {
-      try {
-        rmSync(dir, { recursive: true, force: true });
-        break;
-      } catch {
-        spawnSync(process.platform === "win32" ? "timeout" : "sleep", process.platform === "win32" ? ["/t", "1"] : ["0.3"], { windowsHide: true });
-      }
-    }
-  }
+  await remove(dir);
 });
 
 // what differs between the two renderers on a page that is never hydrated, and nothing else:
@@ -174,6 +166,7 @@ test("useId in two islands: the id the server wrote is the id the hook returns, 
   await page.goto(engine + "/");
   // hydrated: typing reaches the island's state
   const first = page.locator('[data-borgo-island="IdField"]').first();
+  await hydrated(first.locator("input"));
   await first.locator("input").fill("typed");
   await expect(first.getByTestId("echo")).toHaveText("typed");
   const ids = await page.evaluate(() => [...document.querySelectorAll('[data-borgo-island="IdField"]')].map((d) => [d.querySelector("input")!.id, d.querySelector("label")!.htmlFor]));
@@ -181,6 +174,7 @@ test("useId in two islands: the id the server wrote is the id the hook returns, 
   for (const [id, htmlFor] of ids) expect(htmlFor).toBe(id);
   // the island that draws an island: one tree, the ids React counts in it
   const nest = page.getByTestId("nest");
+  await hydrated(nest.locator("input"));
   await nest.locator("input").fill("inner");
   await expect(nest.getByTestId("echo")).toHaveText("inner");
   expect(seen).toEqual([]);
@@ -191,10 +185,13 @@ test("the islands of a server page count, and a visible one waits for the viewpo
   await page.goto(engine + "/");
   const counter = page.locator('[data-borgo-island="Counter"]');
   await expect(counter.getByTestId("count")).toHaveText("1");
+  await hydrated(counter.locator("button"));
   await counter.locator("button").click();
   await expect(counter.getByTestId("count")).toHaveText("2");
   await page.goto(engine + "/plain");
   const visible = page.locator('[data-borgo-island="Counter"]');
+  await visible.locator("button").scrollIntoViewIfNeeded();
+  await hydrated(visible.locator("button"));
   await visible.locator("button").click();
   await expect(visible.getByTestId("count")).toHaveText("6");
   expect(seen).toEqual([]);
@@ -204,6 +201,7 @@ test("a page that hydrates as a whole is untouched by the switch", async ({ page
   const seen = messages(page);
   await page.goto(engine + "/hydrated");
   const field = page.locator('[data-borgo-island="IdField"]');
+  await hydrated(field.locator("input"));
   await field.locator("input").fill("whole");
   await expect(field.getByTestId("echo")).toHaveText("whole");
   expect(await field.locator("input").getAttribute("id")).toBe(await field.locator("label").getAttribute("for"));
@@ -238,6 +236,10 @@ test("a kept component's islands and client components are the page's: hydrated,
   const seen = messages(page);
   await page.goto(engine + "/kept");
   const [one, two, again] = [0, 1, 2].map((n) => page.locator("section").nth(n));
+  for (const each of [one!.getByTestId("vote-one").locator("button"), two!.getByTestId("vote-two-again").locator("button"), page.getByTestId("vote-page").locator("button"), again!.locator('[data-borgo-island="IdField"] input'), again!.locator('[data-borgo-island="Counter"] button')]) {
+    await each.scrollIntoViewIfNeeded();
+    await hydrated(each);
+  }
   await one!.getByTestId("vote-one").locator("button").click();
   await one!.getByTestId("vote-one").locator("button").click();
   await expect(one!.getByTestId("vote-one").locator("button")).toHaveText("5");

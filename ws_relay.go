@@ -358,8 +358,6 @@ func (h *wsRelay) serve(w http.ResponseWriter, r *http.Request, left func()) {
 	}()
 	hctx, checksDone := context.WithCancel(r.Context())
 	defer checksDone()
-	// read once: a server that has begun to stop forgets its latch, and asked
-	// again it would hand this socket a new one that nothing trips
 	stopping := shutdownSignal(r)
 	if stopping != nil {
 		go func() {

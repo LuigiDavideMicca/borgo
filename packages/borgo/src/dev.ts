@@ -146,6 +146,18 @@ export function createContentDedup(
       }
       return false;
     },
+    // what the event read is not always what the save wrote: a file is emptied
+    // and then written, and linux may tell of both in one event, read in
+    // between. Two saves read empty were "unchanged", and the second one was
+    // never on screen. So a rebuild about to begin reads its files again, and
+    // it is that text the next event is compared with
+    taken(file: string) {
+      try {
+        lastSeen.set(file, String(Bun.hash(read(file))));
+      } catch {
+        lastSeen.delete(file);
+      }
+    },
     forget() {
       lastSeen.clear();
     },
@@ -1050,6 +1062,7 @@ export async function dev() {
   const schedule = createChangeBatcher(100, (side, files) => {
     const named = files.map((f) => (f === UNKNOWN_CHANGE ? "(events lost)" : f)).join(", ");
     console.log(`  ${c.terracotta(g.change)} ${named} ${c.dim(`changed, rebuilding ${side}`)}`);
+    for (const file of files) if (file !== UNKNOWN_CHANGE) dedup.taken(file);
     enqueue(side, files);
   });
 
@@ -1131,7 +1144,7 @@ export async function dev() {
       return;
     }
     directories.saw(normalized, sides);
-    if (sides[0] !== "css" && dedup.isUnchanged(file)) return;
+    if (sides[0] !== "css" && dedup.isUnchanged(normalized)) return;
     for (const side of sides) schedule(normalized, side);
   });
   // an emitter with no listener for "error" throws it: a directory removed

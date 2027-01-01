@@ -10,6 +10,7 @@ import type { LlmsLink } from "./llms";
 // declared in index.ts, where an app's declaration merging reaches it
 import type { ContentCollections } from "./index";
 import type { SitemapEntry } from "./sitemap";
+import { trimTrailingSlashes } from "./router";
 
 // The Standard Schema interface (https://standardschema.dev), as its authors
 // ask a consumer to carry it: copied, not depended on. zod, valibot and
@@ -397,7 +398,7 @@ export const content = {
   // first, from the date of the frontmatter, which every entry needs
   feed(name: Known, query?: ContentQuery & { limit?: number; origin?: string }): FeedItem[] {
     const c = prose(name, "items for a feed");
-    const origin = query?.origin?.replace(/\/+$/, "");
+    const origin = query?.origin && trimTrailingSlashes(query.origin);
     if (origin !== undefined && !/^https?:\/\/[^/\s"'<>]+$/.test(origin)) throw new Error(`content.feed: origin ${JSON.stringify(query!.origin)} is a scheme and a host, https://example.com`);
     if (!c.url) throw new Error(`content: ${JSON.stringify(name)} has no url in content.ts, so its entries have no address for a feed`);
     const items = read(c, query).map((entry) => {
@@ -474,7 +475,7 @@ export function checkContentShape(config: unknown, withFunctions = false): void 
       dirs.push([col.file as string, name, true]);
     } else {
       if (!path(col.dir)) throw new Error(`${at}.dir is a folder from the app root, written with /: "content/blog" - or give it file, one Markdown file`);
-      const dir = col.dir.replace(/\/+$/, "");
+      const dir = trimTrailingSlashes(col.dir);
       const other = dirs.find(([d, , isFile]) => (isFile ? d.startsWith(dir + "/") : d === dir || d.startsWith(dir + "/") || dir.startsWith(d + "/")));
       if (other) throw new Error(`${at}.dir ${JSON.stringify(col.dir)} overlaps the ${other[2] ? "file" : "dir"} of ${other[1]} - a file belongs to one collection`);
       dirs.push([dir, name, false]);

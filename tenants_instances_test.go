@@ -321,7 +321,7 @@ func TestNoAnswerIsOlderThanTheLastForgetTenantUnderLoad(t *testing.T) {
 			}
 		}()
 	}
-	for v := int64(1); v <= 100 && !t.Failed(); v++ {
+	for v := int64(1); (v <= 100 || asked.Load() < 300 || hits.Load() == 0) && v <= 10000 && !t.Failed(); v++ {
 		of := rand.IntN(2)
 		two.mu.Lock()
 		two.origin[ids[of]] = fmt.Sprintf("https://v%d.%s.example", v, ids[of])

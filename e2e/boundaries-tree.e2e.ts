@@ -14,7 +14,7 @@ import { expect, test, type Page } from "@playwright/test";
 const program = fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/server.ts", import.meta.url));
 // read at collection time: the names are the tests
 const PAGES = JSON.parse(
-  spawnSync("bun", ["-e", `import { scenarios } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/pages.ts", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(scenarios.map((s) => ({ id: s.id, title: s.title }))));`], { encoding: "utf8", timeout: 60_000 }).stdout || "[]",
+  spawnSync("bun", ["-e", `import { scenarios } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/pages.ts", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(scenarios.map((s) => ({ id: s.id, title: s.title }))));`], { windowsHide: true, encoding: "utf8", timeout: 180_000 }).stdout || "[]",
 ) as { id: string; title: string }[];
 
 
@@ -24,7 +24,7 @@ let base = "";
 test.describe.configure({ mode: "parallel" });
 
 test.beforeAll(async () => {
-  server = spawn("bun", [program], { env: { ...process.env, NODE_ENV: "production" }, stdio: ["ignore", "pipe", "inherit"] });
+  server = spawn("bun", [program], { windowsHide: true, env: { ...process.env, NODE_ENV: "production" }, stdio: ["ignore", "pipe", "inherit"] });
   base = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("the server of the comparison pages did not start")), 90_000);
     let out = "";
@@ -98,7 +98,7 @@ const installed = existsSync(fileURLToPath(new URL("../packages/borgo/test/bound
 for (const [env, via] of [["production", "engine"], ["development", "engine"], ["production", "react"], ["development", "react"]] as const) {
   for (const one of [...PAGES, ...LIBRARIES]) {
     test(`${one.id} (${env} React${via === "react" ? ", the document by react-dom/server" : ""}): ${one.title}`, async ({ page }) => {
-      test.setTimeout(60_000);
+      test.setTimeout(240_000);
       // (in CI the folder is installed by the job, .github/workflows/ci.yml: missing there is a failure, not a skip)
       if (LIBRARIES.includes(one) && process.env.CI) expect(installed, "packages/borgo/test/boundaries-tree/libraries is not installed: bun install --omit=peer there").toBe(true);
       test.skip(LIBRARIES.includes(one) && !installed, "packages/borgo/test/boundaries-tree/libraries is not installed");

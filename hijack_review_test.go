@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -26,7 +27,7 @@ func reviewFront(t *testing.T, api *http.ServeMux, opts frontOptions) *httptest.
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(Middleware(api), opts, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(Middleware(api), opts, u, testInternalKey, testRenderWait))
 	t.Cleanup(front.Close)
 	return front
 }
@@ -52,7 +53,7 @@ func openTunnel(t *testing.T, base, request string) (net.Conn, string) {
 func TestATakenConnectionServedInTheHandlerLeavesTheGuard(t *testing.T) {
 	resetHijacks(t)
 	prev := apiGuard.Load()
-	apiGuard.Store(&guardConfig{max: 2, timeout: 150 * time.Millisecond})
+	apiGuard.Store(&guardConfig{max: 2, timeout: time.Second})
 	defer apiGuard.Store(prev)
 	timeouts := timeoutsTotal.Load()
 	type seen struct {
@@ -70,7 +71,7 @@ func TestATakenConnectionServedInTheHandlerLeavesTheGuard(t *testing.T) {
 		defer conn.Close()
 		io.WriteString(conn, "held\n")
 		// the life of the tunnel, inside the handler: until the peer speaks
-		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		rw.Reader.ReadString('\n')
 		during <- seen{guardServing.Load(), context.Cause(r.Context())}
 	})
@@ -94,7 +95,7 @@ func TestATakenConnectionServedInTheHandlerLeavesTheGuard(t *testing.T) {
 		t.Errorf("with three tunnels held, the api answered %d", res.StatusCode)
 	}
 	// and a tunnel older than BORGO_HANDLER_TIMEOUT is not a handler that ran late
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond)
 	for _, conn := range tunnels {
 		io.WriteString(conn, "bye\n")
 	}
@@ -200,7 +201,7 @@ func TestTheRelayOpensBehindAMiddlewareThatSetsACookie(t *testing.T) {
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app, ws: relay}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app, ws: relay}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	alone := httptest.NewServer(apiOnlyHandler(nil, 1<<20, app, http.NewServeMux(), relay))
 	defer alone.Close()
@@ -260,7 +261,7 @@ func TestAnUpgradeThroughAProxyIsNotAHandlersHijack(t *testing.T) {
 	u, _ := url.Parse(backend.URL)
 
 	counters := newMetrics(time.Now())
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: cookieSettingApp(), metrics: counters}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: cookieSettingApp(), metrics: counters}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 
 	cfg := &mirrorConfig{origin: u, siteHost: "www.example.com", siteScheme: "https", key: testMirrorKey, memMax: 1 << 20, timeout: 2 * time.Second}
@@ -440,45 +441,48 @@ func (forcedConn) SetWriteDeadline(time.Time) error { return nil }
 // slow ones no longer than one bound: past it the connection underneath is
 // closed, so none outlives the server
 func TestShutdownClosesTakenConnectionsTogetherAndWithinABound(t *testing.T) {
-	bound := takenCloseBound
-	takenCloseBound = 300 * time.Millisecond
-	defer func() { takenCloseBound = bound }()
-	st := &serverTaken{}
-	var quick, slow []*slowClosingConn
-	var keep []*hijackedConn
-	for i := range 8 {
-		c := &slowClosingConn{closing: 100 * time.Millisecond}
-		if i%2 == 1 {
-			c.closing = 5 * time.Second
-			slow = append(slow, c)
-		} else {
-			quick = append(quick, c)
+	synctest.Test(t, func(t *testing.T) {
+		bound := takenCloseBound
+		takenCloseBound = 300 * time.Millisecond
+		defer func() { takenCloseBound = bound }()
+		st := &serverTaken{}
+		var quick, slow []*slowClosingConn
+		var keep []*hijackedConn
+		for i := range 8 {
+			c := &slowClosingConn{closing: 100 * time.Millisecond}
+			if i%2 == 1 {
+				c.closing = 5 * time.Second
+				slow = append(slow, c)
+			} else {
+				quick = append(quick, c)
+			}
+			hijackedConns.held.Add(1)
+			held := &hijackedConn{Conn: c}
+			keep = append(keep, held)
+			st.hold(held)
 		}
-		hijackedConns.held.Add(1)
-		held := &hijackedConn{Conn: c}
-		keep = append(keep, held)
-		st.hold(held)
-	}
-	began := time.Now()
-	st.shut()
-	if took := time.Since(began); took > 2*time.Second {
-		t.Errorf("the shutdown took %s for eight connections, four of them 5 s to close", took)
-	}
-	for _, c := range quick {
-		if !c.closed.Load() {
-			t.Error("a connection that closes in 100 ms was not closed")
+		began := time.Now()
+		st.shut()
+		if took := time.Since(began); took != takenCloseBound {
+			t.Errorf("the shutdown took %s for eight connections, four of them 5 s to close", took)
 		}
-	}
-	for _, c := range slow {
-		if !c.forced.Load() {
-			t.Error("a connection still closing at the bound was left open underneath")
+		for _, c := range quick {
+			if !c.closed.Load() {
+				t.Error("a connection that closes in 100 ms was not closed")
+			}
 		}
-	}
-	if held := hijackedConns.held.Load(); held != 0 {
-		t.Errorf("%d places are still held after the shutdown", held)
-		hijackedConns.held.Store(0)
-	}
-	_ = keep
+		for _, c := range slow {
+			if !c.forced.Load() {
+				t.Error("a connection still closing at the bound was left open underneath")
+			}
+		}
+		if held := hijackedConns.held.Load(); held != 0 {
+			t.Errorf("%d places are still held after the shutdown", held)
+			hijackedConns.held.Store(0)
+		}
+		_ = keep
+		time.Sleep(5 * time.Second) // the slow ones end before the bubble does
+	})
 }
 
 // a writer of somebody else's with a Hijack of its own and an Unwrap, as
@@ -511,7 +515,7 @@ func TestAForeignWriterBetweenBorgosDoesNotMakeTheRelayAHandler(t *testing.T) {
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
 	counters := newMetrics(time.Now())
-	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app, ws: relay, metrics: counters}, u, testInternalKey, time.Second))
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app, ws: relay, metrics: counters}, u, testInternalKey, testRenderWait))
 	defer front.Close()
 	taken := hijacks.ok.Load()
 	p := dialWSRaw(t, front.URL, wsHandshakeOn("/ws?topics=a"))

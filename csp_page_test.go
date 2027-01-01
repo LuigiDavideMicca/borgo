@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A page's own additions to the policy are written by the render service
@@ -45,7 +44,7 @@ func TestAPagesOwnPolicyIsItsDocumentsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	front := newFrontHandler(apiUnderTest(), frontOptions{security: cfg, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{security: cfg, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	seen := map[string]bool{}
 	for i, want := range []string{"miss", "hit", "hit"} {
 		w := httptest.NewRecorder()
@@ -103,7 +102,7 @@ func TestAPageWithItsOwnSourcesIsSharedAtTheEdgeOnlyWhereTheSwapIsExact(t *testi
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, cdn: true, ownCSP: true, assetOrigin: asset, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, cdn: true, ownCSP: true, assetOrigin: asset, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, testRenderWait)
 	sum := sha256.Sum256([]byte(script))
 	hash := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	for _, state := range []string{"miss", "hit"} {

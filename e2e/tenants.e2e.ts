@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/tenants: one app and its customers (docs/tenancy.md), built by
 // borgo and served by the go front and the render service together. Copied
@@ -24,7 +25,7 @@ test.use({ browserName: (process.env.BORGO_E2E_TENANTS_BROWSER ?? "chromium") as
 const running: ChildProcess[] = [];
 
 const run = (args: string[], cwd: string, env: Record<string, string> = {}) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1", ...env } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1", ...env } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return done.stdout + done.stderr;
 };
@@ -92,6 +93,7 @@ test.beforeAll(async () => {
   for (const s of servers) {
     running.push(
       spawn("bun", [cli, "start"], {
+        windowsHide: true,
         cwd: s.dir(),
         stdio: ["ignore", log, log],
         env: {
@@ -124,11 +126,11 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   for (const server of running) {
     if (!server.pid) continue;
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server.once("exit", () => resolve())));
   }
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  await remove(...dirs);
 });
 
 for (const s of servers) {
@@ -223,6 +225,7 @@ test("two tenants in a browser: name, theme, hydration, navigation, and each its
     await page.goto(at(id));
     await expect(page.locator("#brand")).toHaveText(name);
     expect(await brandOf(page)).toBe(colour);
+    await hydrated(page);
     await page.click("#hydrated");
     await expect(page.locator("#hydrated")).toHaveText("clicked 1");
     await page.click("#act");
@@ -260,6 +263,7 @@ test("an island knows its tenant, on a page that is never hydrated, whatever ren
   for (const s of servers) {
     await page.goto(at("globex", "/static", s));
     await expect(page.locator("#badge")).toHaveText("globex pro 0");
+    await hydrated(page.locator("#badge"));
     await page.click("#badge");
     await expect(page.locator("#badge")).toHaveText("globex pro 1");
   }
@@ -269,6 +273,8 @@ test("a tab open while its domain moves loads its next page whole, as the new te
   const port = servers[0]!.port;
   await page.goto(at("shop"));
   await expect(page.locator("#brand")).toHaveText("Acme");
+  // (by the router: the browser's own navigation would load it whole whoever it belongs to)
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { kept: boolean }).kept = true));
   await change(port, "do=move&host=shop.localhost&id=globex&forget=shop.localhost");
   await page.click("#to-account");
@@ -300,7 +306,7 @@ test("a tenant renamed is renamed in its kept pages, and one removed answers no 
 });
 
 test("borgo export refuses an app with tenants, and writes nothing", async () => {
-  const done = spawnSync("bun", [cli, "export"], { cwd: dirs[1]!, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" }, timeout: 100_000 });
+  const done = spawnSync("bun", [cli, "export"], { windowsHide: true, cwd: dirs[1]!, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" }, timeout: 100_000 });
   expect(done.status).toBe(1);
   expect(done.stdout + done.stderr).toContain("the app has tenants (//borgo:tenant)");
 });

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // the app's middleware for these tests: records every request it sees and
@@ -177,7 +176,7 @@ func TestTheAppMiddlewareStandsInFrontOfTheCache(t *testing.T) {
 	u, _ := url.Parse(renderer.URL)
 	pages := newIsr(nil, nil, func(string) {})
 	probe := &probeMiddleware{}
-	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages, app: probe.app()}, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages, app: probe.app()}, u, testInternalKey, testRenderWait)
 	get := func(blocked bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "http://app.example/news", nil)
 		req.Host = "app.example"

@@ -29,7 +29,7 @@ test.beforeAll(async () => {
   });
 });
 test.afterAll(async () => {
-  test.setTimeout(60_000);
+  test.setTimeout(240_000);
   if (!server || server.exitCode !== null) return;
   const gone = new Promise((done) => server!.once("exit", done));
   server.stdin!.end();
@@ -132,7 +132,7 @@ test("what an answer draws is the page its document shows, for every page of an 
     }
     // (React shows a part of a client component's own at most every 300 ms)
     let shown = await settled(tab);
-    for (let i = 0; i < 24 && alike(shown) !== alike(whole); i++) await tab.waitForTimeout(25), ([shown, whole] = [await now(tab), await now(document)]);
+    for (let i = 0; i < 400 && alike(shown) !== alike(whole); i++) await tab.waitForTimeout(25), ([shown, whole] = [await now(tab), await now(document)]);
     if (got.status !== res!.status() || alike(shown) !== alike(whole)) {
       const at = [...whole].findIndex((c, i) => c !== shown[i]);
       wrong.push([path, got.status, got.said, res!.status(), whole.slice(Math.max(0, at - 80), at + 200), shown.slice(Math.max(0, at - 80), at + 200)]);

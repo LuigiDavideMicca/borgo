@@ -1,25 +1,15 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { freePort, hydrated } from "./page";
 
 // BORGO_RENDER_PROCESSES: the example app with three render services behind
 // one front. What a page does must not depend on which of them rendered it
 const appDir = join(process.cwd(), "examples", "tasks");
 const cli = join(process.cwd(), "packages", "borgo", "src", "cli.ts");
 const key = "render-processes-e2e-key-0123456789abcdef";
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const s = createServer();
-    s.once("error", reject);
-    s.listen(0, "127.0.0.1", () => {
-      const { port } = s.address() as { port: number };
-      s.close(() => resolve(port));
-    });
-  });
 
 type App = { child: ChildProcess; base: string; log: () => string; exited: Promise<number | null> };
 const apps: ChildProcess[] = [];
@@ -31,6 +21,7 @@ async function start(env: Record<string, string>): Promise<App> {
   const port = await freePort();
   // both names set, or start runs itself again and this pid is not the supervisor's
   const child = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: appDir,
     stdio: ["ignore", "pipe", "pipe"],
     env: {
@@ -69,9 +60,9 @@ async function start(env: Record<string, string>): Promise<App> {
 function childrenOf(pid: number, naming: string): number[] {
   if (process.platform === "win32") {
     const script = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | Where-Object { $_.CommandLine -match '${naming}' } | ForEach-Object { $_.ProcessId }`;
-    return spawnSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }).stdout.trim().split(/\s+/).filter(Boolean).map(Number);
+    return spawnSync("powershell", ["-NoProfile", "-Command", script], { windowsHide: true, encoding: "utf8" }).stdout.trim().split(/\s+/).filter(Boolean).map(Number);
   }
-  return spawnSync("ps", ["-A", "-o", "pid=,ppid=,args="], { encoding: "utf8" })
+  return spawnSync("ps", ["-A", "-o", "pid=,ppid=,args="], { windowsHide: true, encoding: "utf8" })
     .stdout.split("\n")
     .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
     .filter((m) => m && Number(m[2]) === pid && m[3]!.includes(naming))
@@ -110,9 +101,10 @@ test.afterAll(async () => {
   }
 });
 
+test.describe.configure({ timeout: 240_000 });
 test("three render processes answer as one, and one that dies takes the app with it", async ({ page }) => {
   const app = await start({ BORGO_RENDER_PROCESSES: "3" });
-  expect(app.log()).toContain("and 2 more");
+  await expect.poll(app.log).toContain("and 2 more");
   const renders = childrenOf(app.child.pid!, "render-process");
   expect(renders).toHaveLength(2);
 
@@ -124,7 +116,7 @@ test("three render processes answer as one, and one that dies takes the app with
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(`${app.base}/`);
-  await page.waitForTimeout(300);
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { kept: number }).kept = 1));
   for (const path of ["/slow", "/hydration", "/slow", "/hydration"]) {
     await page.locator(`nav a[href="${path}"]`).first().dispatchEvent("click");
@@ -135,8 +127,8 @@ test("three render processes answer as one, and one that dies takes the app with
 
   process.kill(renders[0]!, "SIGKILL");
   expect(await app.exited).not.toBe(0);
-  expect(app.log()).toContain("a render process exited");
-  await expect.poll(() => alive(renders[1]!), { timeout: 10_000 }).toBe(false);
+  await expect.poll(app.log).toContain("a render process exited");
+  await expect.poll(() => alive(renders[1]!), { timeout: 30_000 }).toBe(false);
 });
 
 test("a killed supervisor leaves no render process behind", async () => {
@@ -145,7 +137,7 @@ test("a killed supervisor leaves no render process behind", async () => {
   expect(render).toBeTruthy();
   app.child.kill("SIGKILL");
   await app.exited;
-  await expect.poll(() => alive(render!), { timeout: 10_000 }).toBe(false);
+  await expect.poll(() => alive(render!), { timeout: 30_000 }).toBe(false);
 });
 
 // the front reads a new stamp as a restart and asks for the route table
@@ -153,6 +145,7 @@ test("a killed supervisor leaves no render process behind", async () => {
 test("the other processes answer under the first one's boot stamp", async () => {
   const port = await freePort();
   const child = spawn("bun", [join(process.cwd(), "packages", "borgo", "src", "render-process.ts")], {
+    windowsHide: true,
     cwd: appDir,
     stdio: ["ignore", "pipe", "pipe"],
     env: {

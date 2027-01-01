@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type APIResponse, type Page, type Response } from "@playwright/test";
+import { hydrated, remove } from "./page";
 
 // the access log of a server of its own, read while a browser uses the
 // example: what each request was, as the log says it, for the requests the
@@ -25,6 +26,7 @@ test.beforeAll(async () => {
   test.setTimeout(120_000);
   cacheDir = mkdtempSync(join(tmpdir(), "borgo-accesslog-"));
   server = spawn("bun", ["run", "start"], {
+    windowsHide: true,
     cwd: appDir,
     shell: process.platform === "win32",
     stdio: ["ignore", "pipe", "pipe"],
@@ -62,11 +64,10 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
   }
-  rmSync(cacheDir, { recursive: true, force: true });
-  rmSync(join(appDir, "e2e-accesslog.db"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await remove(cacheDir, join(appDir, "e2e-accesslog.db"));
 });
 
 function logged(): Logged[] {
@@ -104,7 +105,7 @@ test("a page load, its files, a hover, a click, a link, back, and a form, each a
   const load = await page.goto(base + "/");
   expect(await recordOf(load!)).toMatchObject({ kind: "document", method: "GET", path: "/", route: "/", status: 200 });
   expect(await recordOf(await file)).toMatchObject({ kind: "asset", status: 200 });
-  await page.waitForTimeout(300);
+  await hydrated(page);
 
   // a form sent in place: the action, then the page's props again at the same
   // address, which is no new page on screen and no view
@@ -119,12 +120,14 @@ test("a page load, its files, a hover, a click, a link, back, and a form, each a
   // a hover fetches the next page's props ahead, marked
   const ahead = asked(page, (u) => u.pathname === "/slow" && query(u, "__borgo") === "props");
   await page.hover('nav a[href="/slow"]');
-  expect(await recordOf(await ahead)).toMatchObject({ kind: "prefetch", path: "/slow", route: "/slow", status: 200 });
+  const fetchedAhead = await ahead;
 
   // the click renders them without asking again, and says it showed the page
   const viewed = asked(page, (u) => u.pathname === "/slow" && query(u, "__borgo") === "view");
   await page.click('nav a[href="/slow"]');
   await expect(page.locator("h1")).toHaveText("Streaming SSR");
+  // (read after the click, which has ten seconds to come in)
+  expect(await recordOf(fetchedAhead)).toMatchObject({ kind: "prefetch", path: "/slow", route: "/slow", status: 200 });
   const view = await viewed;
   expect(view.url()).toBe(base + "/slow?__borgo=view");
   expect(await recordOf(view)).toMatchObject({ kind: "view", method: "GET", path: "/slow", route: "/slow", status: 204 });
@@ -167,7 +170,7 @@ test("a page load, its files, a hover, a click, a link, back, and a form, each a
 
 test("a link to a page that ships no javascript is a page load", async ({ page }) => {
   await page.goto(base + "/");
-  await page.waitForTimeout(300);
+  await hydrated(page);
   const load = asked(page, (u) => u.pathname === "/about" && !u.search);
   await page.locator('nav a[href="/about"]').dispatchEvent("click");
   await expect(page.locator("h1")).toHaveText("About");
@@ -178,7 +181,7 @@ test("a link to a page that ships no javascript is a page load", async ({ page }
 // address: that page is now on screen there, and is a view
 test("a form that answers with another page in place is a view", async ({ page }) => {
   await page.goto(base + "/slow");
-  await page.waitForTimeout(300);
+  await hydrated(page);
   const action = asked(page, (u, m) => m === "POST" && u.pathname === "/contact");
   const viewed = asked(page, (u) => u.pathname === "/contact" && query(u, "__borgo") === "view");
   await page.evaluate(() => {
@@ -232,7 +235,7 @@ test("the recipe counts each page that came on screen, once", async () => {
   const dir = mkdtempSync(join(tmpdir(), "borgo-visits-"));
   try {
     writeFileSync(join(dir, "visits.ts"), script!);
-    const run = spawnSync("bun", ["visits.ts"], { cwd: dir, input: lines.join("\n") + "\n", encoding: "utf8", shell: process.platform === "win32" });
+    const run = spawnSync("bun", ["visits.ts"], { windowsHide: true, cwd: dir, input: lines.join("\n") + "\n", encoding: "utf8", shell: process.platform === "win32" });
     expect(run.status, run.stderr).toBe(0);
     const perPage: Record<string, number> = {};
     for (const row of run.stdout.trim().split("\n")) {

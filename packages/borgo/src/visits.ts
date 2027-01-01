@@ -13,6 +13,12 @@
 // Nothing else is: not a request whose visitor is there, which the front counts,
 // nor what a page that was answered leaves behind it. And there is no total: the
 // front let them all in, and a client must not be refused for what others left.
+//
+// Word that a visitor has left comes later than the place it gave back, and on
+// a busy machine many come before it. But the front has no more requests of one
+// client in flight than its share, which it states, so of those that wait for an
+// answer whatever is above that has left, heard of or not. Of a page that
+// streams, whose answer is made, only word tells.
 
 /** How long a request waits for one, as it does in the front. */
 const WAIT_MS = 1_000;
@@ -38,6 +44,8 @@ export function goDuration(said: string | undefined): number | null {
 /** One request: its answer and its calls to the api, which count once its visitor has left. */
 export class Visit {
   private open = 1;
+  /** Whether its answer is made: the front may have given its place back. */
+  made = false;
   readonly since = performance.now();
   /** `gone`: whether its visitor hung up before the answer was sent. */
   constructor(private readonly visits: Visits, readonly client: string, readonly gone: () => boolean) {
@@ -50,6 +58,12 @@ export class Visit {
   ended(): void {
     if (--this.open === 0) this.visits.give(this);
   }
+  /** Its answer is made: what it still has running counts only if its visitor left. */
+  answered(): void {
+    this.made = true;
+    this.ended();
+    if (this.open) this.visits.roomFor(this.client);
+  }
 }
 
 export class Visits {
@@ -58,6 +72,8 @@ export class Visits {
   // who waits for something of its own to be over
   private readonly line = new Map<string, Set<() => void>>();
   private readonly share: number;
+  // the most the front has of one client, as it said last; nothing is known without
+  private front = Infinity;
 
   /** `most`: how many requests the front has here at once; `limit`: for how long one is counted from its beginning, so that work which never ends does not count for good. */
   constructor(most: number, private readonly limit = LIMIT_MS, private readonly wait = WAIT_MS) {
@@ -73,41 +89,50 @@ export class Visits {
     const of = this.going.get(visit.client);
     if (!of?.delete(visit)) return;
     if (!of.size) this.going.delete(visit.client);
-    if (this.line.has(visit.client) && this.room(visit.client)) this.wake(visit.client);
+    this.roomFor(visit.client);
   }
-  private wake(client: string): void {
-    for (const go of this.line.get(client) ?? []) go();
+  /** Lets in who waits, one after the other, while there is room. */
+  roomFor(client: string): void {
+    for (const go of this.line.get(client) ?? []) {
+      if (!this.room(client)) return;
+      go();
+    }
   }
   private room(client: string): boolean {
     const of = this.going.get(client);
     if (!of || of.size < this.share) return true;
     const before = performance.now() - this.limit;
     let left = 0;
+    let there = 0;
     for (const visit of of) {
       // what is past its time has had it, and is not held for a visitor who is there either
       if (visit.since <= before) of.delete(visit);
       else if (visit.gone()) left++;
+      else if (!visit.made) there++;
     }
     if (!of.size) this.going.delete(client);
-    return left < this.share;
+    // (who asks for room is one of the front's)
+    return left + Math.max(0, there - (this.front - 1)) < this.share;
   }
 
-  /** Whether a request of this client may begin: now, or once enough of what it left is over; false when that was not in time. */
-  lets(client: string): true | Promise<boolean> {
+  /** A request of this client, begun now or once enough of what it left is over; null when that was not in time. `front`: how many of one client the front has at most, as it states it. */
+  enter(client: string, gone: () => boolean, front?: () => string | null): Visit | Promise<Visit | null> {
+    if ((this.going.get(client)?.size ?? 0) >= this.share) this.front = Number(front?.()) || Infinity;
     if (this.room(client)) {
-      // (nobody is told when a time is over: it is found here, for those who wait too)
-      this.wake(client);
-      return true;
+      // (nobody is told when a time is over: it is found here, and those who wait come first)
+      this.roomFor(client);
+      if (this.room(client)) return new Visit(this, client, gone);
     }
     return new Promise((resolve) => {
       const line = this.line.get(client) ?? new Set();
-      const go = () => {
+      const over = (visit: Visit | null) => {
         clearTimeout(timer);
         line.delete(go);
-        if (!line.size) this.line.delete(client);
-        resolve(this.room(client));
+        if (!line.size && this.line.get(client) === line) this.line.delete(client);
+        resolve(visit);
       };
-      const timer = setTimeout(go, this.wait);
+      const go = () => over(new Visit(this, client, gone));
+      const timer = setTimeout(() => (this.room(client) ? go() : over(null)), this.wait);
       this.line.set(client, line.add(go));
     });
   }

@@ -64,7 +64,7 @@ func TestTheCacheSaysAThingOncePerRouteAndNeverAQuery(t *testing.T) {
 	var renders int32
 	var said lineLog
 	pages := newIsr(nil, nil, said.add)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: pages}, refusingRenderer(t, http.StatusRequestHeaderFieldsTooLarge, &renders), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: pages}, refusingRenderer(t, http.StatusRequestHeaderFieldsTooLarge, &renders), testInternalKey, testRenderWait)
 	const secret = "token-in-a-query-5e1f"
 	for i := range 300 {
 		// a different query each time, and a different page of one route
@@ -140,7 +140,7 @@ func TestAnAddressLongerThanTheLimitIsRefusedAtTheDoor(t *testing.T) {
 	var said lineLog
 	pages := newIsr(nil, nil, said.add)
 	for name, door := range map[string]http.Handler{
-		"the front":    newFrontHandler(api, frontOptions{isr: pages, security: &securityConfig{enabled: true, csp: cspDefault}}, renderer.url, testInternalKey, time.Second),
+		"the front":    newFrontHandler(api, frontOptions{isr: pages, security: &securityConfig{enabled: true, csp: cspDefault}}, renderer.url, testInternalKey, testRenderWait),
 		"an api alone": apiOnlyHandler(&securityConfig{enabled: true, csp: cspDefault}, 0, nil, api, nil),
 	} {
 		before := renderer.count()
@@ -182,7 +182,7 @@ func TestAnAddressLongerThanTheLimitIsRefusedAtTheDoor(t *testing.T) {
 		t.Errorf("the refusals wrote to the log: %q", lines)
 	}
 	// the monitors are asked by machines with short addresses: never in the way
-	front := newFrontHandler(api, frontOptions{}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(api, frontOptions{}, renderer.url, testInternalKey, testRenderWait)
 	if w := hostGet(t, front, "GET", "10.0.0.7", "/healthz"); w.Code == http.StatusRequestURITooLong {
 		t.Error("/healthz was refused")
 	}
@@ -204,11 +204,11 @@ func TestTheLimitOfAnAddressIsTheOperatorsToSay(t *testing.T) {
 		}
 	}
 	renderer := newSecurityRenderer(t)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{maxURL: 64}, renderer.url, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{maxURL: 64}, renderer.url, testInternalKey, testRenderWait)
 	if w := hostGet(t, front, "GET", "app.example", "/news?"+strings.Repeat("x", 64)); w.Code != http.StatusRequestURITooLong {
 		t.Errorf("a limit of 64: %d", w.Code)
 	}
-	off := newFrontHandler(http.NotFoundHandler(), frontOptions{maxURL: -1}, renderer.url, testInternalKey, time.Second)
+	off := newFrontHandler(http.NotFoundHandler(), frontOptions{maxURL: -1}, renderer.url, testInternalKey, testRenderWait)
 	if w := hostGet(t, off, "GET", "app.example", "/?"+strings.Repeat("x", 3*defaultMaxURL)); w.Code == http.StatusRequestURITooLong {
 		t.Error("no limit asked, and a long address was refused")
 	}

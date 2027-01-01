@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -207,6 +208,9 @@ func TestTimesMissedAreForgottenOrRunOnce(t *testing.T) {
 		// them three minutes ago
 		c.advance(time.Hour + 3*time.Minute)
 		eventually(t, "the loop waits again", func() bool { return c.waiting() == 1 })
+		if missed == RunOnce {
+			eventually(t, "the run of the time missed", func() bool { return runs.Load() > 0 })
+		}
 		time.Sleep(20 * time.Millisecond)
 		st := statsOf(name)
 		st.mu.Lock()
@@ -452,48 +456,52 @@ func TestATimeNoDatabaseGivesIsMissedInTheEnd(t *testing.T) {
 		{RunOnce, 30 * time.Minute, 1},
 		{RunOnce, 90 * time.Minute, 1},
 	} {
-		c := newClock(time.Date(2026, 12, 8, 9, 59, 30, 0, time.UTC))
-		d := &onOff{}
-		db := sql.OpenDB(d)
-		defer db.Close()
-		var runs atomic.Int32
-		var last atomic.Value
-		name := fresh("away")
-		s := started(t, c, Job{Name: name, Spec: "0 * * * *", Missed: tt.missed, Store: NewStore(db, SQLite), Run: func(ctx context.Context) error {
-			last.Store(Scheduled(ctx))
-			runs.Add(1)
-			return nil
-		}})
-		eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
-		d.away.Store(true)
-		step := func(n time.Duration) {
-			for range n / (10 * time.Second) {
-				time.Sleep(time.Millisecond)
-				c.advance(10 * time.Second)
+		synctest.Test(t, func(t *testing.T) {
+			c := newClock(time.Date(2026, 12, 8, 9, 59, 30, 0, time.UTC))
+			d := &onOff{}
+			db := sql.OpenDB(d)
+			defer db.Close()
+			var runs atomic.Int32
+			var last atomic.Value
+			name := fresh("away")
+			s := started(t, c, Job{Name: name, Spec: "0 * * * *", Missed: tt.missed, Store: NewStore(db, SQLite), Run: func(ctx context.Context) error {
+				last.Store(Scheduled(ctx))
+				runs.Add(1)
+				return nil
+			}})
+			eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+			d.away.Store(true)
+			step := func(n time.Duration) {
+				for range n / (10 * time.Second) {
+					// the loop and the run that asks are both at the clock again:
+					// a step while one is still on its way is a time it never saw
+					synctest.Wait()
+					c.advance(10 * time.Second)
+				}
 			}
-		}
-		step(30*time.Second + tt.away)
-		d.away.Store(false)
-		step(time.Minute)
-		eventually(t, "nothing goes on", func() bool { return idle(s) })
-		st := statsOf(name)
-		st.mu.Lock()
-		skipped := st.v.skipped["missed"]
-		st.mu.Unlock()
-		if runs.Load() != tt.runs {
-			t.Errorf("%v, away for %s: %d runs, want %d", tt.missed, tt.away, runs.Load(), tt.runs)
-		}
-		want := uint64(1 - tt.runs)
-		at := 10
-		if tt.away > time.Hour {
-			want, at = 1, 11 // 10:00 is given up for the time after it
-		}
-		if uint64(skipped) != want {
-			t.Errorf("%v, away for %s: %d missed, want %d", tt.missed, tt.away, skipped, want)
-		}
-		if tt.runs == 1 && last.Load().(time.Time).Hour() != at {
-			t.Errorf("%v, away for %s: ran the time %s", tt.missed, tt.away, last.Load())
-		}
+			step(30*time.Second + tt.away)
+			d.away.Store(false)
+			step(time.Minute)
+			eventually(t, "nothing goes on", func() bool { return idle(s) })
+			st := statsOf(name)
+			st.mu.Lock()
+			skipped := st.v.skipped["missed"]
+			st.mu.Unlock()
+			if runs.Load() != tt.runs {
+				t.Errorf("%v, away for %s: %d runs, want %d", tt.missed, tt.away, runs.Load(), tt.runs)
+			}
+			want := uint64(1 - tt.runs)
+			at := 10
+			if tt.away > time.Hour {
+				want, at = 1, 11 // 10:00 is given up for the time after it
+			}
+			if uint64(skipped) != want {
+				t.Errorf("%v, away for %s: %d missed, want %d", tt.missed, tt.away, skipped, want)
+			}
+			if tt.runs == 1 && last.Load().(time.Time).Hour() != at {
+				t.Errorf("%v, away for %s: ran the time %s", tt.missed, tt.away, last.Load())
+			}
+		})
 	}
 }
 
@@ -583,6 +591,9 @@ func TestAClockSetBackGivesBackWhatItTook(t *testing.T) {
 		c.sleep(-back)
 		c.advance(look)
 		eventually(t, "the loop waits again", func() bool { return c.waiting() >= 1 })
+		if given {
+			eventually(t, "the time is given back", func() bool { mu.Lock(); defer mu.Unlock(); return len(gave) > 0 })
+		}
 		time.Sleep(50 * time.Millisecond)
 		mu.Lock()
 		if !given && len(gave) != 0 {

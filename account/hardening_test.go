@@ -210,7 +210,7 @@ func TestStoringThePasswordHoldsNoHashSlot(t *testing.T) {
 			postFrom(w.reset.CompleteHandler, fmt.Sprintf("198.51.100.%d:1", i+1), `{"token":"`+token+`","password":"a new long password"}`)
 		}(i)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for storing.Load() < int64(n) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}

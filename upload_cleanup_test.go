@@ -10,7 +10,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 type cleanupUpload struct {
@@ -72,7 +71,7 @@ func TestAnUploadLeavesNoTemporaryFileOnAnyPort(t *testing.T) {
 	ports := map[string]func(t *testing.T) (http.Handler, []string){
 		"front": func(t *testing.T) (http.Handler, []string) {
 			u, _ := url.Parse("http://127.0.0.1:1")
-			return newFrontHandler(Middleware(cleanupMux(t)), frontOptions{maxBody: 64 << 20}, u, testInternalKey, time.Second), nil
+			return newFrontHandler(Middleware(cleanupMux(t)), frontOptions{maxBody: 64 << 20}, u, testInternalKey, testRenderWait), nil
 		},
 		// with a session check registered, its layer hands on a copy too
 		"api alone": func(t *testing.T) (http.Handler, []string) {

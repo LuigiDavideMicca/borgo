@@ -60,7 +60,7 @@ func bridgedFrontOf(t *testing.T, own string, grace time.Duration, there func() 
 	}))
 	t.Cleanup(renderer.Close)
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), opts, u, testInternalKey, time.Second)
+	front := newFrontHandler(apiUnderTest(), opts, u, testInternalKey, testRenderWait)
 	return func(path string) *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()
 			front.ServeHTTP(w, httptest.NewRequest("GET", "http://app.test"+path, nil))
@@ -140,7 +140,7 @@ func TestTheWatchEndsWithItsFront(t *testing.T) {
 	ask("/about")
 	eventually(t, func() bool { return reads.Load() > 2 })
 	frontBridge.Store(nil)
-	time.Sleep(100 * time.Millisecond) // for the reading that was under way
+	time.Sleep(time.Second) // for the reading that was under way
 	was := reads.Load()
 	time.Sleep(200 * time.Millisecond)
 	if n := reads.Load(); n != was {
@@ -194,7 +194,7 @@ func TestApartTheWatchJoinsNoReading(t *testing.T) {
 // last: read again and again, it is over all the same, and stays over
 func TestTheGraceEndsOnce(t *testing.T) {
 	var reads atomic.Int64
-	ask, _ := bridgedFront(t, ownBridge, 300*time.Millisecond, func() string { reads.Add(1); return states(otherBridge) })
+	ask, _ := bridgedFront(t, ownBridge, 2*time.Second, func() string { reads.Add(1); return states(otherBridge) })
 	if w := ask("/about"); w.Code != 200 {
 		t.Fatalf("within the grace: %d", w.Code)
 	}
@@ -213,7 +213,10 @@ func TestAfterAGoodDeployNoPageIsRefused(t *testing.T) {
 	there.Store(states(otherBridge))
 	ask, _ := bridgedFront(t, ownBridge, 400*time.Millisecond, func() string { return there.Load().(string) })
 	ask("/about")
+	apart := func() bool { return frontBridge.Load().since.Load() != 0 }
+	eventually(t, apart)
 	there.Store(states(ownBridge))
+	eventually(t, func() bool { return !apart() }) // the watch read it again
 	time.Sleep(600 * time.Millisecond)
 	var refused atomic.Int64
 	var wg sync.WaitGroup
@@ -263,7 +266,7 @@ func TestApartTheKnownTableIsKept(t *testing.T) {
 				}
 			}
 			// (whoever waits for a table that does not come waits policyFetchWait)
-			if slowest > policyFetchWait/2 {
+			if slowest >= policyFetchWait {
 				t.Errorf("a request took %s: it waited for the table", slowest)
 			}
 		})

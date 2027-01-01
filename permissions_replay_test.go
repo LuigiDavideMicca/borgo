@@ -559,8 +559,11 @@ func TestAnApiHandlerSeesNoKeyAndNoPage(t *testing.T) {
 func TestWhatTheCeilingCounts(t *testing.T) {
 	permitLog(t)
 	was := readPermissionEnv
+	// the time of a request is short for the stream alone: a list that is over
+	// its ceiling is refused for the ceiling, and not for a slow machine
+	whole := time.Minute
 	readPermissionEnv = func() permissionLimit {
-		return permissionLimit{each: time.Second, whole: 40 * time.Millisecond, max: 5}
+		return permissionLimit{each: 10 * time.Second, whole: whole, max: 5}
 	}
 	t.Cleanup(func() { readPermissionEnv = was })
 	withPermission(t, func(context.Context, Subject, Action, string) (bool, error) {
@@ -568,6 +571,9 @@ func TestWhatTheCeilingCounts(t *testing.T) {
 		return true, nil
 	}, listThings, eraseThing)
 	for _, stream := range []bool{true, false} {
+		if whole = time.Minute; stream {
+			whole = 40 * time.Millisecond
+		}
 		var yes int
 		Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", map[bool]string{true: "text/event-stream", false: "text/plain"}[stream])
@@ -579,7 +585,7 @@ func TestWhatTheCeilingCounts(t *testing.T) {
 				}
 			}
 		})).ServeHTTP(discard(), as("ada"))
-		if stream && yes != 20 || !stream && yes > 5 {
+		if stream && yes != 20 || !stream && yes != 5 {
 			t.Errorf("stream %v: %d of 20", stream, yes)
 		}
 	}

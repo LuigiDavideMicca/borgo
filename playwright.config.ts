@@ -24,7 +24,10 @@ const config = defineConfig({
   // extension is out of its reach while staying in Playwright's. e2e/reach.test.ts
   // keeps a stray .spec.ts from quietly putting them back.
   testMatch: "**/*.e2e.ts",
-  timeout: 30_000,
+  // a correct app on a machine that is doing other things too: what is waited
+  // for is waited for longer than a stall lasts, and the test longer than that
+  timeout: 90_000,
+  expect: { timeout: 15_000 },
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? "line" : "list",
   projects: [

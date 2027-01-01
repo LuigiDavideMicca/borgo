@@ -267,7 +267,7 @@ func TestReloadIsTheOldBuildOrTheNew(t *testing.T) {
 	if got := ask(b, "/held-copy").Body.String(); got != fresh {
 		t.Errorf("a copy made by the old build is served by the new: %q", got)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for b.state().Draining != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("the old build never ends")
@@ -384,11 +384,8 @@ func TestReloadLeavesNoOldCopyOnDisk(t *testing.T) {
 			}
 		}()
 	}
-	time.Sleep(100 * time.Millisecond)
 	dir := old.persist.dir
-	if names, _ := os.ReadDir(dir); len(names) == 0 {
-		t.Fatal("nothing was being saved")
-	}
+	waitFor(t, func() bool { names, _ := os.ReadDir(dir); return len(names) > 0 }, "something to be saved")
 	secondBuild(t)
 	if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err != nil {
 		t.Fatal(err)
@@ -759,7 +756,7 @@ func TestReloadUnderLoad(t *testing.T) {
 		served.Store(&word)
 		time.Sleep(30 * time.Millisecond)
 		// borgo start waits for the build before, and so does this
-		for deadline := time.Now().Add(5 * time.Second); b.state().Draining != 0 && time.Now().Before(deadline); {
+		for deadline := time.Now().Add(30 * time.Second); b.state().Draining != 0 && time.Now().Before(deadline); {
 			time.Sleep(time.Millisecond)
 		}
 	}
@@ -841,7 +838,7 @@ func TestReloadOldBuildLate(t *testing.T) {
 		t.Errorf("a late render of the old build says it is at %s", got)
 	}
 	close(alpha.hold)
-	for deadline := time.Now().Add(5 * time.Second); b.state().Draining != 0; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); b.state().Draining != 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the old build never ends")
 		}

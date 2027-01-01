@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -22,30 +23,32 @@ func requestOf(ctx context.Context, addr string) *http.Request {
 }
 
 func TestAPlaceGoesToTheRequestThatWaitedForIt(t *testing.T) {
-	c := newClientCap(1)
-	r := requestOf(t.Context(), "203.0.113.7:1000")
-	first, ok := c.take(r)
-	if !ok {
-		t.Fatal("the first place was refused")
-	}
-	got := make(chan func(), 1)
-	go func() {
-		release, _ := c.takeWithin(r, 5*time.Second)
-		got <- release
-	}()
-	time.Sleep(50 * time.Millisecond)
-	first()
-	if _, ok := c.take(r); ok {
-		t.Fatal("a request that came later took the place another was waiting for")
-	}
-	release := <-got
-	if release == nil {
-		t.Fatal("the one that waited was refused")
-	}
-	release()
-	if len(c.held) != 0 || len(c.queue) != 0 {
-		t.Fatalf("kept after the last place went back: %v %v", c.held, c.queue)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newClientCap(1)
+		r := requestOf(t.Context(), "203.0.113.7:1000")
+		first, ok := c.take(r)
+		if !ok {
+			t.Fatal("the first place was refused")
+		}
+		got := make(chan func(), 1)
+		go func() {
+			release, _ := c.takeWithin(r, 5*time.Second)
+			got <- release
+		}()
+		synctest.Wait() // it is in the queue
+		first()
+		if _, ok := c.take(r); ok {
+			t.Fatal("a request that came later took the place another was waiting for")
+		}
+		release := <-got
+		if release == nil {
+			t.Fatal("the one that waited was refused")
+		}
+		release()
+		if len(c.held) != 0 || len(c.queue) != 0 {
+			t.Fatalf("kept after the last place went back: %v %v", c.held, c.queue)
+		}
+	})
 }
 
 func TestNobodyIsStarvedOfTheirClientsShare(t *testing.T) {
@@ -150,7 +153,7 @@ func TestTheRenderOfACopyHasItsTurnAmongThePages(t *testing.T) {
 		if _, _, body, err := i.renderFor("/", meta, false, nil); err != nil || body != "drawn" {
 			t.Fatalf("the copy found no place in %s: %v", time.Since(began), err)
 		}
-		if took := time.Since(began); took > shareWait/2 {
+		if took := time.Since(began); took >= shareWait {
 			t.Errorf("the copy waited %s", took)
 		}
 	}

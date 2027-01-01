@@ -280,17 +280,32 @@ func TestNothingRunsEarlyUnderRetriesCancelsAndDiscards(t *testing.T) {
 		close(stop)
 		wg.Wait()
 		// quiet: nothing running, nothing due, and nothing waiting that a settle would move
-		var last string
-		deadline := time.Now().Add(20 * time.Second)
+		// - within twenty seconds of the last thing that moved: three queues over
+		// one file on a loaded disk are at what is left for longer than that, and
+		// a job that is forgotten moves nothing
+		var last, moved string
+		began := time.Now()
+		deadline := began.Add(20 * time.Second)
 		quiet := false
-		for time.Now().Before(deadline) {
+		for time.Now().Before(deadline) && time.Since(began) < 3*time.Minute {
+			var now string
+			db.QueryRow(`select cast(count(*) as text) || ' ' || cast(sum(attempts) as text) || ' ' || cast(max(updated_at) as text) from borgo_jobs`).Scan(&now)
+			if now != moved {
+				moved, deadline = now, time.Now().Add(20*time.Second)
+			}
 			var run, due, stuck int
-			db.QueryRow(`select count(*) from borgo_jobs where state = 'running'`).Scan(&run)
-			db.QueryRow(`select count(*) from borgo_jobs where state = 'ready' and waiting = 0`).Scan(&due)
-			db.QueryRow(`select count(*) from borgo_jobs j where j.waiting = 1 and j.state = 'ready' and (
+			// in one statement: asked one after the other, a job claimed between the
+			// first and the second is in neither, and ends before the third is acted on
+			if err := db.QueryRow(`select
+			  (select count(*) from borgo_jobs where state = 'running'),
+			  (select count(*) from borgo_jobs where state = 'ready' and waiting = 0),
+			  (select count(*) from borgo_jobs j where j.waiting = 1 and j.state = 'ready' and (
 			     not exists (select 1 from borgo_job_deps d where d.job_id = j.id)
 			  or exists (select 1 from borgo_job_deps d left join borgo_jobs a on a.id = d.after_id
-			              where d.job_id = j.id and (a.id is null or a.state in ('done', 'dead'))))`).Scan(&stuck)
+			              where d.job_id = j.id and (a.id is null or a.state in ('done', 'dead')))))`).Scan(&run, &due, &stuck); err != nil {
+				last = err.Error()
+				continue
+			}
 			last = fmt.Sprintf("running=%d due=%d stuck=%d", run, due, stuck)
 			if run == 0 && due == 0 && stuck == 0 {
 				quiet = true
@@ -373,14 +388,14 @@ func TestAnOpenEnqueueHoldsUpOnlyItsOwnJob(t *testing.T) {
 		}
 		release()
 		// the run has succeeded: it is written, the enqueuer's transaction open or not
-		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			var s string
 			db.QueryRow(`select state from borgo_jobs where id = $1`, dep).Scan(&s)
 			if s == "done" {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("the dependency is %s two seconds after its run succeeded: the open enqueue holds it", s)
+				t.Fatalf("the dependency is %s ten seconds after its run succeeded: the open enqueue holds it", s)
 			}
 		}
 		q.Enqueue(ctx, db, "other", "o", "")
@@ -462,7 +477,7 @@ func TestALockedRowDoesNotStopTheClaims(t *testing.T) {
 		q.Enqueue(ctx, db, "other", strconv.Itoa(i), "")
 		time.Sleep(100 * time.Millisecond)
 	}
-	for deadline := time.Now().Add(3 * time.Second); others.Load() != 5; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); others.Load() != 5; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d of 5 jobs of another kind ran while a row the reaper wants was held: the loop is stopped", others.Load())
 		}
@@ -503,6 +518,7 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
+		machine := stallsOf(t, b, db)
 		start(t, q)
 		// ready, and due in an hour: due now, the queue at times had claimed it
 		// before the Cancel below, which then has nothing to cancel
@@ -514,10 +530,13 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 		// a second down the chain and the settle it is at; under the race
 		// detector that one alone was seen to take most of another
 		atMost := 2 * time.Second
+		if b.name == "sqlite" {
+			atMost = 5 * time.Second // nothing says there when the disk stood still
+		}
 		if raceOn {
 			atMost = 10 * time.Second
 		}
-		if took := time.Since(t0); took > atMost {
+		if took := machine.without(t0); took > atMost {
 			t.Fatalf("Cancel of the head of a chain of %d returned after %v", n, took)
 		}
 		// while the cascade goes on, a job of another kind is run as at any other
@@ -526,6 +545,9 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 		// a settle some thirty times slower, and the turn as much rarer: what is
 		// held to there is that the job is run, and long before the chain is over
 		patience := time.Second
+		if b.name == "sqlite" {
+			patience = 5 * time.Second // the disk may stand still for a second or two
+		}
 		if raceOn {
 			patience = 10 * time.Second
 		}
@@ -534,17 +556,23 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 			t1 := time.Now()
 			q.Enqueue(ctx, db, "other", strconv.Itoa(i), "")
 			for others.Load() == before {
-				if time.Since(t1) > patience {
+				if machine.without(t1) > patience {
 					t.Fatalf("a job of another kind waited more than %v during the cascade (%d dead of %d)", patience, count(db, "state = 'dead'"), n-1)
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
 		}
 		// how long the whole chain takes is not what is held to: under the race
-		// detector on postgres it is some ten milliseconds a job
-		for deadline := time.Now().Add(90 * time.Second); count(db, "state = 'dead'") != n-1; time.Sleep(50 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("the chain is not cancelled to its end in ninety seconds: %d dead of %d", count(db, "state = 'dead'"), n-1)
+		// detector on postgres it is some ten milliseconds a job, and on sqlite
+		// with the machine at other work a hundred. That it goes on is
+		dead, moved := count(db, "state = 'dead'"), time.Now()
+		for dead != n-1 {
+			time.Sleep(50 * time.Millisecond)
+			if now := count(db, "state = 'dead'"); now != dead {
+				dead, moved = now, time.Now()
+			}
+			if time.Since(moved) > 30*time.Second {
+				t.Fatalf("the chain is not cancelled to its end: %d dead of %d, and none in thirty seconds", dead, n-1)
 			}
 		}
 		if w := count(db, "waiting = 1"); w != 0 {

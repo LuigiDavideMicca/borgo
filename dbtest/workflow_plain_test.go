@@ -188,12 +188,13 @@ func TestTheFirstJobThatWaitsIsSeenByAQueueThatSawNone(t *testing.T) {
 		// another process's, which only enqueues
 		other := quick(db, b)
 		other.Register(jobs.Kind{Name: "step", Run: ok})
+		machine := stallsOf(t, b, db)
 		began := time.Now()
 		if _, err := other.EnqueueGraph(context.Background(), nil, diamond("far")); err != nil {
 			t.Fatal(err)
 		}
 		eventually(t, "another process's graph is run", func() bool { return count(db, `state = 'done'`) == 4 })
-		if took := time.Since(began); took > 3*time.Second {
+		if took := machine.without(began); took > 10*time.Second {
 			t.Errorf("another process's graph took %v with a Reap of 400ms", took)
 		}
 		// its own, with no Reap to come

@@ -66,7 +66,7 @@ func hostGet(t *testing.T, h http.Handler, method, host, target string) *httptes
 func TestAHostOfTheTableIsSentToItsOriginPathAndQueryKept(t *testing.T) {
 	var renders int32
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "api") })
-	front := newFrontHandler(api, frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": siteHosts}), testInternalKey, time.Second)
+	front := newFrontHandler(api, frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": siteHosts}), testInternalKey, testRenderWait)
 	cases := []struct {
 		method, host, target string
 		status               int
@@ -118,7 +118,7 @@ func TestTheCanonicalHostTakesEveryOtherNameButLoopback(t *testing.T) {
 		"redirects": []map[string]any{{"from": "example.dev", "to": "https://example.com", "status": 301}},
 		"canonical": map[string]any{"to": "https://example.com", "status": 308},
 	}
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": hosts}), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": hosts}), testInternalKey, testRenderWait)
 	for host, want := range map[string]string{
 		"www.example.com":  "https://example.com/about?a=1",
 		"203.0.113.7":      "https://example.com/about?a=1",
@@ -206,7 +206,7 @@ func FuzzAHostRedirectStaysOnItsOrigin(f *testing.F) {
 
 func TestAlwaysSpellsAPageWithItsSlash(t *testing.T) {
 	var renders int32
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, assets: &assetIndex{}}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, assets: &assetIndex{}}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, testRenderWait)
 	// the table is read by the first request for a page
 	hostGet(t, front, "GET", "example.com", "/")
 	for _, c := range []struct {
@@ -247,7 +247,7 @@ func TestAlwaysSpellsAPageWithItsSlash(t *testing.T) {
 
 func TestNeverIsWhatBorgoHasAlwaysAnswered(t *testing.T) {
 	var renders int32
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, nil), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, nil), testInternalKey, testRenderWait)
 	for target, location := range map[string]string{"/about/": "/about", "/about/?x=1": "/about?x=1", "/blog/x//": "/blog/x", "/about": ""} {
 		w := hostGet(t, front, "GET", "example.com", target)
 		if w.Header().Get("Location") != location {
@@ -262,7 +262,7 @@ func TestNeverIsWhatBorgoHasAlwaysAnswered(t *testing.T) {
 // A render service that cannot be read leaves borgo's own spelling.
 func TestATrailingSlashAskedForFirstHasTheTableRead(t *testing.T) {
 	var renders int32
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, testRenderWait)
 	if w := hostGet(t, front, "GET", "example.com", "/about/"); w.Code != 200 || w.Header().Get("Location") != "" {
 		t.Errorf("/about/ first: %d %q", w.Code, w.Header().Get("Location"))
 	}
@@ -286,7 +286,7 @@ func TestATrailingSlashAskedForFirstHasTheTableRead(t *testing.T) {
 // render service nothing it would not have asked before.
 func TestAHostAskedForFirstIsAnsweredOnceThePageReadTheTable(t *testing.T) {
 	var renders int32
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": siteHosts}), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": siteHosts}), testInternalKey, testRenderWait)
 	if w := hostGet(t, front, "GET", "www.example.com", "/about?x=1"); w.Code != 308 || w.Header().Get("Location") != "https://example.com/about?x=1" {
 		t.Errorf("the first page request: %d %q", w.Code, w.Header().Get("Location"))
 	}
@@ -306,7 +306,7 @@ func TestTheTableReadsTheTrailingSlash(t *testing.T) {
 // OPTIONS * names no path: the host line has nothing to put after its origin
 func TestARequestForStarIsNotMoved(t *testing.T) {
 	var renders int32
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": siteHosts}), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": siteHosts}), testInternalKey, testRenderWait)
 	hostGet(t, front, "GET", "example.com", "/")
 	r := httptest.NewRequest("OPTIONS", "/", nil)
 	r.URL = &url.URL{Path: "*"}
@@ -362,7 +362,7 @@ func TestTheBuildsHostsAreAnsweredFromTheFirstRequest(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site}, u, testInternalKey, testRenderWait)
 	for target, want := range map[string]string{
 		"/api/tasks?x=1":      "https://example.com/api/tasks?x=1",
 		"/assets/app-1234.js": "https://example.com/assets/app-1234.js",
@@ -413,7 +413,7 @@ func TestBorgoHostsOffAndACanonicalNameFromBorgoOrigin(t *testing.T) {
 // answers go as they were written
 func TestAlwaysSpellsARedirectTheAppReturned(t *testing.T) {
 	var renders int32
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, assets: &assetIndex{}}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, assets: &assetIndex{}}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, testRenderWait)
 	hostGet(t, front, "GET", "example.com", "/")
 	for to, want := range map[string]string{
 		"/about":                  "/about/",
@@ -431,7 +431,7 @@ func TestAlwaysSpellsARedirectTheAppReturned(t *testing.T) {
 			t.Errorf("%s: %d %q, want %q", to, w.Code, w.Header().Get("Location"), want)
 		}
 	}
-	never := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, nil), testInternalKey, time.Second)
+	never := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, nil), testInternalKey, testRenderWait)
 	hostGet(t, never, "GET", "example.com", "/")
 	if w := hostGet(t, never, "GET", "example.com", "/blog/hop?redirect=%2Fabout"); w.Header().Get("Location") != "/about" {
 		t.Errorf("never: %q", w.Header().Get("Location"))
@@ -464,7 +464,7 @@ func TestThemePostsAreNeverMoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site, assets: &assetIndex{}}, u, testInternalKey, time.Second)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site, assets: &assetIndex{}}, u, testInternalKey, testRenderWait)
 	hostGet(t, front, "GET", "example.com", "/")
 	for _, c := range []struct{ host, target string }{{"www.example.com", "/_theme"}, {"elsewhere.example", "/_theme"}, {"example.com", "/_theme"}, {"example.com", "/_theme/"}} {
 		seen = nil

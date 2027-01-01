@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/client-polish, built by borgo and served by the go front and
 // the render service together, on ports of its own: head.jsonLd, href, view
@@ -22,7 +23,7 @@ let dir = "";
 let server: ChildProcess | null = null;
 
 const run = (args: string[], cwd: string) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
 };
 
@@ -44,6 +45,7 @@ test.beforeAll(async () => {
   run(["bun", cli, "build"], dir);
   const log = openSync(join(tmpdir(), "borgo-client-polish-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", log, log],
     env: {
@@ -73,11 +75,11 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  await remove(dir);
 });
 
 // what the page's policy refused, collected from the first byte
@@ -160,6 +162,7 @@ test.describe("view transitions", () => {
     await page.goto(base + "/");
     await expect(page.locator("h1")).toHaveText("Home");
     expect(await page.evaluate(() => typeof document.startViewTransition)).toBe("function");
+    await hydrated(page);
     await page.click("#to-post");
     await expect(page.locator("h1")).toHaveText("Post hello");
     // a client navigation, not a load: the counter survived
@@ -175,6 +178,7 @@ test.describe("view transitions", () => {
   test("none into or out of a page that says viewTransition = false", async ({ page }) => {
     await watchTransitions(page);
     await page.goto(base + "/");
+    await hydrated(page);
     await page.click("#to-still");
     await expect(page.locator("h1")).toHaveText("Still");
     await page.click("#to-home");
@@ -186,6 +190,7 @@ test.describe("view transitions", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await watchTransitions(page);
     await page.goto(base + "/");
+    await hydrated(page);
     await page.click("#to-post");
     await expect(page.locator("h1")).toHaveText("Post hello");
     expect(await transitions(page)).toEqual([]);
@@ -205,10 +210,13 @@ test.describe("BORGO_VITALS", () => {
     // a page of a visitor's own: the nonce of the answer allows it
     const own = await read("/");
     expect(own.csp).toContain(`'nonce-${own.nonce}'`);
-    // a shared page, asked twice so the second is the cache's copy: the one a
-    // CDN may keep, its nonce traded for the hash of each inline script
-    await read("/plain");
-    const shared = await read("/plain");
+    // a shared page, asked until it is the cache's copy: the one a CDN may
+    // keep, its nonce traded for the hash of each inline script
+    let shared = await read("/plain");
+    for (let i = 0; i < 50 && shared.res.headers.get("x-borgo-cache") !== "hit"; i++) {
+      await new Promise((done) => setTimeout(done, 100));
+      shared = await read("/plain");
+    }
     expect(shared.res.headers.get("x-borgo-cache")).toBe("hit");
     expect(shared.res.headers.get("cache-control")).toContain("s-maxage");
     expect(shared.csp).toContain(`'sha256-${createHash("sha256").update(shared.text).digest("base64")}'`);

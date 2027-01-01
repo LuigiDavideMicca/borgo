@@ -701,6 +701,8 @@ export const LOCALS_HEADER = "X-Borgo-Locals";
 export const PEER_HEADER = "X-Borgo-Peer";
 /** Whose request it is to the front's limits: the address it counts a client by (clientHeader, front.go). */
 export const CLIENT_HEADER = "X-Borgo-Client";
+/** How many requests of that client the front has in flight at most (clientShare, limits.go). */
+export const CLIENT_SHARE_HEADER = "X-Borgo-Client-Share";
 // the visitor's country as the go front decided it (country.go), restated on
 // the api calls a loader or action makes
 export const COUNTRY_HEADER = "X-Borgo-Country";

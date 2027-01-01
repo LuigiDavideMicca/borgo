@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/i18n-detect: a site shaped like luigimicca.com, the Next.js
 // site being ported - every address carries its language, and one that does
@@ -16,7 +17,7 @@ let dir = "";
 let server: ChildProcess | null = null;
 
 const run = (args: string[], cwd: string) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
 };
 
@@ -29,6 +30,7 @@ test.beforeAll(async () => {
   run(["bun", cli, "build"], dir);
   const log = openSync(join(tmpdir(), "borgo-i18n-detect-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", log, log],
     env: {
@@ -55,11 +57,11 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  await remove(dir);
 });
 
 const sent = async (path: string, headers: Record<string, string> = {}) => {
@@ -114,6 +116,7 @@ test("the alternates of a page are every language's address, x-default the one w
 test("the switcher writes the cookie, and the next address with no language follows it", async ({ page, context }) => {
   await page.goto(base + "/en/about");
   expect((await context.cookies()).find((c) => c.name === "NEXT_LOCALE")).toBeUndefined();
+  await hydrated(page);
   await page.locator("#to-es").click();
   await expect(page.locator("#about")).toHaveText("Sobre mí");
   expect((await context.cookies()).find((c) => c.name === "NEXT_LOCALE")?.value).toBe("es");

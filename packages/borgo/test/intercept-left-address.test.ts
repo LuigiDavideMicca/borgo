@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { join } from "node:path";
 import { readNavigation } from "../src/navigation-build";
 import { builtApp, servable, type Served } from "./built-app";
+import { until } from "./patience";
 
 setDefaultTimeout(60_000);
 
@@ -44,6 +45,7 @@ const app = builtApp("intercept-left", {
 };\nexport default ({ children }: any) => <div>{children}</div>;\n`,
   "pages/index.tsx": "export default () => <main>home</main>;\n",
   "pages/login.tsx": "export default () => <main>login</main>;\n",
+  "pages/mark/[id].tsx": `${SERVER}export const loader = ({ params }: any) => (console.log("MARK " + params.id + ";"), {});\nexport default () => <main>mark</main>;\n`,
   "pages/doc/[id].tsx": `import { redirect } from "borgo-framework";\nexport const loader = async ({ params, api }: any) => (await api("GET /api/y"), params.id === "closed" ? redirect("/login?of=target") : { word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
   "pages/sheet/[id].tsx": `import { redirect } from "borgo-framework";\n${SERVER}export const loader = async ({ params, api }: any) => (await api("GET /api/y"), params.id === "closed" ? redirect("/login?of=target") : { word: "the page" });\nexport default ({ word }: any) => <main>{word}</main>;\n`,
   ...Object.assign({}, ...Object.entries(REFUSALS).map(refusing)),
@@ -64,11 +66,19 @@ describe.skipIf(!servable)("a rule on request.url over the page being left", () 
   }, 300_000);
   afterAll(() => app.clean(), 60_000);
 
+  // What the renderer wrote for one answer: all that stands before the line of a page asked for after it, which
+  // comes by the same pipe
+  let marks = 0;
+  const saidFor = async (before: number) => {
+    const mark = `MARK ${++marks};`;
+    await at.get(`/mark/${marks}`);
+    await until(mark, () => at.said.includes(mark, before));
+    return at.said.slice(before, at.said.indexOf(mark, before));
+  };
   const ran = async (ask: () => Promise<{ text: string }>) => {
     const before = at.said.length;
     const { text } = await ask();
-    await Bun.sleep(80);
-    return { text, ran: at.said.slice(before).match(/RAN \w+ \w+/g) ?? [] };
+    return { text, ran: (await saidFor(before)).match(/RAN \w+ \w+/g) ?? [] };
   };
   const props = (from: string, cookie: string) => ran(() => at.get(`/doc/7?__borgo=props&__borgo_from=${encodeURIComponent(from)}`, cookie));
   const nav = (from: string, cookie: string) => ran(() => at.get(`/sheet/7?__borgo=nav&__borgo_build=${build}&__borgo_from=${encodeURIComponent(from)}`, cookie, { headers: { "X-Borgo-Nav": "1" } }));
@@ -99,8 +109,9 @@ describe.skipIf(!servable)("a rule on request.url over the page being left", () 
             at.get(`/${target}/${id}?__borgo=${door}${door === "nav" ? `&__borgo_build=${build}` : ""}&__borgo_from=${encodeURIComponent(from)}`, "", { headers: door === "nav" ? { "X-Borgo-Nav": "1" } : {} });
           const before = at.said.length;
           const open = await ask("7");
-          await Bun.sleep(80);
-          const said = at.said.slice(before);
+          let said = await saidFor(before);
+          // (an error is written by the other pipe)
+          if (how === "broken") await until("the error of the page being left", () => (said = at.said.slice(before)).includes("the left page fell"));
           expect({ name, door, status: open.status, own: open.text.includes("the page"), over: open.text.includes("over-") || open.text.includes('"slot"'), login: open.text.includes("/login") }).toEqual({ name, door, status: 200, own: true, over: false, login: false });
           expect([name, door, said.includes("RAN "), said.includes("the left page fell")]).toEqual([name, door, false, how === "broken"]);
           // what the api set for the visitor before the refusal is theirs all the same, and the target's comes after it:

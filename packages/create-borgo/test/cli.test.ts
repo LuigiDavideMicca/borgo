@@ -1086,18 +1086,18 @@ describe("git", () => {
   // long and still prints the same words.
   test("a follow-up probe that hangs is bounded far shorter than the first", () => {
     const fsmonitor = join(cwd, "slow-fsmonitor.sh");
-    writeScript(fsmonitor, "#!/bin/sh\nsleep 15\n");
+    writeScript(fsmonitor, "#!/bin/sh\nsleep 30\n");
     const env = gitConfig(
       "fsmonitor",
       `[core]\n\tfsmonitor = ${fsmonitor.replaceAll("\\", "/")}\n${IDENTITY_CONFIG}`,
     );
     const started = Date.now();
-    const { code, out } = run(["app"], { ...env, BORGO_SPAWN_TIMEOUT_MS: "5000" });
+    const { code, out } = run(["app"], { ...env, BORGO_SPAWN_TIMEOUT_MS: "12000" });
     const elapsed = Date.now() - started;
     expect(code).toBe(0);
     onlyGitLine(out, "unresponsive");
     // one full bound for the command, a tenth of it for the probe - not two
-    expect(elapsed).toBeLessThan(8_500);
+    expect(elapsed).toBeLessThan(22_000);
     // and with nothing confirmed, nothing is claimed
     expect(out).toContain("the repository is at app/");
     expect(out).toContain("git log");

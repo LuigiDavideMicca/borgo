@@ -1,6 +1,8 @@
 package borgo
 
 import (
+	"bufio"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -54,7 +56,7 @@ func linesFront(t *testing.T, guarded bool, answer func(w http.ResponseWriter, r
 	s := &linesService{liveService{html: linesCopy, frame: linesFrame(guarded), guarded: guarded, answer: answer}}
 	renderer := httptest.NewServer(s)
 	t.Cleanup(renderer.Close)
-	pages, front, down := frontOf(t, renderer)
+	pages, front, down := frontOf(t, renderer, testRenderWait)
 	return s, pages, front.URL, down
 }
 
@@ -69,6 +71,42 @@ func navLines(t *testing.T, base string, headers ...string) (*http.Response, []s
 		t.Fatalf("the last line has no end: %q", body)
 	}
 	return res, lines[:len(lines)-1]
+}
+
+// navLinesAsTheyCome is navLines that hands each line over as soon as the
+// browser has it
+func navLinesAsTheyCome(t *testing.T, base string, came func(line string), headers ...string) (*http.Response, []string) {
+	t.Helper()
+	req, _ := http.NewRequest("GET", base+"/?__borgo=nav&__borgo_build=0123456789abcdef", nil)
+	req.Header.Set(navigationHeader, "1")
+	for n := 0; n+1 < len(headers); n += 2 {
+		req.Header.Set(headers[n], headers[n+1])
+	}
+	client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DisableCompression: true, DisableKeepAlives: true}}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body := io.Reader(res.Body)
+	if res.Header.Get("Content-Encoding") == "gzip" {
+		if body, err = gzip.NewReader(res.Body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lines []string
+	for in := bufio.NewReader(body); ; {
+		line, err := in.ReadString('\n')
+		if err == io.EOF && line == "" {
+			return res, lines
+		}
+		if err != nil {
+			t.Fatalf("%v after %q and %q", err, lines, line)
+		}
+		line = strings.TrimSuffix(line, "\n")
+		lines = append(lines, line)
+		came(line)
+	}
 }
 
 func partLine(n int, said string) string { return fmt.Sprintf(`["w","abcdefgh",%d,%q]`, n, said) }
@@ -88,18 +126,31 @@ func wantLines(t *testing.T, got []string, rest ...string) {
 }
 
 func TestAnAnswerIsTheCopyThenItsPartsThenTheirCount(t *testing.T) {
+	// a second and not a tenth: the first part, sent twenty milliseconds after
+	// the word, is to be there in time on any machine
+	partsWait(t, time.Second)
+	// the second part is sent when the browser has read the first: after the
+	// page, whatever the clock says
+	read := make(chan struct{}, 1)
 	s, _, base, _ := linesFront(t, false, func(w http.ResponseWriter, r *http.Request, line func(string)) {
 		letIn(w, line)
 		time.Sleep(20 * time.Millisecond)
 		line(partOf(1, "two "+r.Header.Get("Cookie")))
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-read:
+		case <-r.Context().Done():
+		}
 		line(partOf(0, "one"))
 		line(`["z",""]`)
 	})
 	for _, coding := range []string{"identity", "gzip"} {
 		for _, who := range []string{"ada", "bob"} {
 			with, after := liveCounts.inPlace.Load(), liveCounts.late.Load()
-			res, got := navLines(t, base, "Cookie", who, "Accept-Encoding", coding)
+			res, got := navLinesAsTheyCome(t, base, func(line string) {
+				if line == partLine(2, "two "+who) {
+					read <- struct{}{}
+				}
+			}, "Cookie", who, "Accept-Encoding", coding)
 			// (the page waits a moment, and what is ready is drawn with it)
 			if with, after = liveCounts.inPlace.Load()-with, liveCounts.late.Load()-after; with != 1 || after != 1 {
 				t.Fatalf("%d parts came with the page, %d after it", with, after)

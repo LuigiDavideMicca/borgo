@@ -234,9 +234,8 @@ func TestTheFrontLabelsWsForTheCounters(t *testing.T) {
 	defer srv.Close()
 	p := joinRelay(t, srv.URL, "topics=a")
 	p.awaitCount("a", 1, 2*time.Second)
-	if out := m.render(time.Now()); !strings.Contains(out, `route="/ws"`) {
-		t.Fatalf("no /ws series in:\n%s", out)
-	}
+	// counted when the handler has returned, which the count above does not wait for
+	waitFor(t, func() bool { return strings.Contains(m.render(time.Now()), `route="/ws"`) }, "the /ws series")
 }
 
 // what the browser is told nothing about is in the log: an origin refused,

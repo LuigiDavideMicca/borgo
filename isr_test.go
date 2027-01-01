@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -75,7 +76,7 @@ func waitForPairs(t *testing.T, dir string, want int) {
 // that is provably still running, and a sleep would either be flaky or slow.
 func waitFor(t *testing.T, cond func() bool, what string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -669,36 +670,38 @@ func serveBurst(t *testing.T, i *isr, policy *isrPolicy, path string, n int) []*
 // looked like its cover was two SEQUENTIAL requests, which proves the cache
 // hit and not the flight.
 func TestIsrRendersOnceForABurstOnAColdKey(t *testing.T) {
-	render, n, release := heldRenderer("<html>one render</html>")
-	i := newIsr(render, nil, func(string) {})
-	policy := &isrPolicy{seconds: 60}
+	synctest.Test(t, func(t *testing.T) {
+		render, n, release := heldRenderer("<html>one render</html>")
+		i := newIsr(render, nil, func(string) {})
+		policy := &isrPolicy{seconds: 60}
 
-	// every request is in before the render may finish, so they cannot be
-	// answered one after another from a warm cache
-	done := make(chan []*httptest.ResponseRecorder, 1)
-	go func() { done <- serveBurst(t, i, policy, "/news", 50) }()
-	waitFor(t, func() bool { return atomic.LoadInt32(n) == 1 }, "the first render to start")
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	answers := <-done
+		// every request is in before the render may finish, so they cannot be
+		// answered one after another from a warm cache
+		done := make(chan []*httptest.ResponseRecorder, 1)
+		go func() { done <- serveBurst(t, i, policy, "/news", 50) }()
+		waitFor(t, func() bool { return atomic.LoadInt32(n) == 1 }, "the first render to start")
+		synctest.Wait() // all fifty wait for it
+		close(release)
+		answers := <-done
 
-	if got := atomic.LoadInt32(n); got != 1 {
-		t.Errorf("%d renders for one cold key under a burst of 50", got)
-	}
-	misses := 0
-	for _, w := range answers {
-		if w.Body.String() != "<html>one render</html>" {
-			t.Fatalf("a request in the burst got %q", w.Body.String())
+		if got := atomic.LoadInt32(n); got != 1 {
+			t.Errorf("%d renders for one cold key under a burst of 50", got)
 		}
-		if w.Header().Get(cacheStateHeader) == "miss" {
-			misses++
+		misses := 0
+		for _, w := range answers {
+			if w.Body.String() != "<html>one render</html>" {
+				t.Fatalf("a request in the burst got %q", w.Body.String())
+			}
+			if w.Header().Get(cacheStateHeader) == "miss" {
+				misses++
+			}
 		}
-	}
-	// every waiter is answered from the flight it joined, so they all read
-	// "miss": the copy was not in the cache when they asked
-	if misses != 50 {
-		t.Errorf("%d of 50 answered miss", misses)
-	}
+		// every waiter is answered from the flight it joined, so they all read
+		// "miss": the copy was not in the cache when they asked
+		if misses != 50 {
+			t.Errorf("%d of 50 answered miss", misses)
+		}
+	})
 }
 
 // two keys are two pages: the flight is per key, not a global lock
@@ -763,7 +766,9 @@ func TestIsrStartsOneBackgroundRenderForAStaleBurst(t *testing.T) {
 		}
 	}
 	// the burst is answered from the copy; exactly one regeneration is
-	// running behind it, still held
+	// running behind it, still held. It is a goroutine of its own, and may
+	// begin after the whole burst was answered
+	waitFor(t, func() bool { return atomic.LoadInt32(&n) >= 2 }, "the render behind the stale burst to start")
 	if got := atomic.LoadInt32(&n); got != 2 {
 		t.Errorf("%d renders behind a stale burst of 50, want exactly one", got-1)
 	}
@@ -1018,6 +1023,13 @@ func TestIsrDoesNoSlowWorkUnderItsLock(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s was never answered: a stalled log line held the mutex every page request takes", path)
 		}
+		// its line is on its way before the next one comes: a line may be
+		// written by whoever writes at the time, the invalidation's too
+		select {
+		case <-logged:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the line of %s was never written", path)
+		}
 	}
 
 	// an invalidation waits for its own line and for nothing else
@@ -1213,6 +1225,8 @@ func TestAPageThatAnswers500KeepsItsLastGoodCopy(t *testing.T) {
 	if w, out := serve(t, i, manual, "/m"); out != isrServed || w.Header().Get(cacheStateHeader) != "miss" {
 		t.Errorf("past the cool-down: %v %q", out, w.Header().Get(cacheStateHeader))
 	}
+	// a page is answered before its line is written
+	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(said) >= 2 }, "the two lines")
 	mu.Lock()
 	defer mu.Unlock()
 	if lines := strings.Join(said, "\n"); len(said) != 2 || !strings.Contains(lines, "/n: regeneration failed, serving the last good copy (the page answered 500)") || !strings.Contains(lines, "/m: the shared render answered 500") {

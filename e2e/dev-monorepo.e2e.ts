@@ -1,13 +1,14 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { expectStayed, openMarked, startDev, type DevSession } from "./dev-session";
+import { remove } from "./page";
 
 // an app in a monorepo: a save in a package of the workspace, a folder beside
 // the app linked into its node_modules, is on the page that is open
 let dev: DevSession;
 let shared = "";
-test.setTimeout(90_000);
+test.setTimeout(240_000);
 test.beforeAll(async () => {
   test.setTimeout(200_000);
   dev = await startDev("dev-frames", {}, (dir) => {
@@ -24,9 +25,9 @@ test.beforeAll(async () => {
     );
   });
 });
-test.afterAll(() => {
+test.afterAll(async () => {
   dev?.stop();
-  if (shared) rmSync(shared, { recursive: true, force: true });
+  await remove(shared);
 });
 
 test("a save in a workspace package is on screen, from the browser and from the server", async ({ page }) => {

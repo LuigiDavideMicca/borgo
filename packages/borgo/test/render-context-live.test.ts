@@ -168,12 +168,21 @@ describe.skipIf(!able)("a part that waited asks about the visitor of its page", 
       await main("/", bob!);
       await Bun.sleep(1_500);
       expect([await main("/", ada!), await main("/", bob!)]).toEqual(["<main><b>true true</b></main>", "<main><b>false false</b></main>"]);
+      // settled again until the page that waits is there: one that came to its wait late would wait for ever
+      const settled = async (page: Promise<string | undefined>, who: string, yes: boolean) => {
+        let over = false;
+        const answer = page.finally(() => (over = true));
+        for (let i = 0; i < 50 && !over; i++) {
+          expect(await main("/settles", who)).toBe(`<main><b>${yes} ${yes}</b></main>`);
+          await Bun.sleep(100);
+        }
+        return answer;
+      };
       for (const [path, said] of [["/row", (yes: boolean) => `<main><section>row<b>${yes} ${yes}</b></section></main>`], ["/loads", (yes: boolean) => `<main><b>${yes}</b></main>`]] as const) {
         for (const [waits, settles, yes] of [[bob!, ada!, false], [ada!, bob!, true]] as const) {
           const page = main(path, waits);
           await Bun.sleep(300);
-          expect(await main("/settles", settles)).toBe(`<main><b>${!yes} ${!yes}</b></main>`);
-          expect([path, await page]).toEqual([path, said(yes)]);
+          expect([path, await settled(page, settles, !yes)]).toEqual([path, said(yes)]);
         }
       }
       // a page react-dom draws, gone on with by the fill of another's component, or by another's cache()
@@ -185,8 +194,7 @@ describe.skipIf(!able)("a part that waited asks about the visitor of its page", 
           const other = await main(path, settles);
           if (path === "/fills" && command === "start") expect(other).toBe(`<main><i>filled for ${name}</i></main>`);
           // (a copy that was there settles nothing: the next flush does)
-          await main("/settles", settles);
-          expect([path, await page]).toEqual([path, `<main><section>row<p${says}</section></main>`]);
+          expect([path, await settled(page, settles, settles === ada)]).toEqual([path, `<main><section>row<p${says}</section></main>`]);
         }
       }
       // the copy everybody would be given is made for nobody, and there is none. (Each draw of it waits)

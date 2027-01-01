@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { cpSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, openSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hydrated, remove } from "./page";
 
 // e2e/fixtures/packages: an app that lists the example package of
 // examples/analytics in packages.ts and mounts its Go half in main.go, built
@@ -20,7 +21,7 @@ let server: ChildProcess | null = null;
 
 const env = () => ({ ...process.env, BORGO_HOST: "127.0.0.1", PACKAGES_DB: join(dir, "packages.db") });
 const run = (args: string[], cwd: string, ok = true) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: env(), timeout: 240_000 });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: env(), timeout: 240_000 });
   if (ok && done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return { out: `${done.stdout}${done.stderr}`, code: done.status };
 };
@@ -34,6 +35,7 @@ test.beforeAll(async () => {
   built = run(["bun", cli, "build"], dir).out;
   const log = openSync(join(tmpdir(), "borgo-packages-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", log, log],
     env: { ...env(), NODE_ENV: "production", PORT: port, API_PORT: apiPort, BORGO_METRICS: "1", SESSION_SECRET: "packages-e2e-secret-0123456789abcdef" },
@@ -50,11 +52,11 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  await remove(dir);
 });
 
 // the package's hosted script is of an origin that does not exist: no test
@@ -108,6 +110,7 @@ test("the package's page is behind the app's guard, inside the app's layout and 
 test("a link reaches the package's page without a document, and its loader never ships", async ({ page }) => {
   await page.goto(base + "/");
   await expect(page.locator("#home")).toBeVisible();
+  await hydrated(page);
   await page.evaluate(() => ((window as unknown as { __same?: boolean }).__same = true));
   await page.click("#to-views");
   await expect(page.locator("#analytics-title")).toBeVisible();

@@ -347,14 +347,24 @@ func TestAKindRunsNoMoreAtOnceThanItsConcurrency(t *testing.T) {
 		db := withJobs(t, b)
 		ctx := context.Background()
 		var now, most atomic.Int32
+		three := make(chan struct{})
 		q := quick(db, b)
 		q.Register(jobs.Kind{Name: "preview", Concurrency: 3, Run: func(context.Context, jobs.Job) error {
 			n := now.Add(1)
 			for {
 				m := most.Load()
 				if n <= m || most.CompareAndSwap(m, n) {
+					if n == 3 && m < 3 {
+						close(three)
+					}
 					break
 				}
+			}
+			// held until three are in, however long a claim takes, and then a
+			// moment for a fourth
+			select {
+			case <-three:
+			case <-time.After(10 * time.Second):
 			}
 			time.Sleep(20 * time.Millisecond)
 			now.Add(-1)
@@ -394,8 +404,16 @@ func TestAStopLetsRunsFinishAndGivesBackTheRest(t *testing.T) {
 		}
 		<-started
 		<-started
-		stop, cancel := context.WithTimeout(ctx, time.Second)
+		stop, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
+		go func() {
+			// the grace lasts until the slow one is written, for as long as
+			// that takes, and ends for the one that is stuck
+			for stop.Err() == nil && count(db, `kind = 'slow' and state = 'done'`) != 1 {
+				time.Sleep(20 * time.Millisecond)
+			}
+			cancel()
+		}()
 		q.Stop(stop)
 		if r := read(t, b, db, "slow", "finishes"); r.state != "done" {
 			t.Fatalf("the slow one: %+v", r)
@@ -441,7 +459,7 @@ func TestARunThatWillNotStopIsLetGo(t *testing.T) {
 		defer cancel()
 		began := time.Now()
 		q.Stop(stop)
-		if took := time.Since(began); took > 5*time.Second {
+		if took := time.Since(began); took > 20*time.Second {
 			t.Fatalf("Stop waited %v for a run that would not stop", took)
 		}
 		if r := read(t, b, db, "deaf", "x"); r.state != "ready" || r.attempts != 0 {

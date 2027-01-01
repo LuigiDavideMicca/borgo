@@ -1,26 +1,18 @@
 import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import { join } from "node:path";
+import { freePort } from "./page";
 
 const appDir = join(process.cwd(), "examples", "tasks");
 const cli = join(process.cwd(), "packages", "borgo", "src", "cli.ts");
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const port = (server.address() as AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
 
 test("borgo doctor reports a healthy example app", async () => {
   // the suite's own servers hold the e2e ports; doctor gets free ones
   const [port, apiPort] = [await freePort(), await freePort()];
   // borgogen ran during the suite's build, so the types are fresh
   const result = spawnSync("bun", [cli, "doctor"], {
+    windowsHide: true,
     cwd: appDir,
     shell: process.platform === "win32",
     encoding: "utf8",
@@ -48,6 +40,7 @@ test("borgo doctor fails with exit 1 when a port is taken", async () => {
   await new Promise<void>((resolve) => holder.listen({ port, host: "127.0.0.1" }, resolve));
   try {
     const result = spawnSync("bun", [cli, "doctor"], {
+      windowsHide: true,
       cwd: appDir,
       shell: process.platform === "win32",
       encoding: "utf8",

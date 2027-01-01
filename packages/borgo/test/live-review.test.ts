@@ -41,7 +41,7 @@ const nameOf = (s: any) => s?.name ?? "nobody";
 export const ran = (what: string) => void console.log("RAN " + what);
 export const Hello = live("hello", { fallback: <i>?</i> }, (_: object, { session }) => <b>{"hello " + nameOf(session)}</b>);
 export const Form = live("form", { fallback: <i>no form</i> }, () => <form method="post"><CsrfField /></form>);
-export const Never = live("never", { fallback: <i>never</i> }, async () => (await Bun.sleep(3_000), <b>at last</b>));
+export const Never = live("never", { fallback: <i>never</i> }, async () => (await Bun.sleep(8_000), <b>at last</b>));
 // one visitor's branch asks for what a part cannot have
 export const Fine = live("fine", { fallback: <i>no fine</i> }, (_: object, { session }) => { if (nameOf(session) === "eve") preload("/x.css", { as: "style" }); return <b>{"fine " + nameOf(session)}</b>; });
 export const Esc = live("esc", { fallback: <i>no esc</i> }, async (_: object, { session }) => { await Bun.sleep(700); return <div dangerouslySetInnerHTML={{ __html: "</template><p id=out>" + nameOf(session) + "</p><!-- <script>" }} />; });
@@ -141,7 +141,7 @@ describe.skipIf(!servable)("the review of kept pages with live parts, served", (
   test("a form has its cookie before the slowest part is there", async () => {
     await settle("/never");
     const { all, by } = await wire(web.port, "/never");
-    expect(by(2_500)).toContain("document.cookie=");
+    expect(by(7_000)).toContain("document.cookie=");
     expect(all.split("document.cookie=").length).toBe(2);
     expect(all).toContain("at last");
   });

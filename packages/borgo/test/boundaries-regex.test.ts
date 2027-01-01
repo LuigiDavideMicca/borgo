@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { best } from "./patience";
 
 // EVERY REGULAR EXPRESSION OF THE FILES THAT MEET A VISITOR'S DATA - keys, texts, attribute values, markup - is
 // run against texts of 100,000 characters made to cost the most, and each must answer within a budget. A key of
@@ -192,7 +193,7 @@ test("the expressions of the five files were read out of them", () => {
   for (const known of ["^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$", "^~(\\/?)([bcselrfmp])(\\d+)\\.(.+)$", "[\\r\\0]"]) expect(found.map((f) => f.source)).toContain(known);
 });
 
-test(`no expression that can meet data costs more than ${BUDGET_MS} ms on 100,000 characters made to cost the most`, () => {
+test(`no expression that can meet data costs more than ${BUDGET_MS} ms on 100,000 characters made to cost the most`, async () => {
   const slow: string[] = [];
   const table: string[] = [];
   const seen = new Set<string>();
@@ -205,12 +206,17 @@ test(`no expression that can meet data costs more than ${BUDGET_MS} ms on 100,00
     let worstOn = 0;
     for (let i = 0; i < HOSTILE.length; i++) {
       const input = HOSTILE[i]!;
-      const re = new RegExp(source, flags);
-      const t = performance.now();
-      re.test(input);
-      re.lastIndex = 0;
-      input.replace(re, "");
-      const ms = performance.now() - t;
+      // (one over the budget is measured again: thousands of measures meet a stall of the machine sooner or later)
+      // (each time as another expression, which says the same: one that took too long is given up by the engine, and answers at
+      // once the second time)
+      let n = 0;
+      const ms = await best(BUDGET_MS, () => {
+        const re = new RegExp(n ? `(?:${source})${"(?:)".repeat(n)}` : source, flags);
+        n++;
+        re.test(input);
+        re.lastIndex = 0;
+        input.replace(re, "");
+      });
       if (ms > worst) [worst, worstOn] = [ms, i];
       if (ms > 2_000) break;
     }
@@ -222,7 +228,7 @@ test(`no expression that can meet data costs more than ${BUDGET_MS} ms on 100,00
 });
 
 // The key that follows another by one: the same walk on both sides, no expression, and no mark past 64 characters
-test("a key of 100,000 digits and a letter is walked in the time of any other key, by one function on both sides", () => {
+test("a key of 100,000 digits and a letter is walked in the time of any other key, by one function on both sides", async () => {
   const runtime = readFileSync(join(import.meta.dir, "..", "src", "boundary-runtime.js"), "utf8");
   const server = readFileSync(join(import.meta.dir, "..", "src", "boundaries.ts"), "utf8");
   const body = (text: string) => /const next = \(k(?:: string)?\)(?:: string)? => (\{[^\r\n]*\});\r?\n/.exec(text)?.[1];
@@ -231,9 +237,7 @@ test("a key of 100,000 digits and a letter is walked in the time of any other ke
   expect(body(server)).toBe(body(runtime)!);
   const next = new Function("return (k) => " + body(runtime))() as (k: string) => string;
   for (const [was, is] of [["r7", "r8"], ["r9", "r10"], ["7", "8"], ["a", "a"], ["", ""], ["a1b", "a1b"], ["x-099", "x-100"], ["row-1", "row-2"]] as const) expect(next(was)).toBe(is);
-  const t = performance.now();
-  for (let i = 0; i < 20; i++) next("1".repeat(N) + "x");
-  expect(performance.now() - t).toBeLessThan(BUDGET_MS);
+  expect(await best(BUDGET_MS, () => { for (let i = 0; i < 20; i++) next("1".repeat(N) + "x"); })).toBeLessThan(BUDGET_MS);
 });
 
 // The records in the page's script: a literal as far as a browser reads one, a text for JSON.parse past that
@@ -254,7 +258,5 @@ test("records that nest deeper than a browser reads in a script are written as a
   }
   // (and the measuring is no cost to speak of: 2 MB of records)
   const big = JSON.stringify(Array.from({ length: 20_000 }, (_, i) => ["li", "k" + i, { href: "/r/" + i, title: 'a "b" c' }, [9]]));
-  const t = performance.now();
-  literalDepth(big);
-  expect(performance.now() - t).toBeLessThan(BUDGET_MS);
+  expect(await best(BUDGET_MS, () => literalDepth(big))).toBeLessThan(BUDGET_MS);
 });

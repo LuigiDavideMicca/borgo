@@ -15,8 +15,10 @@ import { someSource } from "./app-sources";
 const RESUME = "globalThis.__BORGO_RESUME__";
 const ART = "globalThis.__BORGO_IMAGE_ART__";
 
-// resume as a key, a member or a string: the word alone is in many a page about something else
-const asksResume = (text: string): boolean => /\bresubscribe\b|\.\s*resume\b|["'`]resume["'`]|[{,(]\s*(?:\/[/*].*\s*)*resume\s*[:,}=]|^\s*resume\s*[:,}]/m.test(text);
+// resume as a key, a member or a string: the word alone is in many a page about something else.
+// A key follows a brace, a comma or a comment, or is first on its line: a run of comments is
+// not walked, which took seconds, and a yes too many costs a page a few bytes
+export const asksResume = (text: string): boolean => /\bresubscribe\b|\.\s*resume\b|["'`]resume["'`]|(?:[{,(]|\*\/)\s*resume\s*[:,}=]|^[^\S\r\n]*resume\s*[:,}=]/m.test(text);
 
 type ParseSync = typeof import("oxc-parser").parseSync;
 // null where it could not be installed: a file that names <Image> is then taken to ask

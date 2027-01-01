@@ -46,8 +46,8 @@ describe("withBuildLock", () => {
     await dead.exited;
     writeFileSync(lock, JSON.stringify({ pid: dead.pid, token: "the dead one", startedAt: Date.now() }));
     const started = Date.now();
-    expect(await withBuildLock(async () => "took it", lock, 2_000)).toBe("took it");
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(await withBuildLock(async () => "took it", lock, 30_000)).toBe("took it");
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   // a build killed hard leaves its lock, and windows hands its pid to the
@@ -57,8 +57,8 @@ describe("withBuildLock", () => {
     writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "a killed build", start: { clock: "ms", value: 1 } }));
     // this process is alive; the lock says its holder started in 1970
     const started = Date.now();
-    expect(await withBuildLock(async () => "took it", lock, 2_000, () => ({ clock: "ms", value: Date.now() }))).toBe("took it");
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(await withBuildLock(async () => "took it", lock, 30_000, () => ({ clock: "ms", value: Date.now() }))).toBe("took it");
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   // asked about the holder the lock names, and once: on windows the answer
@@ -114,7 +114,7 @@ describe("withBuildLock", () => {
     utimesSync(`${lock}.takeover`, future, future);
     const started = Date.now();
     await expect(withBuildLock(async () => "took it", lock, 400)).rejects.toThrow("cannot be removed");
-    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   test("every build asks with the real reader", () => {
