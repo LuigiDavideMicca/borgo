@@ -26,9 +26,10 @@ test.beforeAll(async () => {
   dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-boundaries-dev-"));
   cpSync(join(repo, "e2e", "fixtures", "boundaries-pages"), dir, { recursive: true });
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
-  const tidy = spawnSync("go", ["mod", "tidy"], { cwd: dir, encoding: "utf8" });
+  const tidy = spawnSync("go", ["mod", "tidy"], { windowsHide: true, cwd: dir, encoding: "utf8" });
   if (tidy.status !== 0) throw new Error("go mod tidy failed:\n" + tidy.stderr);
   server = spawn("bun", [cli, "dev"], {
+    windowsHide: true,
     cwd: dir,
     shell: process.platform === "win32",
     stdio: "ignore",
@@ -47,7 +48,7 @@ test.beforeAll(async () => {
 test.afterAll(() => {
   // the process first, its files after: a watcher still alive would rebuild what is being removed
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
   }
   if (dir) {
@@ -56,7 +57,7 @@ test.afterAll(() => {
         rmSync(dir, { recursive: true, force: true });
         break;
       } catch {
-        spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"]);
+        spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"], { windowsHide: true });
       }
     }
   }

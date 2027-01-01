@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type APIResponse, type Page, type Response } from "@playwright/test";
+import { remove } from "./page";
 
 // the access log of a server of its own, read while a browser uses the
 // example: what each request was, as the log says it, for the requests the
@@ -25,6 +26,7 @@ test.beforeAll(async () => {
   test.setTimeout(120_000);
   cacheDir = mkdtempSync(join(tmpdir(), "borgo-accesslog-"));
   server = spawn("bun", ["run", "start"], {
+    windowsHide: true,
     cwd: appDir,
     shell: process.platform === "win32",
     stdio: ["ignore", "pipe", "pipe"],
@@ -62,11 +64,10 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
   }
-  rmSync(cacheDir, { recursive: true, force: true });
-  rmSync(join(appDir, "e2e-accesslog.db"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await remove(cacheDir, join(appDir, "e2e-accesslog.db"));
 });
 
 function logged(): Logged[] {
@@ -232,7 +233,7 @@ test("the recipe counts each page that came on screen, once", async () => {
   const dir = mkdtempSync(join(tmpdir(), "borgo-visits-"));
   try {
     writeFileSync(join(dir, "visits.ts"), script!);
-    const run = spawnSync("bun", ["visits.ts"], { cwd: dir, input: lines.join("\n") + "\n", encoding: "utf8", shell: process.platform === "win32" });
+    const run = spawnSync("bun", ["visits.ts"], { windowsHide: true, cwd: dir, input: lines.join("\n") + "\n", encoding: "utf8", shell: process.platform === "win32" });
     expect(run.status, run.stderr).toBe(0);
     const perPage: Record<string, number> = {};
     for (const row of run.stdout.trim().split("\n")) {

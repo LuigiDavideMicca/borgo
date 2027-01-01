@@ -1,8 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { freePort } from "./page";
 
 // borgo dev's error overlay in a browser, on e2e/fixtures/overlay: a render
 // that throws shows the line that threw, "copy for an agent" puts the text on
@@ -13,16 +13,6 @@ import { expect, test, type Page } from "@playwright/test";
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
 
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const port = (server.address() as AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-
 type Session = { said: () => string; dir: string; base: string; server: ChildProcess; broken: string; original: string };
 
 async function start(env: Record<string, string>): Promise<Session> {
@@ -30,7 +20,7 @@ async function start(env: Record<string, string>): Promise<Session> {
   const dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-overlay-"));
   cpSync(join(repo, "e2e", "fixtures", "overlay"), dir, { recursive: true });
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
-  const tidy = spawnSync("go", ["mod", "tidy"], { cwd: dir, encoding: "utf8", timeout: 120_000 });
+  const tidy = spawnSync("go", ["mod", "tidy"], { windowsHide: true, cwd: dir, encoding: "utf8", timeout: 120_000 });
   if (tidy.status !== 0) throw new Error(`go mod tidy failed:\n${tidy.stdout}\n${tidy.stderr}`);
   const [port, apiPort, renderPort] = [await freePort(), await freePort(), await freePort()];
   const base = `http://127.0.0.1:${port}`;
@@ -63,7 +53,7 @@ async function start(env: Record<string, string>): Promise<Session> {
 function stop(session: Session | undefined) {
   if (!session) return;
   if (session.server.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(session.server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(session.server.pid), "/T", "/F"], { windowsHide: true });
     else session.server.kill("SIGINT");
   }
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -71,7 +61,7 @@ function stop(session: Session | undefined) {
       rmSync(session.dir, { recursive: true, force: true });
       return;
     } catch {
-      spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"]);
+      spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"], { windowsHide: true });
     }
   }
 }

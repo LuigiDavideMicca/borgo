@@ -1,9 +1,10 @@
 import { chromium, expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { remove } from "./page";
 
 // e2e/fixtures/theme: a theme.ts with a theme of its own, dark from 20 to 5,
 // and two axes, built by borgo and served by the go front and the render
@@ -19,7 +20,7 @@ let dir = "";
 let server: ChildProcess | null = null;
 
 const run = (args: string[], cwd: string) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1" } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
 };
 
@@ -39,6 +40,7 @@ test.beforeAll(async () => {
   run(["bun", cli, "build"], dir);
   const log = openSync(join(tmpdir(), "borgo-theme-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", log, log],
     env: {
@@ -63,11 +65,11 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  await remove(dir);
 });
 
 const DARK = "rgb(0, 0, 0)";

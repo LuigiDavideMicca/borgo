@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { remove } from "./page";
 
 // Server children as a client component reads them, in a real build: e2e/fixtures/boundaries-pages is built with
 // `borgo build` and served by `borgo start` (BORGO_ENGINE=2), and each tree of its lib/trees.tsx is opened twice
@@ -19,7 +21,7 @@ let dir = "";
 const servers: ChildProcess[] = [];
 
 const run = (args: string[], cwd: string, env: Record<string, string> = {}) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1", ...env } });
+  const done = spawnSync(args[0]!, args.slice(1), { windowsHide: true, cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1", ...env } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return done.stdout + done.stderr;
 };
@@ -39,6 +41,7 @@ test.beforeAll(async () => {
   run(["bun", cli, "build"], dir, { BORGO_ENGINE: "2", BORGO_SSR: "borgo" });
   const log = openSync(join(tmpdir(), "borgo-boundaries-app-e2e.log"), "a");
   const server = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: dir,
     stdio: ["ignore", log, log],
     env: {
@@ -67,21 +70,12 @@ test.beforeAll(async () => {
   }
 });
 
-test.afterAll(() => {
+test.afterAll(async () => {
   for (const server of servers) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGKILL");
   }
-  if (dir) {
-    for (let i = 0; i < 20; i++) {
-      try {
-        rmSync(dir, { recursive: true, force: true });
-        break;
-      } catch {
-        spawnSync(process.platform === "win32" ? "timeout" : "sleep", process.platform === "win32" ? ["/t", "1"] : ["0.3"]);
-      }
-    }
-  }
+  await remove(dir);
 });
 
 // each tree, and what is pressed on its page
@@ -265,9 +259,13 @@ test("heavy: a page with markup a parser moves and records past 400 levels, kept
     const r = await fetch(`${base}/s-heavy`);
     return { state: r.headers.get("x-borgo-cache"), csp: r.headers.get("content-security-policy") ?? "", html: await r.text() };
   };
-  const first = await get();
-  const hit = await get();
-  expect(hit.state).toBe("hit");
+  // (kept for a second: two asked within it are one copy, and on a busy machine a pair may not be)
+  let [first, hit] = [await get(), await get()];
+  await expect(async () => {
+    [first, hit] = [await get(), await get()];
+    expect(hit.state).toBe("hit");
+    expect(tokenOf(hit.html)).toBe(tokenOf(first.html));
+  }).toPass({ timeout: 30_000 });
   expect(sameBut(hit.html)).toBe(sameBut(first.html));
   // past its time: served stale once while it is written again, then the new copy
   await new Promise((r) => setTimeout(r, 2_500));
@@ -330,9 +328,9 @@ test("heavy and cached, exported: the files `borgo export` writes, from a server
     if (!file) return void res.writeHead(404).end("no such file");
     res.writeHead(200, { "content-type": types[file.split(".").pop()!] ?? "application/octet-stream" }).end(readFileSync(file));
   });
-  await new Promise<void>((done) => files.listen(port + 30, "127.0.0.1", done));
+  await new Promise<void>((done) => files.listen(0, "127.0.0.1", done));
   try {
-    const still = `http://127.0.0.1:${port + 30}`;
+    const still = `http://127.0.0.1:${(files.address() as AddressInfo).port}`;
     for (const [name, clicks] of [["heavy", heavyClicks], ["cached", [".counter.C", ".counter.C"]]] as const) {
       const exported = await (await fetch(`${still}/s-${name}-still`)).text();
       const served = await (await fetch(`${base}/s-${name}-still`)).text();

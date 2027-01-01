@@ -24,7 +24,7 @@ const NAMES = (
         "-e",
         `import { cases } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/ssr-string/corpus.tsx", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(cases.map((c) => ({ name: c.name, async: !!c.async }))));`,
       ],
-      { encoding: "utf8", timeout: 60_000 },
+      { windowsHide: true, encoding: "utf8", timeout: 60_000 },
     ).stdout || "[]",
   ) as { name: string; async: boolean }[]
 )
@@ -37,7 +37,7 @@ let base = "";
 test.describe.configure({ mode: "parallel" });
 
 test.beforeAll(async () => {
-  server = spawn("bun", [corpus], { env: { ...process.env, NODE_ENV: "production" }, stdio: ["ignore", "pipe", "inherit"] });
+  server = spawn("bun", [corpus], { windowsHide: true, env: { ...process.env, NODE_ENV: "production" }, stdio: ["ignore", "pipe", "inherit"] });
   base = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("the hydration server did not start")), 60_000);
     let out = "";

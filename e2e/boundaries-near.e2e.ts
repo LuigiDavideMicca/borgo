@@ -6,9 +6,10 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { createServer as createFiles } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { dirname, extname, join } from "node:path";
 import { chromium, expect, firefox, test, webkit, type Browser, type Page } from "@playwright/test";
+import { freePort } from "./page";
 
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
@@ -94,16 +95,6 @@ export function Under() { const [n, set] = useState(0); return <b id="under" onC
   "pages/in/_layout.tsx": 'import type { ReactNode } from "react";\nimport { Count } from "../../components/Count";\nexport default ({ children }: { children?: ReactNode }) => <div>{children}<footer><Count text="foot" /></footer></div>;\n',
   "pages/in/index.tsx": `export const hydrate = false;\nexport default () => <main><h1>in</h1>${gap()}</main>;\n`,
 };
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const one = createServer();
-    one.once("error", reject);
-    one.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const { port } = one.address() as AddressInfo;
-      one.close(() => resolve(port));
-    });
-  });
 
 type App = { dir: string; run: (...args: string[]) => string; stop: () => Promise<void>; serve: (env?: Record<string, string>, command?: string) => Promise<string>; end: () => Promise<void> };
 function makeApp(name: string, more: Record<string, string>): App {

@@ -117,7 +117,7 @@ test("a package the app has left, and that no longer bundles, stops no build", a
 
 test("a branch switched with a page open, and switched back", async ({ page }) => {
   const git = (...args: string[]) => {
-    const ran = spawnSync("git", ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: dev.dir, encoding: "utf8" });
+    const ran = spawnSync("git", ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { windowsHide: true, cwd: dev.dir, encoding: "utf8" });
     if (ran.status !== 0) throw new Error(ran.stderr);
   };
   git("init", "-q", "-b", "one");
@@ -129,7 +129,7 @@ test("a branch switched with a page open, and switched back", async ({ page }) =
   put(dev.dir, "components/Extra.tsx", `import { flushSync } from "react-dom";\nexport default function Extra() { return <b>{typeof flushSync}</b>; }\n`);
   dev.edit("components/Nav.tsx", /NAV-\d/, "NAV-TWO");
   git("rm", "-qr", "--cached", "pages/notes");
-  spawnSync(process.execPath, ["-e", "require('fs').rmSync('pages/notes', { recursive: true, force: true })"], { cwd: dev.dir });
+  spawnSync(process.execPath, ["-e", "require('fs').rmSync('pages/notes', { recursive: true, force: true })"], { windowsHide: true, cwd: dev.dir });
   git("add", "pages", "components");
   git("commit", "-qm", "two");
   const said = quiet(page);
@@ -151,7 +151,7 @@ test("a second borgo dev in the folder is refused, and the first goes on as it w
   await openMarked(page, dev.base + "/kit");
   const kept = [".borgo/dev.json", ".borgo/dev-names.json", ".borgo/dev-homes.json"].map((file) => join(dev.dir, file));
   const before = kept.map((file) => readFileSync(file, "utf8"));
-  const second = spawnSync("bun", [join(process.cwd(), "packages", "borgo", "src", "cli.ts"), "dev"], { cwd: dev.dir, encoding: "utf8", shell: process.platform === "win32", timeout: 60_000, env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: "0", API_PORT: "0", NO_COLOR: "1" } });
+  const second = spawnSync("bun", [join(process.cwd(), "packages", "borgo", "src", "cli.ts"), "dev"], { windowsHide: true, cwd: dev.dir, encoding: "utf8", shell: process.platform === "win32", timeout: 60_000, env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: "0", API_PORT: "0", NO_COLOR: "1" } });
   expect(second.status).toBe(1);
   expect(second.stdout + second.stderr).toContain("already running in this directory");
   expect(kept.map((file) => existsSync(file) && readFileSync(file, "utf8"))).toEqual(before);

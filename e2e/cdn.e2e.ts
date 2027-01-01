@@ -1,8 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { remove } from "./page";
 
 // The example behind a CDN that is not there: a server of its own with
 // BORGO_ASSET_ORIGIN naming its own port under another name. The page is
@@ -25,6 +26,7 @@ test.beforeAll(async () => {
   test.setTimeout(120_000);
   cacheDir = mkdtempSync(join(tmpdir(), "borgo-cdn-"));
   server = spawn("bun", ["run", "start"], {
+    windowsHide: true,
     cwd: appDir,
     shell: process.platform === "win32",
     stdio: "ignore",
@@ -51,11 +53,10 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server?.pid) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGINT");
   }
-  rmSync(cacheDir, { recursive: true, force: true });
-  rmSync(join(appDir, "e2e-cdn.db"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await remove(cacheDir, join(appDir, "e2e-cdn.db"));
 });
 
 // what the browser refused: a csp violation, a request that failed, an error

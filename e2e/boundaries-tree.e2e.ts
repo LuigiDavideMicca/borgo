@@ -14,7 +14,7 @@ import { expect, test, type Page } from "@playwright/test";
 const program = fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/server.ts", import.meta.url));
 // read at collection time: the names are the tests
 const PAGES = JSON.parse(
-  spawnSync("bun", ["-e", `import { scenarios } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/pages.ts", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(scenarios.map((s) => ({ id: s.id, title: s.title }))));`], { encoding: "utf8", timeout: 60_000 }).stdout || "[]",
+  spawnSync("bun", ["-e", `import { scenarios } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/pages.ts", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(scenarios.map((s) => ({ id: s.id, title: s.title }))));`], { windowsHide: true, encoding: "utf8", timeout: 60_000 }).stdout || "[]",
 ) as { id: string; title: string }[];
 
 
@@ -24,7 +24,7 @@ let base = "";
 test.describe.configure({ mode: "parallel" });
 
 test.beforeAll(async () => {
-  server = spawn("bun", [program], { env: { ...process.env, NODE_ENV: "production" }, stdio: ["ignore", "pipe", "inherit"] });
+  server = spawn("bun", [program], { windowsHide: true, env: { ...process.env, NODE_ENV: "production" }, stdio: ["ignore", "pipe", "inherit"] });
   base = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("the server of the comparison pages did not start")), 90_000);
     let out = "";

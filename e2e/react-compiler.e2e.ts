@@ -1,9 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { expectStayed, openMarked, startDev, type DevSession } from "./dev-session";
+import { freePort, remove } from "./page";
 
 // React Compiler as an option (docs/react-compiler.md), in a browser: the same
 // app built without its react-compiler.json and with it, under react-dom/server,
@@ -23,9 +23,9 @@ const stop = (proc: ChildProcess) => {
   if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true });
   else proc.kill("SIGINT");
 };
-test.afterAll(() => {
+test.afterAll(async () => {
   for (const server of servers) stop(server);
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await remove(...dirs);
 });
 
 const run = (args: string[], cwd: string, env: Record<string, string>) => {
@@ -33,16 +33,6 @@ const run = (args: string[], cwd: string, env: Record<string, string>) => {
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
   return done.stdout + done.stderr;
 };
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port: 0, host: "127.0.0.1" }, () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => resolve(port));
-    });
-  });
-
 type Served = { base: string; dir: string; built: string };
 async function serve(name: string, compiled: boolean, env: Record<string, string>): Promise<Served> {
   const dir = mkdtempSync(join(repo, "examples", "tasks", `borgo-react-compiler-${name}-`));

@@ -81,6 +81,7 @@ test.beforeAll(async () => {
   const { join: joinPath } = await import("node:path");
   const logFd = openSync(joinPath(tmpdir(), "borgo-devserver-e2e.log"), "a");
   server = spawn("bun", ["run", "dev"], {
+    windowsHide: true,
     cwd: appDir,
     shell: process.platform === "win32",
     stdio: ["ignore", logFd, logFd],
@@ -103,7 +104,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   if (server?.pid) {
     if (process.platform === "win32") {
-      spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+      spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     } else {
       server.kill("SIGINT");
     }

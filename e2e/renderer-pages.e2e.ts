@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { freePort } from "./page";
 
 // The example app served once per renderer - react-dom/server, borgo's own
 // (packages/borgo/src/ssr-string), and borgo's own with the static-segment
@@ -20,16 +20,6 @@ const PATHS =
     " ",
   );
 
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const s = createServer();
-    s.once("error", reject);
-    s.listen(0, "127.0.0.1", () => {
-      const { port } = s.address() as { port: number };
-      s.close(() => resolve(port));
-    });
-  });
-
 type App = { child: ChildProcess; base: string; dir: string; log: () => string };
 const apps: App[] = [];
 
@@ -38,6 +28,7 @@ async function start(env: Record<string, string>, unset: string[] = []): Promise
   const dir = mkdtempSync(join(tmpdir(), "borgo-renderer-"));
   const port = await freePort();
   const child = spawn("bun", [cli, "start"], {
+    windowsHide: true,
     cwd: appDir,
     stdio: ["ignore", "pipe", "pipe"],
     env: {
@@ -127,7 +118,7 @@ test.beforeAll(async () => {
   const warmed = spawnSync(
     "bun",
     ["-e", `const { createRequire } = require("node:module"); const m = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "packages/borgo/src/ssr-string/index.ts")).href)}); const r = await m.prewarmStaticSegments(createRequire(process.cwd() + "/package.json")); if (!r || r.files < 20) throw new Error("not warmed: " + JSON.stringify(r));`],
-    { cwd: appDir, encoding: "utf8", env: { ...process.env, BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" } },
+    { windowsHide: true, cwd: appDir, encoding: "utf8", env: { ...process.env, BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" } },
   );
   if (warmed.status !== 0) throw new Error(`the transform's cache was not filled:\n${warmed.stdout}\n${warmed.stderr}`);
   for (const [name, env] of Object.entries(MODES)) others[name] = await start(env);

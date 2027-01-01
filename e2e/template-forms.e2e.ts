@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { remove } from "./page";
 
 // The full and the base template of create-borgo, scaffolded, built and started: what whoever does not see the page
 // hears of a form that was refused, where the keyboard is after it, and that a value published by Go is shown as it is.
@@ -26,7 +27,8 @@ test.beforeAll(async () => {
   work = mkdtempSync(join(tmpdir(), "borgo-forms-e2e-"));
   run(["bun", "pm", "pack", "--destination", work], join(repo, "packages", "borgo"));
   const tgz = readdirSync(work).find((f) => f.endsWith(".tgz"))!;
-  for (const [name, port] of [["full", 3480], ["base", 3535], ["full-intarsio", 3476], ["base-intarsio", 3483]] as const) {
+  // (three ports each, and no other spec's: this project runs beside the others)
+  for (const [name, port] of [["full", 3560], ["base", 3563], ["full-intarsio", 3566], ["base-intarsio", 3569]] as const) {
     const [template, intarsio] = name.split("-");
     run(["bun", join(repo, "packages", "create-borgo", "src", "cli.ts"), name, "--template", template!, intarsio ? "--intarsio" : "--no-intarsio", "--no-git", "--no-install"], work);
     const app = join(work, name);
@@ -64,7 +66,7 @@ test.afterAll(async () => {
     else server.kill("SIGTERM");
   }
   await new Promise((r) => setTimeout(r, 1_000));
-  if (work) rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  await remove(work);
 });
 
 for (const [app, javaScriptEnabled] of [["full", true], ["full", false], ["full-intarsio", true], ["full-intarsio", false]] as const) {
