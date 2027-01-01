@@ -44,8 +44,8 @@
     "bun": ">=1.5.0"
   },
   "dependencies": {
-    "marked": "^18.4.4",
-    "oxc-parser": "0.164.0",
+    "marked": "^18.4.5",
+    "oxc-parser": "0.165.1",
     "react-refresh": "^0.19.0",
     "sass-embedded": "^2.3.0"
   },

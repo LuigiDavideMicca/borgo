@@ -14,7 +14,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "@resvg/resvg-wasm": "^2.6.2",
-    "satori": "^0.67.1"
+    "satori": "^0.67.2"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
