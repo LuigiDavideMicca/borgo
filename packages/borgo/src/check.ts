@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { blocks, readLimited, unescapeXml } from "./indexnow";
 import { bridgeNotes } from "./openapi";
-import { appQuestions, mistakeLine } from "./permission-calls";
+import { appQuestions, mistakeLine, themeLine } from "./permission-calls";
 import { staleGuards } from "./route-attributes";
 import { INTARSIO_FLAG } from "./ssr-string/switches";
 import { startEnv } from "./util";
@@ -1016,6 +1016,8 @@ export async function check(argv: readonly string[]): Promise<number> {
   }
   // what borgogen could not follow in the api of this folder: said, never counted
   for (const { pattern, note } of bridgeNotes()) console.log(`  ${c.dim("!")} ${"typed bridge".padEnd(14)} ${pattern}  ${c.dim(note)}`);
+  // nor is a theme asked for in an app without theme.ts: the crawl counts the page that answers 500 for it
+  for (const one of questions.themes) console.log(`  ${c.dim("!")} ${"theme".padEnd(14)} ${c.dim(themeLine(one))}`);
   // nor is a permission asked with the imported can where one is handed over
   for (const { file, line, column, said } of questions.imported) console.log(`  ${c.dim("!")} ${"permission".padEnd(14)} ${file}:${line}:${column}  ${c.dim(said)}`);
   const pages = reports.reduce((n, r) => n + r.pages.length, 0);

@@ -26,7 +26,7 @@
 // that was handed on: an argument without its type, a context in an object.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { hookMistakes, mayHook, type HookMistake } from "./hook-calls";
+import { hookMistakes, mayHook, mayTheme, themeUses, type HookMistake } from "./hook-calls";
 
 type Node = { type: string; start: number; end: number; [key: string]: unknown };
 type ParseSync = (filename: string, source: string) => { program: Node; errors: unknown[] };
@@ -529,21 +529,23 @@ function* sourcesOf(dir: string, at = ""): Generator<string> {
 /** Every mistake in the app's own sources. */
 export const appPermissionMistakes = async (root = process.cwd()): Promise<PermissionMistake[]> => (await appQuestions(root)).mistakes;
 
-/** The lines the build refuses the app's own sources with: each file is read once for all of them. */
-export async function appSourceRefusals(root = process.cwd()): Promise<string[]> {
-  const { mistakes, hooks } = await appQuestions(root);
+/** The lines the build refuses the app's own sources with, and to `warn` what it only says: each file is read once for all of them. */
+export async function appSourceRefusals(root = process.cwd(), warn: (line: string) => void = () => {}): Promise<string[]> {
+  const { mistakes, hooks, themes } = await appQuestions(root);
+  for (const one of themes) warn(themeLine(one));
   const said = (why: string, lines: string[]) => (lines.length ? [`${why}:\n${lines.map((line) => `    ${line}`).join("\n")}`] : []);
   return [...said("a permission is asked and its answer is not used", mistakes.map(mistakeLine)), ...said("useApi() is called where it cannot be said whose page it is", hooks.map((m) => `${m.file}:${m.line}:${m.column} ${m.said} [BORGO_E4217]`))];
 }
 
 /** What readQuestions says of the app's own sources. Nothing is parsed in an app where nothing asks. */
-export async function appQuestions(root = process.cwd()): Promise<ReturnType<typeof readQuestions> & { hooks: HookMistake[] }> {
-  const said: Awaited<ReturnType<typeof appQuestions>> = { mistakes: [], imported: [], hooks: [] };
+export async function appQuestions(root = process.cwd()): Promise<ReturnType<typeof readQuestions> & { hooks: HookMistake[]; themes: HookMistake[] }> {
+  const said: Awaited<ReturnType<typeof appQuestions>> = { mistakes: [], imported: [], hooks: [], themes: [] };
   const asking: Array<{ file: string; source: string }> = [];
   if (!existsSync(join(root, "pages"))) return said;
+  const themed = existsSync(join(root, "theme.ts"));
   for (const file of sourcesOf(root)) {
     const source = readable(() => readFileSync(join(root, file), "utf8"), "");
-    if (mayAsk(file, source) || mayHook(source)) asking.push({ file, source });
+    if (mayAsk(file, source) || mayHook(source) || (!themed && mayTheme(source))) asking.push({ file, source });
   }
   if (!asking.length) return said;
   const { parseSync } = (await import("oxc-parser")) as unknown as { parseSync: ParseSync };
@@ -552,8 +554,10 @@ export async function appQuestions(root = process.cwd()): Promise<ReturnType<typ
     said.mistakes.push(...one.mistakes);
     said.imported.push(...one.imported);
     said.hooks.push(...hookMistakes(file, source, parseSync));
+    if (!themed) said.themes.push(...themeUses(file, source, parseSync));
   }
   return said;
 }
 
+export const themeLine = (one: HookMistake): string => `${one.file}:${one.line}:${one.column} ${one.said}`;
 export const mistakeLine = (m: PermissionMistake): string => `${m.file}:${m.line}:${m.column} ${m.said} [BORGO_E4158]`;

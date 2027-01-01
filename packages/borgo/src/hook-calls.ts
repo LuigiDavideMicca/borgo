@@ -24,6 +24,8 @@ type ParseSync = (filename: string, source: string) => { program: Node; errors: 
 export type HookMistake = { file: string; line: number; column: number; said: string };
 
 export const mayHook = (source: string): boolean => source.includes("useApi") && source.includes("borgo-framework");
+const THEMED = /^(?:useTheme|ThemeToggle)$/;
+export const mayTheme = (source: string): boolean => /\b(?:useTheme|ThemeToggle)\b/.test(source) && source.includes("borgo-framework");
 
 const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null && typeof (value as Node).type === "string";
 const nameOf = (node: unknown): string => (isNode(node) ? String(node.name ?? node.value ?? "") : "");
@@ -51,6 +53,41 @@ function exits(node: unknown): boolean {
     return cases.some((one) => !one.test) && cases.every((one, i) => exits(one.consequent) || (!(one.consequent as Node[]).length && i < cases.length - 1));
   }
   return false;
+}
+
+/**
+ * Where a source asks for the theme, for an app with no theme.ts, in which useTheme() throws and so does what draws
+ * with it: the first use of each of the two in the file. docs/theme.md promises the throw; a build says it first.
+ */
+export function themeUses(file: string, source: string, parse: ParseSync): HookMistake[] {
+  if (!mayTheme(source)) return [];
+  const { program } = parse(file, source);
+  // what each is called here
+  const names = new Map<string, string>();
+  const spaces = new Set<string>();
+  for (const node of program.body as Node[]) {
+    if (node.type !== "ImportDeclaration" || nameOf(node.source) !== "borgo-framework" || node.importKind === "type") continue;
+    for (const one of (node.specifiers as Node[]) ?? []) {
+      if (one.type === "ImportNamespaceSpecifier") spaces.add(nameOf(one.local));
+      else if (one.type === "ImportSpecifier" && one.importKind !== "type" && THEMED.test(nameOf(one.imported))) names.set(nameOf(one.local), nameOf(one.imported));
+    }
+  }
+  const asked = (used: unknown): string | undefined => {
+    if (!isNode(used)) return undefined;
+    if (used.type !== "MemberExpression" && used.type !== "JSXMemberExpression") return names.get(nameOf(used));
+    return spaces.has(nameOf(used.object)) && THEMED.test(nameOf(used.property)) ? nameOf(used.property) : undefined;
+  };
+  const found = new Map<string, HookMistake>();
+  const visit = (node: Node) => {
+    const name = node.type === "CallExpression" ? asked(node.callee) : node.type === "JSXOpeningElement" ? asked(node.name) : undefined;
+    if (name && !found.has(name)) {
+      const above = source.slice(0, node.start).split("\n");
+      found.set(name, { file, line: above.length, column: above.at(-1)!.length + 1, said: `${name === "useTheme" ? "calls useTheme()" : "draws <ThemeToggle />"}, and this app has no theme.ts: it throws, and a page that draws it answers 500 - write theme.ts at the app root, export const theme = defineTheme({ default: "system" })` });
+    }
+    parts(node).forEach(visit);
+  };
+  if (names.size || spaces.size) visit(program);
+  return [...found.values()];
 }
 
 export function hookMistakes(file: string, source: string, parse: ParseSync): HookMistake[] {
